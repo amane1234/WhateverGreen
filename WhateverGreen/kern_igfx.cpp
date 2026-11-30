@@ -407,8 +407,7 @@ void IGFX::installLifecycle(KernelPatcher &patcher, size_t index, mach_vm_addres
 		patcher.clearError();
 	if (fbcWriteControl)
 		fbcRefreshCall = thread_call_allocate(reinterpret_cast<thread_call_func_t>(refreshFBC), nullptr);
-	fbcGuardDevice->setProperty("weg-fbc-wake-refresh", !fbcRefreshCall ? "unavailable" :
-		hibernateState ? "after hibernate restore" : "after every wake");
+	fbcGuardDevice->setProperty("weg-fbc-wake-refresh", fbcRefreshCall ? "after every wake" : "unavailable");
 	fbcGuardDevice->setProperty("weg-fbc-supervision", fbcRefreshCall ? "installed" : "unavailable");
 #ifdef DEBUG
 	if (powerOptions & Diagnose) {
@@ -1253,10 +1252,10 @@ uint32_t IGFX::MMIORegistersReadSupport::wrapReadRegister32(void *controller, ui
 					s.modRPSControlPatch.observeDisplayRead(address, value, (epoch & ~7ULL) | Ready);
 					s.scheduleFBCWakeSample(controller, (epoch & ~7ULL) | Ready);
 #endif
-					// Every ready generation is checked; compression restarts after a hibernate restore.
+					// Every ready generation is checked; compression restarts after every wake (S3 and S4).
+					// Video playback could stop after an S3 wake until an S4 cycle, which restarts FBC.
 					const bool boot = !__atomic_exchange_n(&s.fbcRefreshSeen, true, __ATOMIC_RELAXED);
-					s.scheduleFBCRefresh(controller, (epoch & ~7ULL) | Ready, !boot &&
-						(!s.hibernateState || __atomic_load_n(&s.fbcWakeHibernate, __ATOMIC_RELAXED)));
+					s.scheduleFBCRefresh(controller, (epoch & ~7ULL) | Ready, !boot);
 				}
 			}
 		}

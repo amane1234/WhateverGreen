@@ -302,7 +302,7 @@ private:
 	void scheduleFBCWakeSample(void *controller, uint64_t epoch);
 	static void sampleFBCWake(void *, void *);
 	/**
-	 *  After a hibernate restore (every wake when the kernel symbol is unavailable), FBC can keep
+	 *  After every wake (S3 and S4), FBC can keep
 	 *  compressing against stale data. 3 s and 30 s after the GPU is ready, if Apple's driver has FBC
 	 *  enabled, turn it off and on again through Apple's own WriteFBCControl on the controller's work
 	 *  loop, so the hardware recompresses from the current frame and Apple's FBC state stays consistent.
