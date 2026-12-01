@@ -14,6 +14,7 @@
 #    -r, --refresh-deps                Fetch MacKernelSDK and Lilu SDK again
 #        --clean                       Remove the build directory first
 #        --analyze                     Also run the Clang static analyzer, as CI does
+#        --lilu <version>              Lilu SDK release to use (default: latest release)
 #    -d, --dir <path>                  Clone location outside a checkout (default: ./WhateverGreen-experimental)
 #    -h, --help                        Show this help
 #
@@ -25,6 +26,7 @@ set -euo pipefail
 BRANCH="experimental"
 REPO_URL="https://github.com/amane1234/WhateverGreen.git"
 CLONE_DIR="$PWD/WhateverGreen-experimental"
+LILU_VERSION="${LILU_VERSION:-}"
 CONFIG="all"
 PULL=0
 REFRESH=0
@@ -44,6 +46,9 @@ while [ $# -gt 0 ]; do
     -r|--refresh-deps) REFRESH=1; shift ;;
     --clean) CLEAN=1; shift ;;
     --analyze) ANALYZE=1; shift ;;
+    --lilu)
+      [ $# -ge 2 ] || { echo "ERROR: $1 needs a value" >&2; exit 1; }
+      LILU_VERSION="$2"; shift 2 ;;
     -d|--dir)
       [ $# -ge 2 ] || { echo "ERROR: $1 needs a value" >&2; exit 1; }
       CLONE_DIR="$2"; shift 2 ;;
@@ -62,7 +67,7 @@ if [ "$(uname)" != "Darwin" ]; then
   echo "ERROR: WhateverGreen is a macOS kext; build it on macOS with Xcode." >&2
   exit 1
 fi
-for tool in git xcodebuild curl; do
+for tool in git xcodebuild curl unzip; do
   command -v "$tool" >/dev/null || { echo "ERROR: $tool not found" >&2; exit 1; }
 done
 
@@ -123,14 +128,32 @@ if [ ! -d MacKernelSDK/Headers ]; then
   git clone --depth 1 https://github.com/acidanthera/MacKernelSDK.git MacKernelSDK
 fi
 
+# The Lilu SDK is the DEBUG release's Lilu.kext (headers and library), as Lilu's bootstrap.sh installs
+# it in prebuilt mode. Done here rather than by eval'ing that script, which does not run under set -u.
 if [ ! -f Lilu.kext/Contents/Resources/Headers/kern_api.hpp ]; then
-  echo "==> Bootstrapping Lilu SDK"
+  lilu="$LILU_VERSION"
+  if [ -z "$lilu" ]; then
+    echo "==> Looking up the latest Lilu release"
+    lilu="$(git ls-remote --tags --refs https://github.com/acidanthera/Lilu.git |
+      sed -n 's|.*refs/tags/\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$|\1|p' |
+      sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)"
+    [ -n "$lilu" ] || { echo "ERROR: could not determine the latest Lilu release" >&2; exit 1; }
+  fi
+  zip="Lilu-$lilu-DEBUG.zip"
+  echo "==> Installing Lilu SDK $lilu ($zip)"
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' EXIT
+  if ! curl -Lf --retry 3 -o "$tmp/$zip" "https://github.com/acidanthera/Lilu/releases/download/$lilu/$zip"; then
+    echo "ERROR: could not download $zip" >&2
+    exit 1
+  fi
+  unzip -q "$tmp/$zip" -d "$tmp/x"
+  if [ ! -f "$tmp/x/Lilu.kext/Contents/Resources/Headers/kern_api.hpp" ]; then
+    echo "ERROR: $zip has no Lilu SDK (Lilu.kext/Contents/Resources/Headers)" >&2
+    exit 1
+  fi
   rm -rf Lilu.kext
-  # Acidanthera's bootstrap, as CI runs it; it installs Lilu.kext into the working directory.
-  (
-    src=$(/usr/bin/curl -Lfs https://raw.githubusercontent.com/acidanthera/Lilu/master/Lilu/Scripts/bootstrap.sh) &&
-      eval "$src"
-  ) || { echo "ERROR: Lilu SDK bootstrap failed" >&2; exit 1; }
+  mv "$tmp/x/Lilu.kext" Lilu.kext
 fi
 
 # --- Build ----------------------------------------------------------------------
