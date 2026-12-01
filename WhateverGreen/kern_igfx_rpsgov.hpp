@@ -73,7 +73,8 @@ struct RPSGovernor {
 
 	/**
 	 *  One busy sample. load is the measured busy permille (UINT32_MAX when unavailable) and bound the
-	 *  RC6 upper bound of busy (UINT32_MAX when unavailable). rpn, rp1 and rp0 are the fused ratios, ceiling
+	 *  RC6 upper bound of busy (UINT32_MAX when unavailable). rpn and rp0 are the fused ratios, rp1 the
+	 *  efficient (base) ratio (the kext passes 300 MHz rather than the fused RP1), ceiling
 	 *  the highest ratio the AC/thermal policy allows. Returns the ratio to request.
 	 */
 	uint32_t update(uint64_t now, uint32_t load, uint32_t bound, uint32_t rpn, uint32_t rp1, uint32_t rp0, uint32_t ceiling) {

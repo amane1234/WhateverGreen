@@ -75,6 +75,9 @@ constexpr uint32_t PMWORK_GT3_FLOOR = 7;
 
 constexpr uint32_t GEN9_FREQUENCY_SHIFT = 23;
 constexpr uint32_t GEN9_FREQ_SCALER  = 3;
+// igfxrpsc=6 uses 300 MHz (in 50 MHz ratios) in place of the fused RP1 as its efficient (base) frequency:
+// where it starts, where the down timeout falls to and the least it resumes at after idle
+constexpr uint32_t RPSGovernorBaseRatio = 300 / 50;
 
 constexpr uint32_t FORCEWAKE_KERNEL_FALLBACK = 1 << 15;
 
@@ -737,11 +740,12 @@ unsigned IGFX::RPSControlPatch::hardwareBusy(uint64_t now, uint32_t heldMask) {
 		if (mode == 6) {
 			// i915 policy on this sample, limited by the AC/battery and thermal ceiling (0: Apple keeps control)
 			const auto caps = controller ? readCaps(controller) : 0;
-			const uint32_t rp0 = caps & 0xFF, rp1 = (caps >> 8) & 0xFF, rpn = (caps >> 16) & 0xFF;
+			const uint32_t rp0 = caps & 0xFF, rpn = (caps >> 16) & 0xFF;
 			const auto ceiling = __atomic_load_n(&policyLimit, __ATOMIC_RELAXED) & ~BatteryPolicy;
 			if (rp0 && rpn && ceiling) {
 				const uint32_t top = ceiling >= 2 ? rp0 : rpn + (rp0 - rpn) / 2;
-				governorRatio = governor.update(now, load, bound, rpn, rp1 >= rpn && rp1 <= rp0 ? rp1 : rpn, rp0, top);
+				// The base ratio stands in for RP1; the governor keeps it within RPn and the ceiling
+				governorRatio = governor.update(now, load, bound, rpn, RPSGovernorBaseRatio, rp0, top);
 				governorAt = now;
 			} else {
 				governorRatio = 0;
