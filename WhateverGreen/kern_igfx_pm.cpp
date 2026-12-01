@@ -694,11 +694,13 @@ unsigned IGFX::RPSControlPatch::hardwareBusy(uint64_t now, uint32_t heldMask) {
 			load = UINT32_MAX;
 			result = BusyImplausible;
 		}
-		if (stale || load == UINT32_MAX || load < 600) {
+		// Mode 5 thresholds sit 5 points above mode 4's, so ordinary work stays at Apple's request longer
+		const uint32_t holdLoad = mode == 5 ? 650 : 600, boostLoad = mode == 5 ? 900 : 850;
+		if (stale || load == UINT32_MAX || load < holdLoad) {
 			busyStreak = 0;
 			busyUntil = 0;
 		}
-		if (load != UINT32_MAX && load >= 850) {
+		if (load != UINT32_MAX && load >= boostLoad) {
 			if (busyStreak < 3)
 				++busyStreak;
 		} else if (!busyUntil || now >= busyUntil) {
@@ -706,7 +708,7 @@ unsigned IGFX::RPSControlPatch::hardwareBusy(uint64_t now, uint32_t heldMask) {
 		}
 		if (load != UINT32_MAX && busyStreak == 3)
 			busyUntil = now + 3 * busySamplePeriod;
-		measuredTier = now < busyUntil ? 2 : load != UINT32_MAX && load >= 600 ? 1 : 0;
+		measuredTier = now < busyUntil ? 2 : load != UINT32_MAX && load >= holdLoad ? 1 : 0;
 		previousBusySample = now;
 		unsigned periods = mode == 5 && (load == UINT32_MAX || load < 300) ? 4 : 1;
 		busyNext = now + periods * busySamplePeriod;
