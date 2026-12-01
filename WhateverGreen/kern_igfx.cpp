@@ -663,8 +663,11 @@ bool IGFX::waitFBCDisabled(IOService *controller) {
 	return false;
 }
 
-void IGFX::setFBCVeto(const char *reason) {
+void IGFX::setFBCVeto(const char *reason, uint64_t signature) {
 	const bool veto = reason != nullptr;
+	// The failing surface goes out before the veto, so Apple's enables never pair a veto with a stale surface
+	if (veto)
+		__atomic_store_n(&fbcVetoSignature, signature, __ATOMIC_RELEASE);
 	__atomic_store_n(&fbcVeto, veto, __ATOMIC_RELEASE);
 	// Published only when the verdict changes
 	const char *text = reason ? reason : "ok";
@@ -711,8 +714,7 @@ void IGFX::wrapWriteFBCControl(void *controller, uint32_t value) {
 					if (vetoed)
 						s.setFBCVeto(nullptr);
 				} else if (reason != FBCPlaneOff) {
-					__atomic_store_n(&s.fbcVetoSignature, check.signature, __ATOMIC_RELEASE);
-					s.setFBCVeto(reason);
+					s.setFBCVeto(reason, check.signature);
 				}
 			}
 		}
@@ -781,7 +783,7 @@ void IGFX::refreshFBC(void *, void *) {
 			const bool appleOn = getMember<uint8_t>(controller, 0x38A8) == 1;
 			if (reason) {
 				// Off through Apple's own path, then keep Apple from enabling it again
-				s.setFBCVeto(reason);
+				s.setFBCVeto(reason, check.signature);
 				if (enabled && appleOn) {
 					s.fbcWriteControl(controller, check.control & ~FBCEnable);
 					__atomic_store_n(&s.fbcBlockedControl, check.control, __ATOMIC_RELEASE);
@@ -805,7 +807,7 @@ void IGFX::refreshFBC(void *, void *) {
 			s.fbcWriteControl(controller, check.control & ~FBCEnable);
 			if (!s.waitFBCDisabled(controller)) {
 				// Unconfirmed disable: keep FBC off and remember Apple's enable for the next passing check.
-				s.setFBCVeto("FBC disable did not complete");
+				s.setFBCVeto("FBC disable did not complete", check.signature);
 				__atomic_store_n(&s.fbcBlockedControl, check.control, __ATOMIC_RELEASE);
 				return kIOReturnSuccess;
 			}

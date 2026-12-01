@@ -342,7 +342,8 @@ private:
 	const char *validateFBC(IOService *controller, FBCCheck &check);
 	const char *validateGTT(IOService *controller, const FBCCheck &check);
 	bool waitFBCDisabled(IOService *controller);
-	void setFBCVeto(const char *reason);
+	// A veto records the signature of the surface that failed (fbcVetoSignature); nullptr lifts it
+	void setFBCVeto(const char *reason, uint64_t signature = 0);
 	void (*orgWriteFBCControl)(void *, uint32_t) {nullptr};
 	static void wrapWriteFBCControl(void *controller, uint32_t value);
 	bool fbcVeto {false};
