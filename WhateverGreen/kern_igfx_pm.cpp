@@ -169,7 +169,7 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 			rpsc = 0;
 		enabled = rpsc > 0 && available;
 		mode = min(rpsc, 2U);
-		if (rpsc >= 3 && rpsc <= 5) {
+		if (rpsc >= 3 && rpsc <= 6) {
 			auto cpu = BaseDeviceInfo::get().cpuGeneration;
 			mode = available && (cpu == CPUInfo::CpuGeneration::KabyLake ||
 				cpu == CPUInfo::CpuGeneration::CoffeeLake || cpu == CPUInfo::CpuGeneration::CometLake) ? rpsc : 0;
@@ -178,8 +178,14 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 		DBGLOG("weg", "RPS control patch overriden (%u) availabile %d", rpsc, available);
 	}
 
-	if (mode == 5) {
-		deadlineBoost = checkKernelArgument("-igfxvblboost");
+	if (mode == 6) {
+		// i915: 32 ms down evaluation interval, 1 s down timeout (GEN6_RP_DOWN_TIMEOUT)
+		nanoseconds_to_absolutetime(32000000ULL, &governor.downInterval);
+		nanoseconds_to_absolutetime(1000000000ULL, &governor.downTimeout);
+	}
+	// Modes 5 and 6 share the AC/battery and thermal ceiling
+	if (mode >= 5) {
+		deadlineBoost = mode == 5 && checkKernelArgument("-igfxvblboost");
 		nanoseconds_to_absolutetime(10000000000ULL, &acCheckInterval);
 		uint32_t features = 0, ecx = 0;
 		if (CPUInfo::getCpuid(1, 0, nullptr, nullptr, &ecx) && !(ecx & (1U << 31)) &&
@@ -526,6 +532,18 @@ int IGFX::RPSControlPatch::wrapPmNotifyWrapper(unsigned int a0, unsigned int a1,
 			return ret;
 	}
 
+	// Mode 6: tier is the i915 policy's ratio, requested whether it is above or below Apple's
+	if (self.mode == 6) {
+		auto sample = __atomic_load_n(&self.policyAt, __ATOMIC_ACQUIRE);
+		auto now = mach_absolute_time();
+		if (__atomic_load_n(&self.acGeneration, __ATOMIC_ACQUIRE) != __atomic_load_n(&self.policyGeneration, __ATOMIC_ACQUIRE) || !sample || now < sample || now - sample > 150 * self.busySamplePeriod ||
+			(self.lastWake && sample < __atomic_load_n(self.lastWake, __ATOMIC_RELAXED)) ||
+			!(__atomic_load_n(&self.policyLimit, __ATOMIC_RELAXED) & ~BatteryPolicy))
+			return ret;
+		*freq = (GEN9_FREQ_SCALER << GEN9_FREQUENCY_SHIFT) * tier;
+		return ret;
+	}
+
 	const auto caps = self.readCaps(callbackIGFX->defaultController());
 	uint32_t rp0 = caps & 0xFF;
 	if (self.mode == 5) {
@@ -617,6 +635,9 @@ unsigned IGFX::RPSControlPatch::hardwareBusy(uint64_t now, uint32_t heldMask) {
 		lastDownWindow = lastIdle = 0;
 		busyNext = busyUntil = busyPublish = 0;
 		busyStreak = holdStreak = lastWindow = lastBusy = measuredTier = 0;
+		governor.reset();
+		governorRatio = 0;
+		governorAt = 0;
 		busyRc6 = 0;
 		busyRc6At = 0;
 	}
@@ -713,8 +734,21 @@ unsigned IGFX::RPSControlPatch::hardwareBusy(uint64_t now, uint32_t heldMask) {
 		if (load != UINT32_MAX && busyStreak == 3)
 			busyUntil = now + (mode == 5 ? 2 : 3) * busySamplePeriod;
 		measuredTier = now < busyUntil ? 2 : holdStreak >= (mode == 5 ? 2U : 1U) ? 1 : 0;
+		if (mode == 6) {
+			// i915 policy on this sample, limited by the AC/battery and thermal ceiling (0: Apple keeps control)
+			const auto caps = controller ? readCaps(controller) : 0;
+			const uint32_t rp0 = caps & 0xFF, rp1 = (caps >> 8) & 0xFF, rpn = (caps >> 16) & 0xFF;
+			const auto ceiling = __atomic_load_n(&policyLimit, __ATOMIC_RELAXED) & ~BatteryPolicy;
+			if (rp0 && rpn && ceiling) {
+				const uint32_t top = ceiling >= 2 ? rp0 : rpn + (rp0 - rpn) / 2;
+				governorRatio = governor.update(now, load, bound, rpn, rp1 >= rpn && rp1 <= rp0 ? rp1 : rpn, rp0, top);
+				governorAt = now;
+			} else {
+				governorRatio = 0;
+			}
+		}
 		previousBusySample = now;
-		unsigned periods = mode == 5 && (load == UINT32_MAX || load < 300) ? 4 : 1;
+		unsigned periods = mode >= 5 && (load == UINT32_MAX || load < 300) ? 4 : 1;
 		busyNext = now + periods * busySamplePeriod;
 		if (deadlineBoost && measuredTier && now >= nextVBLRefresh) {
 			auto period = __atomic_load_n(&vblPeriod, __ATOMIC_RELAXED);
@@ -729,7 +763,10 @@ unsigned IGFX::RPSControlPatch::hardwareBusy(uint64_t now, uint32_t heldMask) {
 	}
 	// An older sample stops raising Apple's request, so Apple's own down steps go through sooner in mode 5
 	const bool fresh = lastHeldSample && now >= lastHeldSample && now - lastHeldSample <= (mode == 5 ? 2 : 3) * busySamplePeriod;
-	const unsigned boost = fresh ? (mode == 5 ? measuredTier : static_cast<unsigned>(now < busyUntil)) : 0;
+	unsigned boost = fresh ? (mode == 5 ? measuredTier : static_cast<unsigned>(now < busyUntil)) : 0;
+	// Mode 6 returns the governor's ratio while it is recent; idle samples keep it current between holds
+	if (mode == 6)
+		boost = governorRatio && governorAt && now >= governorAt && now - governorAt <= 10 * busySamplePeriod ? governorRatio : 0;
 	__atomic_fetch_and(&rc6Sampler, ~1U, __ATOMIC_RELEASE);
 	return boost;
 }
@@ -942,7 +979,7 @@ void IGFX::RPSControlPatch::reportEvent(const Event &event) {
 		return;
 	}
 	if (event.kind == RPSEventBusy) {
-		if (mode == 5) {
+		if (mode >= 5) {
 			refreshPolicy();
 		}
 #ifdef DEBUG

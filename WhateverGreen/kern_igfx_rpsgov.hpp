@@ -1,0 +1,184 @@
+//
+//  kern_igfx_rpsgov.hpp
+//  WhateverGreen
+//
+//  igfxrpsc=6: the GT frequency policy of Linux i915 (drivers/gpu/drm/i915/gt/intel_rps.c), driven by
+//  the busy samples igfxrpsc=3-5 already take instead of RP interrupts. Apple's driver keeps its RP
+//  registers and interrupts; nothing here touches hardware. Header only and free of kernel dependencies,
+//  so the policy can be exercised outside the kext. The includer provides the fixed width integer types.
+//
+
+#ifndef kern_igfx_rpsgov_hpp
+#define kern_igfx_rpsgov_hpp
+
+struct RPSGovernor {
+	// i915 power zones (rps->power.mode)
+	enum Power : uint8_t { LowPower, Between, HighPower };
+
+	// i915 gen6_rps_set_thresholds, in permille: up / down busy over an evaluation interval. i915's up
+	// intervals are 16/13/10 ms; one 20 ms busy sample stands in for them. Its down interval is 32 ms.
+	static uint32_t upThreshold(uint8_t zone) { return zone == LowPower ? 950 : zone == Between ? 900 : 850; }
+	static uint32_t downThreshold(uint8_t zone) { return zone == LowPower ? 850 : zone == Between ? 750 : 600; }
+	// Doubling steps stop growing here (i915 clamps the result to the soft limits instead)
+	static constexpr int32_t MaxAdj = 64;
+	// A sample whose RC6 upper bound is below this means the GT idled for the whole window (i915 parks)
+	static constexpr uint32_t ParkBound = 50;
+
+	// Absolute time units, set once: the down evaluation interval (i915: 32 ms) and the down timeout
+	// (i915 programs GEN6_RP_DOWN_TIMEOUT to 1 s)
+	uint64_t downInterval {0}, downTimeout {0};
+
+	// Target ratio in 50 MHz units, 0 until the first sample. i915 steps in 16.67 MHz bins on Gen9; Apple's
+	// driver only ever requests whole 50 MHz ratios, so the policy keeps to those.
+	uint32_t freq {0};
+	int32_t lastAdj {0};
+	uint8_t power {LowPower};
+	bool parked {false};
+	// downStart: start of the current down interval; lastStep: last frequency step (down timeout reference);
+	// lastSample: previous sample, which ends the interval the next sample covers
+	uint64_t downStart {0}, lastStep {0}, lastSample {0};
+	uint32_t downSum {0}, downCount {0};
+
+	void reset() {
+		freq = 0;
+		lastAdj = 0;
+		power = LowPower;
+		parked = false;
+		downStart = lastStep = lastSample = 0;
+		downSum = downCount = 0;
+	}
+
+	static uint32_t clamp(uint32_t v, uint32_t lo, uint32_t hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+	// i915 rps_set_power: the zone follows the new frequency
+	void setPower(uint32_t next, uint32_t minF, uint32_t maxF, uint32_t eff, uint32_t rp1, uint32_t rp0) {
+		uint8_t zone = power;
+		switch (power) {
+			case LowPower:
+				if (next > eff + 1 && next > freq) zone = Between;
+				break;
+			case Between:
+				if (next <= eff && next < freq) zone = LowPower;
+				else if (next >= rp0 && next > freq) zone = HighPower;
+				break;
+			case HighPower:
+				if (next < (rp1 + rp0) / 2 && next < freq) zone = Between;
+				break;
+		}
+		// The minimum and maximum bins are special
+		if (next <= minF) zone = LowPower;
+		if (next >= maxF) zone = HighPower;
+		power = zone;
+	}
+
+	/**
+	 *  One busy sample. load is the measured busy permille (UINT32_MAX when unavailable) and bound the
+	 *  RC6 upper bound of busy (UINT32_MAX when unavailable). rpn, rp1 and rp0 are the fused ratios, ceiling
+	 *  the highest ratio the AC/thermal policy allows. Returns the ratio to request.
+	 */
+	uint32_t update(uint64_t now, uint32_t load, uint32_t bound, uint32_t rpn, uint32_t rp1, uint32_t rp0, uint32_t ceiling) {
+		const uint64_t previous = lastSample;
+		lastSample = now;
+		const uint32_t minF = rpn;
+		const uint32_t maxF = clamp(ceiling, rpn, rp0);
+		const uint32_t eff = clamp(rp1, minF, maxF);
+		if (!freq) {
+			freq = eff;
+			lastAdj = 0;
+			power = freq <= minF ? LowPower : freq >= maxF ? HighPower : Between;
+			parked = false;
+			downStart = 0;
+			lastStep = now;
+		}
+		// The policy ceiling can drop (battery, heat) between samples
+		if (freq > maxF) {
+			setPower(maxF, minF, maxF, eff, rp1, rp0);
+			freq = maxF;
+		}
+		freq = clamp(freq, minF, maxF);
+
+		// An upper bound below a threshold means the true load is below it as well
+		const uint32_t busy = load != UINT32_MAX ? load : bound;
+		if (busy == UINT32_MAX)
+			return parked ? minF : freq;
+
+		// i915 intel_rps_park: idle at the minimum, and treat the idle point as a down step for resume
+		if (load == UINT32_MAX && bound < ParkBound) {
+			if (!parked) {
+				parked = true;
+				lastAdj = lastAdj < 0 ? (lastAdj > -MaxAdj ? lastAdj * 2 : -MaxAdj) : -1;
+				freq = freq > minF + static_cast<uint32_t>(-lastAdj) ? freq + lastAdj : minF;
+				if (freq < eff) {
+					freq = eff;
+					lastAdj = 0;
+				}
+			}
+			downStart = 0;
+			lastStep = now;
+			return minF;
+		}
+		// i915 intel_rps_unpark: resume from the previous request, at least RPe
+		if (parked) {
+			parked = false;
+			freq = clamp(freq > eff ? freq : eff, minF, maxF);
+			downStart = 0;
+			lastStep = now;
+		}
+
+		int32_t adj = lastAdj;
+		uint32_t next = freq;
+		bool event = false;
+		if (load != UINT32_MAX && load >= upThreshold(power)) {
+			// GEN6_PM_RP_UP_THRESHOLD: a real measurement, not an upper bound, can raise the frequency
+			adj = adj > 0 ? (adj < MaxAdj ? adj * 2 : MaxAdj) : 1;
+			if (freq >= maxF) adj = 0;
+			event = true;
+			lastStep = now;
+			downStart = 0;
+		} else {
+			if (!downStart || now < downStart) {
+				// A sample covers the time since the previous one
+				downStart = previous && previous < now && now - previous <= downInterval ? previous : now;
+				downSum = downCount = 0;
+			}
+			downSum += busy;
+			++downCount;
+			if (now - downStart >= downInterval) {
+				const uint32_t average = downSum / downCount;
+				// The next interval starts where this one ended
+				downStart = now;
+				downSum = downCount = 0;
+				if (average < downThreshold(power)) {
+					// GEN6_PM_RP_DOWN_THRESHOLD
+					adj = adj < 0 ? (adj > -MaxAdj ? adj * 2 : -MaxAdj) : -1;
+					if (freq <= minF) adj = 0;
+					event = true;
+				}
+			}
+			if (!event && now >= lastStep && now - lastStep >= downTimeout) {
+				// GEN6_PM_RP_DOWN_TIMEOUT: no step for a while, fall to RPe, then to the minimum
+				if (freq > eff) next = eff;
+				else if (freq > minF) next = minF;
+				adj = 0;
+				event = true;
+				lastStep = now;
+			}
+		}
+		if (!event)
+			return freq;
+
+		lastAdj = adj;
+		// Step slowly down while in the high power zone and slowly up while in the low power zone
+		if ((adj < 0 && power == HighPower) || (adj > 0 && power == LowPower))
+			lastAdj = 0;
+		const int64_t stepped = static_cast<int64_t>(next) + adj;
+		next = stepped < minF ? minF : stepped > maxF ? maxF : static_cast<uint32_t>(stepped);
+		setPower(next, minF, maxF, eff, rp1, rp0);
+		if (next != freq)
+			lastStep = now;
+		freq = next;
+		return freq;
+	}
+};
+
+#endif /* kern_igfx_rpsgov_hpp */

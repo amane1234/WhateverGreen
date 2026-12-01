@@ -11,6 +11,7 @@
 #include "kern_fb.hpp"
 #include "kern_igfx_lspcon.hpp"
 #include "kern_igfx_backlight.hpp"
+#include "kern_igfx_rpsgov.hpp"
 
 #include <Headers/kern_patcher.hpp>
 #include <Headers/kern_devinfo.hpp>
@@ -1523,6 +1524,10 @@ private:
 		// 0 native, 1 middle tier, 2 maximum. Updated by the reporting worker.
 		static constexpr unsigned BatteryPolicy = 1U << 8;
 		uint32_t policyLimit {0}, measuredTier {0};
+		// igfxrpsc=6: i915 frequency policy, touched only by the busy sampler; its last ratio and when it was set
+		RPSGovernor governor;
+		uint32_t governorRatio {0};
+		uint64_t governorAt {0};
 		uint64_t policyAt {0}, previousBusySample {0};
 		int (*thermalMsr)(uint32_t, uint32_t *, uint32_t *) {nullptr};
 		uint64_t busySamplePeriod {0}, busyNext {0}, busyPublish {0}, busyUntil {0};
