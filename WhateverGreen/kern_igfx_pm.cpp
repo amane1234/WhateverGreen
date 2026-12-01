@@ -543,7 +543,12 @@ int IGFX::RPSControlPatch::wrapPmNotifyWrapper(unsigned int a0, unsigned int a1,
 			(self.lastWake && sample < __atomic_load_n(self.lastWake, __ATOMIC_RELAXED)) ||
 			!(__atomic_load_n(&self.policyLimit, __ATOMIC_RELAXED) & ~BatteryPolicy))
 			return ret;
-		*freq = (GEN9_FREQ_SCALER << GEN9_FREQUENCY_SHIFT) * tier;
+#ifdef DEBUG
+		__atomic_store_n(&self.appleRatio, *freq / (GEN9_FREQ_SCALER << GEN9_FREQUENCY_SHIFT), __ATOMIC_RELAXED);
+#endif
+		const auto requested = (GEN9_FREQ_SCALER << GEN9_FREQUENCY_SHIFT) * (tier & ~GovernorStrict);
+		// Without a measured load or an idle GT behind it, the policy only raises Apple's request
+		*freq = (tier & GovernorStrict) ? requested : max(*freq, requested);
 		return ret;
 	}
 
@@ -641,6 +646,7 @@ unsigned IGFX::RPSControlPatch::hardwareBusy(uint64_t now, uint32_t heldMask) {
 		governor.reset();
 		governorRatio = 0;
 		governorAt = 0;
+		governorStrict = false;
 		busyRc6 = 0;
 		busyRc6At = 0;
 	}
@@ -746,6 +752,7 @@ unsigned IGFX::RPSControlPatch::hardwareBusy(uint64_t now, uint32_t heldMask) {
 				const uint32_t top = ceiling >= 2 ? rp0 : rpn + (rp0 - rpn) / 2;
 				// The base ratio stands in for RP1; the governor keeps it within RPn and the ceiling
 				governorRatio = governor.update(now, load, bound, rpn, RPSGovernorBaseRatio, rp0, top);
+				governorStrict = load != UINT32_MAX || governor.parked;
 				governorAt = now;
 			} else {
 				governorRatio = 0;
@@ -770,7 +777,8 @@ unsigned IGFX::RPSControlPatch::hardwareBusy(uint64_t now, uint32_t heldMask) {
 	unsigned boost = fresh ? (mode == 5 ? measuredTier : static_cast<unsigned>(now < busyUntil)) : 0;
 	// Mode 6 returns the governor's ratio while it is recent; idle samples keep it current between holds
 	if (mode == 6)
-		boost = governorRatio && governorAt && now >= governorAt && now - governorAt <= 10 * busySamplePeriod ? governorRatio : 0;
+		boost = governorRatio && governorAt && now >= governorAt && now - governorAt <= 10 * busySamplePeriod ?
+			governorRatio | (governorStrict ? GovernorStrict : 0U) : 0;
 	__atomic_fetch_and(&rc6Sampler, ~1U, __ATOMIC_RELEASE);
 	return boost;
 }
@@ -987,6 +995,22 @@ void IGFX::RPSControlPatch::reportEvent(const Event &event) {
 			refreshPolicy();
 		}
 #ifdef DEBUG
+		if (mode == 6) {
+			// Racy reads of the sampler's state are fine for a report about once a second
+			static constexpr const char *zones[] {"low power", "between", "high power"};
+			const auto ratio = __atomic_load_n(&governorRatio, __ATOMIC_RELAXED);
+			const auto zone = __atomic_load_n(&governor.power, __ATOMIC_RELAXED);
+			if (event.v0 == UINT32_MAX)
+				unpublish("weg-rps-busy-permille");
+			else
+				publish("weg-rps-busy-permille", event.v0);
+			publish("weg-rps-busy-status", busyStatus[event.v2 < BusyResultCount ? event.v2 : BusyNoController]);
+			publish("weg-rps-gov-mhz", ratio * 50);
+			publish("weg-rps-gov-zone", !ratio ? "Apple in control (AC/thermal policy)" :
+				__atomic_load_n(&governor.parked, __ATOMIC_RELAXED) ? "parked (GT idle)" : zones[zone < 3 ? zone : 0]);
+			publish("weg-rps-gov-strict", static_cast<uint32_t>(__atomic_load_n(&governorStrict, __ATOMIC_RELAXED)));
+			publish("weg-rps-apple-mhz", __atomic_load_n(&appleRatio, __ATOMIC_RELAXED) * 50);
+		}
 		else if (mode == 3) {
 			// Measure-only mode: the measurement is its whole output
 			if (event.v0 == UINT32_MAX)

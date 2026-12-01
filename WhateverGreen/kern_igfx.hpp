@@ -1528,6 +1528,11 @@ private:
 		RPSGovernor governor;
 		uint32_t governorRatio {0};
 		uint64_t governorAt {0};
+		// The ratio may go below Apple's request only when a measured load or an idle GT backs it
+		static constexpr unsigned GovernorStrict = 1U << 8;
+		bool governorStrict {false};
+		// Apple's last requested ratio, for the DEBUG report
+		[[maybe_unused]] uint32_t appleRatio {0};
 		uint64_t policyAt {0}, previousBusySample {0};
 		int (*thermalMsr)(uint32_t, uint32_t *, uint32_t *) {nullptr};
 		uint64_t busySamplePeriod {0}, busyNext {0}, busyPublish {0}, busyUntil {0};

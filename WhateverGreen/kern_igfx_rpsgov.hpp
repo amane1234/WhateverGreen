@@ -34,7 +34,8 @@ struct RPSGovernor {
 	int32_t lastAdj {0};
 	uint8_t power {LowPower};
 	bool parked {false};
-	// downStart: start of the current down interval; lastStep: last frequency step (down timeout reference);
+	// downStart: start of the current down interval; lastStep: last frequency step or sample busy enough to
+	// hold the current frequency (down timeout reference);
 	// lastSample: previous sample, which ends the interval the next sample covers
 	uint64_t downStart {0}, lastStep {0}, lastSample {0};
 	uint32_t downSum {0}, downCount {0};
@@ -144,6 +145,10 @@ struct RPSGovernor {
 			}
 			downSum += busy;
 			++downCount;
+			// Work at or above the down threshold holds the frequency: the timeout is for a GT that keeps too
+			// little load for its frequency, never for a steady load between the thresholds (e.g. a stress test)
+			if (busy >= downThreshold(power))
+				lastStep = now;
 			if (now - downStart >= downInterval) {
 				const uint32_t average = downSum / downCount;
 				// The next interval starts where this one ended
@@ -157,7 +162,7 @@ struct RPSGovernor {
 				}
 			}
 			if (!event && now >= lastStep && now - lastStep >= downTimeout) {
-				// GEN6_PM_RP_DOWN_TIMEOUT: no step for a while, fall to RPe, then to the minimum
+				// GEN6_PM_RP_DOWN_TIMEOUT: a second without a step or holding load, fall to RPe, then the minimum
 				if (freq > eff) next = eff;
 				else if (freq > minF) next = minF;
 				adj = 0;
