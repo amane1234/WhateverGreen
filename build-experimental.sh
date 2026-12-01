@@ -4,12 +4,17 @@
 #  Builds WhateverGreen from the experimental branch on macOS, the same way CI does:
 #  MacKernelSDK and the Lilu SDK are fetched next to the project, then xcodebuild runs.
 #
+#  Run it inside a WhateverGreen git checkout, or anywhere else: outside a checkout (e.g. the script
+#  downloaded on its own, or a GitHub ZIP without .git) it clones the experimental branch into
+#  ./WhateverGreen-experimental (or --dir) and builds there; later runs update that clone.
+#
 #  Usage: ./build-experimental.sh [options]
 #    -c, --config <Debug|Release|all>  Configuration to build (default: all)
 #    -p, --pull                        Fetch and fast-forward experimental from origin first
 #    -r, --refresh-deps                Fetch MacKernelSDK and Lilu SDK again
 #        --clean                       Remove the build directory first
 #        --analyze                     Also run the Clang static analyzer, as CI does
+#    -d, --dir <path>                  Clone location outside a checkout (default: ./WhateverGreen-experimental)
 #    -h, --help                        Show this help
 #
 #  Requires macOS with Xcode (xcodebuild) and git. Built zips end up in build/<Config>/.
@@ -18,6 +23,8 @@
 set -euo pipefail
 
 BRANCH="experimental"
+REPO_URL="https://github.com/amane1234/WhateverGreen.git"
+CLONE_DIR="$PWD/WhateverGreen-experimental"
 CONFIG="all"
 PULL=0
 REFRESH=0
@@ -37,6 +44,9 @@ while [ $# -gt 0 ]; do
     -r|--refresh-deps) REFRESH=1; shift ;;
     --clean) CLEAN=1; shift ;;
     --analyze) ANALYZE=1; shift ;;
+    -d|--dir)
+      [ $# -ge 2 ] || { echo "ERROR: $1 needs a value" >&2; exit 1; }
+      CLONE_DIR="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "ERROR: unknown option $1" >&2; usage >&2; exit 1 ;;
   esac
@@ -56,7 +66,24 @@ for tool in git xcodebuild curl; do
   command -v "$tool" >/dev/null || { echo "ERROR: $tool not found" >&2; exit 1; }
 done
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# --- Checkout -----------------------------------------------------------------
+# Use the checkout the script lives in; otherwise clone (or reuse) one at CLONE_DIR.
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT=""
+if top="$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null)" && [ -d "$top/WhateverGreen.xcodeproj" ]; then
+  ROOT="$top"
+elif [ -d "$CLONE_DIR/.git" ]; then
+  ROOT="$(cd "$CLONE_DIR" && pwd)"
+  echo "==> Using existing clone $ROOT"
+  PULL=1
+elif [ -e "$CLONE_DIR" ]; then
+  echo "ERROR: $CLONE_DIR exists but is not a git checkout; remove it or pass --dir <path>." >&2
+  exit 1
+else
+  echo "==> Not inside a WhateverGreen git checkout; cloning $BRANCH into $CLONE_DIR"
+  git clone --branch "$BRANCH" "$REPO_URL" "$CLONE_DIR"
+  ROOT="$(cd "$CLONE_DIR" && pwd)"
+fi
 cd "$ROOT"
 
 # --- Branch -------------------------------------------------------------------
