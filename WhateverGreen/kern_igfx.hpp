@@ -1526,7 +1526,8 @@ private:
 		uint64_t policyAt {0}, previousBusySample {0};
 		int (*thermalMsr)(uint32_t, uint32_t *, uint32_t *) {nullptr};
 		uint64_t busySamplePeriod {0}, busyNext {0}, busyPublish {0}, busyUntil {0};
-		unsigned busyStreak {0};
+		// busyStreak: samples in a row at the RP0 threshold (up to 3); holdStreak: at the middle threshold (up to 2)
+		unsigned busyStreak {0}, holdStreak {0};
 		uint32_t lastWindow {0}, lastBusy {0};
 		// RC6 residency (uncore, readable without ForceWake) at the previous load sample
 		uint32_t busyRc6 {0};

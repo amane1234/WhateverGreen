@@ -193,7 +193,7 @@ The branch also adds three `igfxrpsc` modes (KBL/CFL/CML only, otherwise RPS con
 |---|---|
 | `3` | Testing only: measures the GT busy share (`weg-rps-busy-permille`, 1000 = 100%), `weg-rps-high-load` and `weg-rps-busy-status`. Never changes the frequency. |
 | `4` | Boosts to RP0 only after three 20 ms samples in a row at 85% busy or more, and keeps the boost while the load stays above 60%. |
-| `5` | Three tiers: Apple's request below 65% busy, up to the midpoint between the minimum and maximum frequency at 65% or more, RP0 after three samples at 90% or more. Battery or a small CPU thermal margin limits it to the midpoint; it only ever raises Apple's request. Add `-igfxvblboost` to also promote the middle tier to RP0 near the next VBL. |
+| `5` | Three tiers: Apple's request below 65% busy, up to the midpoint between the minimum and maximum frequency after two samples at 65% or more, RP0 after three samples at 90% or more; a boost ends 40 ms after the last qualifying sample. Battery or a small CPU thermal margin limits it to the midpoint; it only ever raises Apple's request. Add `-igfxvblboost` to also promote the middle tier to RP0 near the next VBL. |
 
 An enabled explicit `framebuffer-flags` patch takes precedence over bits `2` and `4`. Bits `16`, `32` and `64` only lower what Apple's driver requests: they cannot enable PSR or a deeper DC state the driver did not ask for. Turning PSR or DC states off normally costs power; it is meant for A/B baselines and for finding the cause of flicker, wake or black-screen problems. Full details: [Manual/IntelPowerExperiments.md](./Manual/IntelPowerExperiments.md).
 

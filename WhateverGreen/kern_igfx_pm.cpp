@@ -616,7 +616,7 @@ unsigned IGFX::RPSControlPatch::hardwareBusy(uint64_t now, uint32_t heldMask) {
 		lastHeldSample = nextVBLRefresh = previousBusySample = 0;
 		lastDownWindow = lastIdle = 0;
 		busyNext = busyUntil = busyPublish = 0;
-		busyStreak = lastWindow = lastBusy = measuredTier = 0;
+		busyStreak = holdStreak = lastWindow = lastBusy = measuredTier = 0;
 		busyRc6 = 0;
 		busyRc6At = 0;
 	}
@@ -697,8 +697,10 @@ unsigned IGFX::RPSControlPatch::hardwareBusy(uint64_t now, uint32_t heldMask) {
 		// Mode 5 thresholds sit 5 points above mode 4's, so ordinary work stays at Apple's request longer
 		const uint32_t holdLoad = mode == 5 ? 650 : 600, boostLoad = mode == 5 ? 900 : 850;
 		if (stale || load == UINT32_MAX || load < holdLoad) {
-			busyStreak = 0;
+			busyStreak = holdStreak = 0;
 			busyUntil = 0;
+		} else if (holdStreak < 2) {
+			++holdStreak;
 		}
 		if (load != UINT32_MAX && load >= boostLoad) {
 			if (busyStreak < 3)
@@ -706,9 +708,11 @@ unsigned IGFX::RPSControlPatch::hardwareBusy(uint64_t now, uint32_t heldMask) {
 		} else if (!busyUntil || now >= busyUntil) {
 			busyStreak = 0;
 		}
+		// Mode 5 rises slowly and falls quickly: the middle tier needs two samples in a row at holdLoad, and
+		// RP0 is held for two sample periods (mode 4: three) after the last sample at boostLoad
 		if (load != UINT32_MAX && busyStreak == 3)
-			busyUntil = now + 3 * busySamplePeriod;
-		measuredTier = now < busyUntil ? 2 : load != UINT32_MAX && load >= holdLoad ? 1 : 0;
+			busyUntil = now + (mode == 5 ? 2 : 3) * busySamplePeriod;
+		measuredTier = now < busyUntil ? 2 : holdStreak >= (mode == 5 ? 2U : 1U) ? 1 : 0;
 		previousBusySample = now;
 		unsigned periods = mode == 5 && (load == UINT32_MAX || load < 300) ? 4 : 1;
 		busyNext = now + periods * busySamplePeriod;
@@ -723,7 +727,8 @@ unsigned IGFX::RPSControlPatch::hardwareBusy(uint64_t now, uint32_t heldMask) {
 			busyPublish = now + 50 * busySamplePeriod;
 		}
 	}
-	const bool fresh = lastHeldSample && now >= lastHeldSample && now - lastHeldSample <= 3 * busySamplePeriod;
+	// An older sample stops raising Apple's request, so Apple's own down steps go through sooner in mode 5
+	const bool fresh = lastHeldSample && now >= lastHeldSample && now - lastHeldSample <= (mode == 5 ? 2 : 3) * busySamplePeriod;
 	const unsigned boost = fresh ? (mode == 5 ? measuredTier : static_cast<unsigned>(now < busyUntil)) : 0;
 	__atomic_fetch_and(&rc6Sampler, ~1U, __ATOMIC_RELEASE);
 	return boost;
