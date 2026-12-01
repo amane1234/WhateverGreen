@@ -689,22 +689,31 @@ void IGFX::wrapWriteFBCControl(void *controller, uint32_t value) {
 	// Check when Apple turns FBC on: dynamic FBC is off most of the time, so the delayed checks can miss it.
 	// Apple's hwFBCSet programs the buffer base and workarounds before this write. A passing result is
 	// reused for the same power generation and surface; reads go straight to Apple's accessor.
-	if ((value & FBCEnable) && !__atomic_load_n(&s.fbcVeto, __ATOMIC_ACQUIRE)) {
+	// A veto is not final: when Apple enables FBC for a surface other than the one that failed (e.g. after a
+	// transient plane format during a modeset or direct video scanout), check again instead of waiting for
+	// the next wake or internal-panel modeset.
+	if (value & FBCEnable) {
 		auto service = static_cast<IOService *>(controller);
 		FBCCheck check;
 		if (!s.readFBCState(service, check, true)) {
 			check.control = value;
 			check.signature = fbcSignature(check);
 			const auto epoch = s.token();
-			if (epoch != __atomic_load_n(&s.fbcValidEpoch, __ATOMIC_ACQUIRE) ||
-				check.signature != __atomic_load_n(&s.fbcValidSignature, __ATOMIC_ACQUIRE)) {
+			const bool vetoed = __atomic_load_n(&s.fbcVeto, __ATOMIC_ACQUIRE);
+			const bool known = vetoed ? check.signature == __atomic_load_n(&s.fbcVetoSignature, __ATOMIC_ACQUIRE) :
+				(epoch == __atomic_load_n(&s.fbcValidEpoch, __ATOMIC_ACQUIRE) &&
+				 check.signature == __atomic_load_n(&s.fbcValidSignature, __ATOMIC_ACQUIRE));
+			if (!known) {
 				const char *reason = s.validateFBC(service, check);
 				if (!reason) {
 					__atomic_store_n(&s.fbcValidSignature, check.signature, __ATOMIC_RELEASE);
 					__atomic_store_n(&s.fbcValidEpoch, epoch, __ATOMIC_RELEASE);
-				}
-				if (reason != FBCPlaneOff)
+					if (vetoed)
+						s.setFBCVeto(nullptr);
+				} else if (reason != FBCPlaneOff) {
+					__atomic_store_n(&s.fbcVetoSignature, check.signature, __ATOMIC_RELEASE);
 					s.setFBCVeto(reason);
+				}
 			}
 		}
 	}

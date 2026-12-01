@@ -337,6 +337,8 @@ private:
 	static uint64_t fbcSignature(const FBCCheck &check);
 	// The power generation and surface signature of the last passing check, reused by Apple's FBC enables
 	uint64_t fbcValidEpoch {UINT64_MAX}, fbcValidSignature {0};
+	// Surface signature of the last failed check; a different surface is checked again on Apple's next enable
+	uint64_t fbcVetoSignature {0};
 	const char *validateFBC(IOService *controller, FBCCheck &check);
 	const char *validateGTT(IOService *controller, const FBCCheck &check);
 	bool waitFBCDisabled(IOService *controller);
