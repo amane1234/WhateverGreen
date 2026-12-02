@@ -374,14 +374,14 @@ static bool matchesFBCTimerLayout(mach_vm_address_t address, size_t size) {
 	return false;
 }
 
-void IGFX::installLifecycle(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) {
+bool IGFX::installLifecycle(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) {
 	systemWake = reinterpret_cast<const uint64_t *>(patcher.solveSymbol(KernelPatcher::KernelID, "_gIOLastWakeAbsTime"));
 	if (!systemWake)
 		patcher.clearError();
 	if (!systemWake || !matchesFBCTimerLayout(address, size) || !orgUpdateFBC || !orgFBCTimerFired ||
 		!modMMIORegistersReadSupport.orgReadRegister32) {
 		fbcGuardDevice->setProperty("weg-gpu-lifecycle", "disabled: missing prerequisite");
-		return;
+		return false;
 	}
 	KernelPatcher::RouteRequest hooks[] {
 		{"__ZN21AppleIntelFramebuffer19getPixelInformationEiiiP18IOPixelInformation", wrapPixels, orgPixels},
@@ -391,7 +391,7 @@ void IGFX::installLifecycle(KernelPatcher &patcher, size_t index, mach_vm_addres
 	if (!patcher.routeMultiple(index, hooks, arrsize(hooks), address, size)) {
 		patcher.clearError();
 		fbcGuardDevice->setProperty("weg-gpu-lifecycle", "disabled: incomplete hooks");
-		return;
+		return false;
 	}
 	__atomic_store_n(&powerToken, static_cast<uint64_t>(AwaitClock), __ATOMIC_RELEASE);
 	fbcGuardDevice->setProperty("weg-gpu-lifecycle", "installed");
@@ -415,6 +415,7 @@ void IGFX::installLifecycle(KernelPatcher &patcher, size_t index, mach_vm_addres
 		fbcGuardDevice->setProperty("weg-fbc-wake-diagnostics", fbcWakeCall ? "installed" : "unavailable");
 	}
 #endif
+	return true;
 }
 
 void IGFX::scheduleFBCWakeSample(void *controller, uint64_t epoch) {
@@ -1092,8 +1093,18 @@ bool IGFX::processKext(KernelPatcher &patcher, size_t index, mach_vm_address_t a
 			if (submodule->enabled)
 				submodule->processFramebufferKext(patcher, index, address, size);
 		
-		if (lifecycle && getRealFramebuffer(index) == &kextIntelCFLFb)
-			installLifecycle(patcher, index, address, size);
+		if (lifecycle) {
+			// Without the lifecycle hooks the power token stays Closed: admitted() would be false forever and
+			// readRegister32 would return all ones, silently disabling every other fix. Run without lifecycle.
+			const bool cfl = getRealFramebuffer(index) == &kextIntelCFLFb;
+			if (!cfl)
+				fbcGuardDevice->setProperty("weg-gpu-lifecycle", "disabled: not the CFL framebuffer");
+			if (!cfl || !installLifecycle(patcher, index, address, size)) {
+				lifecycle = false;
+				lifecycleFailed = true;
+				SYSLOG("igfx", "GPU power lifecycle unavailable, continuing without -igfxpmlifecycle");
+			}
+		}
 
 		// Then iterate through each submodule and redirect the request if and only if it is enabled
 		for (auto submodule : submodules)
@@ -2052,7 +2063,7 @@ void IGFX::applyPowerFlags(IOService *controller) {
 							// Apple's timer only exists while FBC passes its memory check: never request dynamic FBC without it
 							const auto &panel = match->connectors[0];
 							const char *reason = nullptr;
-							if (lifecycle && (token() & 7) == Closed)
+							if (lifecycleFailed || (lifecycle && (token() & 7) == Closed))
 								reason = "skipped: incomplete lifecycle hooks";
 							else if (!budgetOK)
 								reason = "skipped: invalid FBC reservation or DVMT";

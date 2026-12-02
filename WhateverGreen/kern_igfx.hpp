@@ -253,6 +253,8 @@ private:
 	// observation or a returning PM call cannot reopen a later generation.
 	enum GPUPhase : uint64_t { Closed, Transition, Off, AwaitClock, Ready };
 	bool lifecycle {false};
+	// -igfxpmlifecycle was requested but could not be installed; lifecycle was turned off again
+	bool lifecycleFailed {false};
 	uint64_t powerToken {Closed}, surfaceToken {UINT64_MAX};
 	void *powerController {nullptr};
 	uint32_t surfaceReservation {0};
@@ -289,7 +291,7 @@ private:
 			__atomic_fetch_sub(&activeAccesses, 1U, __ATOMIC_SEQ_CST);
 	}
 	bool fbcReady(void *controller) const;
-	void installLifecycle(KernelPatcher &, size_t, mach_vm_address_t, size_t);
+	bool installLifecycle(KernelPatcher &, size_t, mach_vm_address_t, size_t);
 	/**
 	 *  Wake diagnostics (-igfxpmlifecycle with igfxpwr bit 1): 3 s and 30 s after the GPU is ready again,
 	 *  read the FBC control, status, workaround and buffer registers once each. Reads only, no writes.
@@ -2204,7 +2206,9 @@ private:
 		bool fetchFirmwareBacklightFrequencyIfNecessary(void *controller) {
 			if (this->firmwareBacklightFrequency == 0) {
 				// Guard: The system should be initialized with a non-zero PWM frequency
-				auto bootValue = callbackIGFX->readRegister32(controller, BXT_BLC_PWM_FREQ1);
+				// Called from Apple's hwSetBacklight, which owns the hardware at that moment: the lifecycle gate of
+				// readRegister32 would fail it before the first ready generation (boot and every wake)
+				auto bootValue = callbackIGFX->nativeReadRegister32(controller, BXT_BLC_PWM_FREQ1);
 				if (bootValue == UINT32_MAX)
 					return false;
 				if (bootValue) {
@@ -2365,7 +2369,8 @@ private:
 		 */
 		bool fetchFirmwareBacklightControlIfNecessary(void *controller) {
 			if (this->firmwareBacklightControl == 0) {
-				auto value = callbackIGFX->readRegister32(controller, BXT_BLC_PWM_CTL1);
+				// Called from Apple's hwSetBacklight: see fetchFirmwareBacklightFrequencyIfNecessary
+				auto value = callbackIGFX->nativeReadRegister32(controller, BXT_BLC_PWM_CTL1);
 				if (value == UINT32_MAX)
 					return false;
 				this->firmwareBacklightControl = value;
