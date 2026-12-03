@@ -2763,6 +2763,62 @@ private:
 	} modDisplayDataBufferEarlyOptimizer;
 	
 	/**
+	 *  A submodule that turns the display off and on once after a wake from hibernation (S4)
+	 *
+	 *  After an S4 image restore the firmware and the bootloader have already lit the internal panel, so the
+	 *  framebuffer driver resumes on top of a live display rather than the powered down one it left behind
+	 *  (as after S3). On some laptops the first panel light-up after such a restore stays black, while the
+	 *  rest of the system works, until the display is turned off and on again.
+	 *
+	 *  This submodule performs that display sleep and wake through the display wrangler, the same path as
+	 *  `pmset displaysleepnow` followed by user activity, once per hibernate wake and only when the display
+	 *  first reaches full power. Nothing in the framebuffer driver is patched and no register is touched.
+	 */
+	class HibernateDisplayCycle: public PatchSubmodule {
+		// kIOHibernateStateWakingFromHibernate: set by the restore, kept until the next sleep
+		static constexpr uint32_t kWakingFromHibernate = 2;
+		// IODisplayWrangler power state of a display that is on
+		static constexpr unsigned long kWranglerPowerStateMax = 4;
+		// Default time in ms between the display reaching full power and turning it off
+		static constexpr uint32_t kDefaultDelay = 2000;
+		// Time in ms the display stays off; the wrangler ignores activity for this long
+		static constexpr uint32_t kOffTime = 1000;
+		// Extra time in ms before the display is turned back on
+		static constexpr uint32_t kOnMargin = 500;
+		static constexpr uint32_t kMaxDelay = 30000;
+
+		const uint32_t *hibernateState {nullptr};
+		IONotifier *systemNotifier {nullptr};
+		IONotifier *publishNotifier {nullptr};
+		IONotifier *wranglerNotifier {nullptr};
+		IOService *wrangler {nullptr};
+		void *cycleCall {nullptr};
+		uint32_t delay {kDefaultDelay};
+
+		// Incremented on every system sleep; scheduled work from an earlier wake is ignored
+		uint64_t wakeGeneration {0};
+		// Wake generation that was last armed, so that each wake arms at most once
+		uint64_t armedGeneration {UINT64_MAX};
+		// An S4 wake happened and the display has not been cycled yet in this wake
+		bool armed {false};
+
+		enum CyclePhase : uintptr_t { PhaseOff = 1, PhaseOn = 2 };
+
+		bool wakingFromHibernate() const;
+		void schedule(const char *reason);
+		bool request(OSObject *idle);
+		static IOReturn systemPowerChanged(void *target, void *refCon, UInt32 messageType, IOService *provider, void *messageArgument, vm_size_t argSize);
+		static bool wranglerPublished(void *target, void *refCon, IOService *newService, IONotifier *notifier);
+		static IOReturn wranglerPowerChanged(void *target, void *refCon, UInt32 messageType, IOService *provider, void *messageArgument, vm_size_t argSize);
+		static void cycle(void *param0, void *param1);
+
+	public:
+		// MARK: Patch Submodule IMP
+		void deinit() override;
+		void processKernel(KernelPatcher &patcher, DeviceInfo *info) override;
+	} modHibernateDisplayCycle;
+	
+	/**
 	 *  A collection of shared submodules
 	 */
 	PatchSubmodule *sharedSubmodules[3] = {
@@ -2774,7 +2830,7 @@ private:
 	/**
 	 *  A collection of submodules
 	 */
-	PatchSubmodule *submodules[21] = {
+	PatchSubmodule *submodules[22] = {
 		&modDVMTCalcFix,
 		&modDPCDMaxLinkRateFix,
 		&modCoreDisplayClockFix,
@@ -2796,6 +2852,7 @@ private:
 		&modFramebufferDebugSupport,
 		&modMaxPixelClockOverride,
 		&modDisplayDataBufferEarlyOptimizer,
+		&modHibernateDisplayCycle,
 	};
 	
 	/**
