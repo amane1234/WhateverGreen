@@ -1,232 +1,246 @@
-WhateverGreen
-=============
+# WhateverGreen Experimental
 
 [![Build Status](https://github.com/acidanthera/WhateverGreen/actions/workflows/main.yml/badge.svg?branch=master)](https://github.com/acidanthera/WhateverGreen/actions) [![Scan Status](https://scan.coverity.com/projects/16177/badge.svg?flat=1)](https://scan.coverity.com/projects/16177)
 
-[Lilu](https://github.com/acidanthera/Lilu) plugin providing patches to select GPUs on macOS. Requires Lilu 1.5.6 or newer.
+WhateverGreen is a [Lilu](https://github.com/acidanthera/Lilu) plugin that patches selected GPUs on macOS. **Requires Lilu 1.5.6 or newer.**
 
-#### Features
 
-- Fixes boot to black screen on AMD and NVIDIA
-- Fixes sleep wake to black screen on AMD
-- Fixes boot screen distortion in certain cases
-- Fixes transmitter/encoder in autodetected connectors for multimonitor support (`-raddvi`)
-- Fixes HD 7730/7750/7770/R7 250/R7 250X initialisation (`radpg=15`)
-- Allows tuning of aty_config, aty_properties, cail_properties via ACPI
-- Allows enforcing 24-bit mode on unsupported displays (`-rad24`)
-- Allows booting without video acceleration (`-radvesa`)
-- Allows automatically setting GPU model name or providing it manually for RadeonFramebuffer
-- Allows specifying custom connectors via device properties for RadeonFramebuffer
-- Allows tuning autodetected connector priority via device properties (HD 7xxx or newer)
-- Fixes an issue in AppleGraphicsDevicePolicy.kext so that we could use a MacPro6,1 board-id/model combination,  without the usual hang with a black screen. [Patching AppleGraphicsDevicePolicy.kext](https://pikeralpha.wordpress.com/2015/11/23/patching-applegraphicsdevicepolicy-kext)
-- Modifies macOS to recognize NVIDIA's web drivers as platform binaries. This resolves the issue with transparent windows without content, which appear for applications that use Metal and have Library Validation enabled. Common affected applications are iBooks and Little Snitch Network Monitor, though this patch is universal and fixes them all. [NVWebDriverLibValFix](https://github.com/mologie/NVWebDriverLibValFix)
-- Injects IOVARendererID into GPU properties (required for Shiki-based solution for non-freezing Intel and/or any discrete GPU)
-- For Intel HD digital audio HDMI, DP, Digital DVI (Patches connector-type DP -> HDMI)
-- Fixes NVIDIA GPU interface stuttering on 10.13 (official and web drivers)
-- Fixes the kernel panic caused by an invalid link rate reported by DPCD on some laptops with Intel IGPU.
-- Fixes the infinite loop on establishing Intel HDMI connections with a higher pixel clock rate on Skylake, Kaby Lake and Coffee Lake platforms.
-- Implements the driver support for onboard LSPCON chips to enable DisplayPort to HDMI 2.0 output on some platforms with Intel IGPU.
-- Enforces complete modeset on non-built-in displays on Kaby Lake and newer to fix booting to black screen.
-- Allows non-supported cards to use HW video encoder (`-radcodec`)
-- Fixes choppy video playback on Intel Kaby Lake and newer.
-- Fixes black screen on Intel HD since 10.15.5.
-- Adds workaround for rare force wake timeout panics on Intel KBL and CFL.
-- Supports all valid Core Display Clock (CDCLK) freqencies on Intel ICL platforms.
-- Fixes the kernel panic caused by an incorrectly calculated amount of DVMT pre-allocated memory on Intel ICL platforms.
-- Makes brightness transitions smoother on Intel IVB+ platforms.
-- Fixes the short period garbled screen issue after the system boots on Intel ICL platforms.
-- Fixes the PWM backlight control of the built-in display that is directly wired to AMD Radeon RX 5000 series graphic cards.
-- Fixes the freeze during iGPU initialization that may occur on certain laptops such as Chromebooks on macOS 10.15 and later.
+## Features
 
-#### Documentation
+### AMD Radeon
+- Fixes boot black screens on AMD/NVIDIA, AMD sleep/wake black screens, and some boot-screen distortion.
+- Corrects autodetected DVI transmitters/encoders for multi-display setups (`-raddvi`).
+- Fixes initialization of HD 7730/7750/7770 and R7 250/250X (`radpg=15`).
+- Supports ACPI tuning of `aty_config`, `aty_properties`, and `cail_properties`.
+- Supports 24-bit display mode on otherwise unsupported displays (`-rad24`) and booting without video acceleration (`-radvesa`).
+- Supports automatic or manual GPU naming, custom RadeonFramebuffer connectors, and connector-priority tuning (HD 7xxx or newer).
+- Fixes the AppleGraphicsDevicePolicy black-screen hang with the MacPro6,1 board-id/model combination ([details](https://pikeralpha.wordpress.com/2015/11/23/patching-applegraphicsdevicepolicy-kext)).
+- Fixes PWM backlight control on built-in displays wired directly to AMD Radeon RX 5000 GPUs.
 
-Read [FAQs](./Manual/) and avoid asking any questions. No support is provided for the time being.
+### NVIDIA
+- Makes NVIDIA web drivers appear as platform binaries, fixing blank transparent windows in Metal apps with Library Validation (e.g. iBooks and Little Snitch; based on [NVWebDriverLibValFix](https://github.com/mologie/NVWebDriverLibValFix)).
+- Fixes GPU-interface stuttering on macOS 10.13 with official and web drivers.
 
-#### Boot arguments
+### Intel integrated graphics
+- Injects `IOVARendererID` into GPU properties (used by Shiki-based solutions for non-freezing Intel or discrete GPUs).
+- Corrects digital-audio connector types for HDMI, DisplayPort, and Digital DVI (DP → HDMI).
+- Fixes kernel panics from invalid DPCD link rates and high-pixel-clock HDMI connection loops on Skylake, Kaby Lake, and Coffee Lake.
+- Adds onboard LSPCON support for DisplayPort-to-HDMI 2.0 output.
+- Forces complete modesets on external displays on Kaby Lake and newer to prevent boot black screens.
+- Allows unsupported GPUs to use the hardware video encoder (`-radcodec`).
+- Fixes choppy video playback on Kaby Lake and newer, and Intel HD black screens since macOS 10.15.5.
+- Works around rare ForceWake timeout panics on Kaby Lake/Coffee Lake.
+- Supports all valid CDCLK frequencies and fixes DVMT pre-allocation calculation panics on Ice Lake.
+- Smooths brightness transitions on Ivy Bridge and newer; fixes brief post-boot display corruption on Ice Lake.
+- Prevents iGPU-initialization freezes on some laptops (including Chromebooks) on macOS 10.15 and newer.
 
-##### Global
+## Documentation and support
 
-| Boot argument 	| DeviceProperties 	| Description 	|
-|---	|---	|---	|
-| `-cdfon` 			  | `enable-hdmi20`  | Enable HDMI 2.0 patches on iGPU and dGPU (Not implemented for macOS 11+)  |
-| `-wegbeta` 		  | N/A 	| Enable WhateverGreen on unsupported macOS versions (26 and below are enabled by default) 	|
-| `-wegdbg` 		  | N/A 	| Enable debug printing (available in DEBUG binaries) 	|
-| `-wegoff` 		  | N/A 	| Disable WhateverGreen 	|
+See the [FAQs and manuals](./Manual/). Support is currently unavailable.
 
-##### Switch GPU
+## Boot arguments
 
-| Boot argument 	| DeviceProperties 	| Description 	|
-|---	|---	|---	|
-| `-wegnoegpu` 		| `disable-gpu` property to each GFX0 	| Disable all external GPUs 	|
-| `-wegnoigpu` 		| `disable-gpu` property to IGPU 	| Disable internal GPU 	|
-| `-wegswitchgpu` | `switch-to-external-gpu` property to IGPU 	| Disable internal GPU when external GPU is installed 	|
+`DeviceProperties` entries shown below are alternatives to the corresponding boot arguments unless otherwise noted. `N/A` means there is no listed property equivalent.
 
-##### AMD Radeon
+### Global
 
-| Boot argument 	| DeviceProperties 	| Description 	|
-|---	|---	|---	|
-| `-rad24` 			  | N/A 	| Enforce 24-bit display mode 	|
-| `-radcodec` 		| N/A 	| Force the spoofed PID to be used in AMDRadeonVADriver 	|
-| `-raddvi` 		  | N/A 	| Enable DVI transmitter correction (required for 290X, 370, etc.) 	|
-| `-radvesa` 		  | N/A 	| Disable ATI/AMD video acceleration completely 	|
-| `radpg=15` 		  | N/A 	| Disable several power-gating modes (see [FAQ Radeon](./Manual/FAQ.Radeon.en.md), required for Cape Verde GPUs: Radeon HD 7730/7750/7770/R7 250/R7 250X) 	|
-
-##### Board-id
-
-| Boot argument 	  | DeviceProperties 	| Description 	|
-|---	|---	|---	  |
-| `agdpmod=ignore` 	| `agdpmod` property to external GPU 	| Disables AGDP patches (`vit9696,pikera` value is implicit default for external GPUs) 	|
-| `agdpmod=pikera` 	| `agdpmod` property to external GPU 	| Replaces `board-id` with `board-ix` 	|
-| `agdpmod=vit9696` | `agdpmod` property to external GPU 	| Disable check for `board-id` 	|
-
-##### Nvidia
-
-| Boot argument 	  | DeviceProperties 	| Description 	|
-|---	|---	|---	  |
-| `-ngfxdbg` 		    | N/A 	| Enable NVIDIA driver error logging 	|
-| `ngfxcompat=1` 	  | `force-compat` 	| Ignore compatibility check in NVDAStartupWeb 	|
-| `ngfxgl=1` 		    | `disable-metal` 	| Disable Metal support on NVIDIA 	|
-| `ngfxsubmit=0` 	  | `disable-gfx-submit` 	| Disable interface stuttering fix on 10.13 	|
-
-##### Intel HD Graphics
-
-| Boot argument 	  | DeviceProperties 	| Description 	|
-|---	|---	|---	  |
-| `-igfxblr` 		    | `enable-backlight-registers-fix` property on IGPU 	| Fix backlight registers on KBL, CFL and ICL platforms 	|
-| `-igfxbls` 		    | `enable-backlight-smoother` property on IGPU 	| Make brightness transitions smoother on IVB+ platforms. [Read the manual](./Manual/FAQ.IntelHD.en.md#customize-the-behavior-of-the-backlight-smoother-to-improve-your-experience) 	|
-| `-igfxs4cycle` 		| `enable-hibernate-display-cycle` property on IGPU 	| Turn the display off and on once after a wake from hibernation (S4), through the display wrangler like `pmset displaysleepnow`. For laptops whose panel stays black after an S4 restore, while the rest of the system works, until the display is turned off and on. `igfxs4cycledelay=MS` (`hibernate-display-cycle-delay` property, default `2000`, at most `30000`) sets the wait after the display powers on. Does nothing after S3 or a normal boot. 	|
-| `-igfxblt` | `enable-backlight-registers-alternative-fix` property on IGPU  | An alternative to the Backlight Registers Fix and make Backlight Smoother work on KBL/CFL platforms running macOS 13.4 or later. [Read the manual](./Manual/FAQ.IntelHD.en.md#fix-the-3-minute-black-screen-issue-on-cfl-platforms-running-macos-134-or-later) |
-| `-igfxcdc` 		    | `enable-cdclk-frequency-fix` property on IGPU 	| Support all valid Core Display Clock (CDCLK) frequencies on ICL platforms. [Read the manual](./Manual/FAQ.IntelHD.en.md#support-all-possible-core-display-clock-cdclk-frequencies-on-icl-platforms) 	 |
-| `-igfxdbeo` 		  | `enable-dbuf-early-optimizer` property on IGPU 	| Fix the Display Data Buffer (DBUF) issues on ICL+ platforms. [Read the manual](./Manual/FAQ.IntelHD.en.md#fix-the-issue-that-the-builtin-display-remains-garbled-after-the-system-boots-on-icl-platforms) 	|
-| `-igfxdump` 		  | N/A 	| Dump IGPU framebuffer kext to `/var/log/AppleIntelFramebuffer_X_Y` (available in DEBUG binaries) 	|
-| `-igfxdvmt` 		  | `enable-dvmt-calc-fix` property on IGPU 	| Fix the kernel panic caused by an incorrectly calculated amount of DVMT pre-allocated memory on Intel ICL platforms 	|
-| `-igfxfbdump` 		| N/A 	| Dump native and patched framebuffer table to ioreg at `IOService:/IOResources/WhateverGreen` 	|
-| `-igfxhdmidivs` 	| `enable-hdmi-dividers-fix` property on IGPU 	| Fix the infinite loop on establishing Intel HDMI connections with a higher pixel clock rate on SKL, KBL and CFL platforms 	|
-| `-igfxi2cdbg` 	  | N/A 	| Enable verbose output in I2C-over-AUX transactions (only for debugging purposes) 	|
-| `-igfxlspcon` 	  | `enable-lspcon-support` property on IGPU 	| Enable the driver support for onboard LSPCON chips.<br> [Read the manual](./Manual/FAQ.IntelHD.en.md#lspcon-driver-support-to-enable-displayport-to-hdmi-20-output-on-igpu) 	|
-| `-igfxmlr` 		    | `enable-dpcd-max-link-rate-fix` property on IGPU 	| Apply the maximum link rate fix 	|
-| `-igfxmpc` 		    | `enable-max-pixel-clock-override` and `max-pixel-clock-frequency` properties on IGPU 	| Increase max pixel clock (as an alternative to patching `CoreDisplay.framework` 	|
-| `-igfxnohdmi` 	  | `disable-hdmi-patches` 	| Disable DP to HDMI conversion patches for digital sound 	|
-| `-igfxnotelemetryload` | `disable-telemetry-load` property on IGPU  | Disables iGPU telemetry loading that may cause a freeze during startup on certain laptops such as Chromebooks
-| `-igfxsklaskbl` 	| N/A 	| Enforce Kaby Lake (KBL) graphics kext being loaded and used on Skylake models (KBL `device-id` and `ig-platform-id` are required. Not required on macOS 13 and above) 	|
-| `-igfxtypec` 		 	| N/A 	| Force DP connectivity for Type-C platforms 	|
-| `-igfxvesa` 		  | N/A 	| Disable Intel Graphics acceleration 	|
-| `igfxagdc=0` 		  | `disable-agdc` property on IGPU 	| Disable AGDC 	|
-| `igfxfcms=1` 		  | `complete-modeset` property on IGPU 	| Force complete modeset on Skylake or Apple firmwares 	|
-| `igfxfcmsfbs=` 	  | `complete-modeset-framebuffers` property on IGPU 	| Specify indices of connectors for which complete modeset must be enforced. Each index is a byte in a 64-bit word; for example, value `0x010203` specifies connectors 1, 2, 3. If a connector is not in the list, the driver's logic is used to determine whether complete modeset is needed. Pass `-1` to disable.  	|
-| `igfxframe=frame` | `AAPL,ig-platform-id` or `AAPL,snb-platform-id` property on IGPU 	| Inject a dedicated framebuffer identifier into IGPU (only for TESTING purposes) 	|
-| `igfxfw=2` 		    | `igfxfw` property on IGPU 	| Force loading of Apple GuC firmware 	|
-| `igfxgl=1` 		    | `disable-metal` 	| Disable Metal support on Intel 	|
-| `igfxmetal=1` 	  | `enable-metal` 	| Force enable Metal support on Intel for offline rendering 	|
-| `igfxonln=1` 		  | `force-online` property on IGPU 	| Force online status on all displays 	|
-| `igfxonlnfbs=MASK`| `force-online-framebuffers` property on IGPU 	| Specify indices of connectors for which online status is enforced. Format is similar to `igfxfcmsfbs` 	|
-| `igfxpavp=1` 		  | `igfxpavp` property on IGPU 	| Force enable PAVP output 	|
-| `igfxrpsc=1` 		 	| `rps-control` property on IGPU 	| Enable RPS control patch (improves IGPU performance). `1` boosts to the maximum frequency only under sustained load, `2` always requests the maximum frequency (old behaviour, can keep the GPU at maximum clock after S3/S4 sleep). **Experimental branch only**, KBL/CFL/CML: `3` measures GT load from the hardware RP busy counters without boosting (`weg-rps-busy-permille`), `4` boosts only while that measured load stays high, `5` three-tier boost limited by AC/battery and CPU temperature, `6` Linux i915 frequency policy (can also lower the frequency) 	|
-| `igfxgtfloor=MHz` 		| `gt-floor-freq` property on IGPU 	| With Apple GuC (`igfxfw=2`), cap the GPU minimum frequency that AGPM requests (e.g. 500 MHz) at the given value. Values at or below the hardware minimum give the hardware minimum (e.g. `igfxgtfloor=300`). KBL and CFL framebuffers only 	|
-| `-igfxrc6fix` 		 	| `enable-rc6-fix` property on IGPU 	| Restore the RC6 (GPU idle power state) configuration when it is lost, e.g. after S3/S4 sleep, and log RC6 problems (`igfx_pm` in the kernel log). **Experimental branch:** only reports the RC_CONTROL value Apple's driver reads (`weg-rc6-control`, `weg-rc6-status`); recovery is left to the Apple driver. SKL/KBL/CFL/CML only 	|
-| `igfxpwr=MASK` 		 	| N/A 	| **Experimental.** Power diagnostics and display power policy requests for a display-connected KBL/CFL/CML iGPU, off by default. Bits: `1` observe for testing (RC6 residency and display registers the framebuffer already reads, published as `weg-power-*` IGPU properties), `2` request native FBC, `256` observe native dynamic FBC, `4` request native dynamic CDCLK, `8` HWP-EPP-aware boost for `igfxrpsc=1`, `4` and `5`, `16` PSR off, `32` DC states limited to DC5, `64` DC5/DC6 off, `128` native modeset (no forced complete modeset). Try one policy change per boot. [Read the manual](./Manual/IntelPowerExperiments.md) 	|
-| `igfxsnb=0` 		  | N/A 	| Disable IntelAccelerator name fix for Sandy Bridge CPUs 	|
-
-##### Backlight
-
-| Boot argument 	| DeviceProperties 	| Description 	|
-|---	|---	|---	|
-| `applbkl=3` 		| `applbkl` property 	| Enable PWM backlight control of AMD Radeon RX 5000 series graphic cards [read here.](./Manual/FAQ.Radeon.en.md) 	|
-| `applbkl=0` 		| `applbkl` property on IGPU 	| Disable AppleBacklight.kext patches for IGPU. <br>In case of custom AppleBacklight profile [read here](./Manual/FAQ.OldPlugins.en.md) 	|
-
-##### 2nd Boot stage
-
-| Boot argument 	| DeviceProperties 	| Description 	|
-|---	|---	|---	|
-| `gfxrst=1` 		  | N/A 	| Prefer drawing Apple logo at 2nd boot stage instead of framebuffer copying 	|
-| `gfxrst=4` 		  | N/A 	| Disable framebuffer init interaction during 2nd boot stage 	|
-
-##### Misc
-
-| Boot argument 	| DeviceProperties 	| Description 	|
-|---	|---	|---	|
-| `wegtree=1` 		| `rebuild-device-tree` property 	| Force device renaming on Apple FW 	|
-
-#### Credits
-
-- [Apple](https://www.apple.com) for macOS
-- [AMD](https://www.amd.com) for ATOM VBIOS parsing code
-- [The PCI ID Repository](http://pci-ids.ucw.cz) for multiple GPU model names
-- [Andrey1970AppleLife](https://github.com/Andrey1970AppleLife) for [FAQs](./Manual/)
-- [FireWolf](https://github.com/0xFireWolf/) for the DPCD maximum link rate fix, infinite loop fix for Intel HDMI connections, LSPCON driver support, Core Display Clock frequency fix for ICL platforms, DVMT pre-allocated memory calculation fix for ICL platforms, Backlight Smoother for IVB+ platforms, Display Data Buffer fix for ICL platforms, and Backlight Registers Alternative Fix.
-- [Floris497](https://github.com/Floris497) for the CoreDisplay [patches](https://github.com/Floris497/mac-pixel-clock-patch-v2)
-- [Fraxul](https://github.com/Fraxul) for original CFL backlight patch
-- [headkaze](https://github.com/headkaze) for Intel framebuffer patching code and CFL backlight patch improvements
-- [hieplpvip](https://github.com/hieplpvip) for initial AppleBacklight patching plugin
-- [igork](https://applelife.ru/members/igork.564/) for power-gating patch discovery and various FP research
-- [lvs1974](https://applelife.ru/members/lvs1974.53809) for continuous implementation of Intel and NVIDIA fixing code
-- [mologie](https://github.com/mologie/NVWebDriverLibValFix) for creating NVWebDriverLibValFix.kext which forces macOS to recognize NVIDIA's web drivers as platform binaries
-- [PMheart](https://github.com/PMheart) for CoreDisplay patching code and Intel fix backporting
-- [RehabMan](https://github.com/RehabMan) for various enhancements
-- [RemB](https://applelife.ru/members/remb.8064/) for continuing sleep-wake research and finding the right register for AMD issues
-- [Vandroiy](https://applelife.ru/members/vandroiy.83653/) for maintaining the GPU model detection database
-- [YungRaj](https://github.com/YungRaj) and [syscl](https://github.com/syscl) for Intel fix backporting
-- [vit9696](https://github.com/vit9696) for writing the software and maintaining it
-
-#### Experimental branch
-
-This `experimental` branch is `master` plus **experimental** Intel graphics power options. **Default: off.** Without `igfxpwr` or the new `igfxrpsc` values in `boot-args` none of the features below run, and the kext behaves exactly like `master`. There is no DeviceProperties equivalent for `igfxpwr`, so nothing can turn it on by accident. Keep a bootable copy of your current EFI while testing.
-
-##### What is added
-
-For a display-connected Kaby Lake, Coffee Lake or Comet Lake iGPU on the Apple KBL/CFL framebuffer. `igfxpwr=MASK` is the sum of these bits:
-
-| Bit | Value | Effect |
+| Boot argument | DeviceProperties | Description |
 |---|---|---|
-| Observe | `1` | Testing only. Publishes GT RC6 residency and the last PSR, DC state, FBC and CDCLK registers the Apple framebuffer read, as `weg-power-*` properties on IGPU. Samples ride on GPU notifications at most every 5 s; no new timer. Changes nothing. |
-| FBC | `2` | Asks the Apple framebuffer for native FBC (adds `FBFramebufferCompression`, 0x4, to the selected platform entry), after checking the DVMT against the entry's stolen memory (`weg-fbc-platform-budget-ok`). |
-| CDCLK | `4` | Asks for native dynamic CDCLK. Also needs Apple's `SupportDynamicCDClk=1` and `dc6config=3`. |
-| EPP | `8` | With `igfxrpsc=1`, `4` or `5`, follows the CPU's HWP EPP: power saving (128–255) defers WhateverGreen's extra RP0 boost, performance (0–63) lets `igfxrpsc=1` boost after one busy interval instead of two. Reads MSRs only, never writes them. |
-| PSR off | `16` | Clears the enable bit from the framebuffer's PSR1/PSR2 control writes, so PSR is never entered. |
-| DC5 limit | `32` | Writes a DC6 request as DC5. |
-| DC off | `64` | Clears DC5/DC6 from DC state writes (overrides `32`). |
-| Native modeset | `128` | Turns off WhateverGreen's forced complete modeset so the Apple driver decides when one is needed, like `igfxfcms=0` (an explicit `igfxfcms` or `complete-modeset` wins). |
-| Dynamic FBC | `256` | Testing only. Observes with dynamic FBC left under native policy. The forced dynamic FBC path is suspended pending panic diagnosis. |
+| `-cdfon` | `enable-hdmi20` | Enable HDMI 2.0 patches on iGPU/dGPU. Not implemented on macOS 11+. |
+| `-wegbeta` | — | Enable WhateverGreen on unsupported macOS versions. macOS 26 and older are enabled by default. |
+| `-wegdbg` | — | Enable debug logging (DEBUG binaries only). |
+| `-wegoff` | — | Disable WhateverGreen. |
 
-The branch also adds four `igfxrpsc` modes (KBL/CFL/CML only, otherwise RPS control stays off). They read the GT's own RP busy counters during Apple's PM notifications only; no timer and no ForceWake request is added:
+### GPU switching
 
-| `igfxrpsc` | Effect |
-|---|---|
-| `3` | Testing only: measures the GT busy share (`weg-rps-busy-permille`, 1000 = 100%), `weg-rps-high-load` and `weg-rps-busy-status`. Never changes the frequency. |
-| `4` | Boosts to RP0 only after three 20 ms samples in a row at 85% busy or more, and keeps the boost while the load stays above 60%. |
-| `5` | Three tiers: Apple's request below 65% busy, up to the midpoint between the minimum and maximum frequency after two samples at 65% or more, RP0 after three samples at 90% or more; a boost ends 40 ms after the last qualifying sample. Battery or a small CPU thermal margin limits it to the midpoint; it only ever raises Apple's request. Add `-igfxvblboost` to also promote the middle tier to RP0 near the next VBL. |
-| `6` | The Linux i915 policy (`intel_rps.c`) instead of Apple's: power zones with up/down thresholds of 95/85%, 90/75% and 85/60% busy, doubling steps, a 300 MHz base (efficient) frequency, a 1 s down timeout to it and then the minimum, and the minimum while the GT idles. It requests its own frequency, above or below Apple's. The battery/thermal limits of `5` cap it; when they leave the driver in control, or no recent sample exists, Apple's request is kept. |
+| Boot argument | DeviceProperties | Description |
+|---|---|---|
+| `-wegnoegpu` | `disable-gpu` on each `GFX0` | Disable all external GPUs. |
+| `-wegnoigpu` | `disable-gpu` on `IGPU` | Disable the internal GPU. |
+| `-wegswitchgpu` | `switch-to-external-gpu` on `IGPU` | Disable the internal GPU when an external GPU is installed. |
 
-An enabled explicit `framebuffer-flags` patch takes precedence over bits `2` and `4`. Bits `16`, `32` and `64` only lower what Apple's driver requests: they cannot enable PSR or a deeper DC state the driver did not ask for. Turning PSR or DC states off normally costs power; it is meant for A/B baselines and for finding the cause of flicker, wake or black-screen problems. Full details: [Manual/IntelPowerExperiments.md](./Manual/IntelPowerExperiments.md).
+### AMD Radeon
 
-##### Daily use
+| Boot argument | DeviceProperties | Description |
+|---|---|---|
+| `-rad24` | — | Force 24-bit display mode. |
+| `-radcodec` | — | Force the spoofed PID in `AMDRadeonVADriver`. |
+| `-raddvi` | — | Enable DVI transmitter correction (e.g. 290X, 370). |
+| `-radvesa` | — | Disable ATI/AMD video acceleration. |
+| `radpg=15` | — | Disable several power-gating modes. Required by Cape Verde GPUs (HD 7730/7750/7770, R7 250/250X); see [Radeon FAQ](./Manual/FAQ.Radeon.en.md). |
 
-The options that change behaviour publish nothing at runtime, only a few properties set once at boot. Leave the testing options out: for example `igfxpwr=2 igfxrpsc=5` (FBC and the three-tier boost) instead of `igfxpwr=3 igfxrpsc=5`. Check once that it is applied:
+### Board ID / AGDP
+
+| Boot argument | DeviceProperties | Description |
+|---|---|---|
+| `agdpmod=ignore` | `agdpmod` on external GPU | Disable AGDP patches. `vit9696,pikera` is the implicit default for external GPUs. |
+| `agdpmod=pikera` | `agdpmod` on external GPU | Replace `board-id` with `board-ix`. |
+| `agdpmod=vit9696` | `agdpmod` on external GPU | Disable the `board-id` check. |
+
+### NVIDIA
+
+| Boot argument | DeviceProperties | Description |
+|---|---|---|
+| `-ngfxdbg` | — | Enable NVIDIA driver error logging. |
+| `ngfxcompat=1` | `force-compat` | Bypass the compatibility check in `NVDAStartupWeb`. |
+| `ngfxgl=1` | `disable-metal` | Disable NVIDIA Metal support. |
+| `ngfxsubmit=0` | `disable-gfx-submit` | Disable the macOS 10.13 interface-stuttering fix. |
+
+### Intel HD Graphics
+
+| Boot argument | DeviceProperties | Description |
+|---|---|---|
+| `-igfxblr` | `enable-backlight-registers-fix` on `IGPU` | Fix backlight registers on Kaby Lake, Coffee Lake, and Ice Lake. |
+| `-igfxbls` | `enable-backlight-smoother` on `IGPU` | Smooth brightness transitions on Ivy Bridge and newer. [Manual](./Manual/FAQ.IntelHD.en.md#customize-the-behavior-of-the-backlight-smoother-to-improve-your-experience). |
+| `-igfxs4cycle` | `enable-hibernate-display-cycle` on `IGPU` | After S4 restore, cycle the display off/on through the display wrangler (like `pmset displaysleepnow`) to recover a panel that stays black while macOS remains running. Set `igfxs4cycledelay=MS` (property: `hibernate-display-cycle-delay`) for the post-power-on delay: default 2000 ms, maximum 30000 ms. No effect after S3 or normal boot. |
+| `-igfxblt` | `enable-backlight-registers-alternative-fix` on `IGPU` | Alternative Backlight Registers Fix; also enables Backlight Smoother on Kaby Lake/Coffee Lake with macOS 13.4+. [Manual](./Manual/FAQ.IntelHD.en.md#fix-the-3-minute-black-screen-issue-on-cfl-platforms-running-macos-134-or-later). |
+| `-igfxcdc` | `enable-cdclk-frequency-fix` on `IGPU` | Support all valid CDCLK frequencies on Ice Lake. [Manual](./Manual/FAQ.IntelHD.en.md#support-all-possible-core-display-clock-cdclk-frequencies-on-icl-platforms). |
+| `-igfxdbeo` | `enable-dbuf-early-optimizer` on `IGPU` | Fix DBUF issues on Ice Lake and newer. [Manual](./Manual/FAQ.IntelHD.en.md#fix-the-issue-that-the-builtin-display-remains-garbled-after-the-system-boots-on-icl-platforms). |
+| `-igfxdump` | — | Dump the iGPU framebuffer kext to `/var/log/AppleIntelFramebuffer_X_Y` (DEBUG binaries only). |
+| `-igfxdvmt` | `enable-dvmt-calc-fix` on `IGPU` | Fix DVMT pre-allocation calculation panics on Ice Lake. |
+| `-igfxfbdump` | — | Dump native and patched framebuffer tables to `IOService:/IOResources/WhateverGreen` in IORegistry. |
+| `-igfxhdmidivs` | `enable-hdmi-dividers-fix` on `IGPU` | Fix high-pixel-clock HDMI connection loops on Skylake, Kaby Lake, and Coffee Lake. |
+| `-igfxi2cdbg` | — | Verbose I2C-over-AUX logging (debugging only). |
+| `-igfxlspcon` | `enable-lspcon-support` on `IGPU` | Enable onboard LSPCON support. [Manual](./Manual/FAQ.IntelHD.en.md#lspcon-driver-support-to-enable-displayport-to-hdmi-20-output-on-igpu). |
+| `-igfxmlr` | `enable-dpcd-max-link-rate-fix` on `IGPU` | Apply the maximum DPCD link-rate fix. |
+| `-igfxmpc` | `enable-max-pixel-clock-override` and `max-pixel-clock-frequency` on `IGPU` | Increase the maximum pixel clock instead of patching `CoreDisplay.framework`. |
+| `-igfxnohdmi` | `disable-hdmi-patches` | Disable DP-to-HDMI connector patches for digital audio. |
+| `-igfxnotelemetryload` | `disable-telemetry-load` on `IGPU` | Disable iGPU telemetry loading, which can freeze startup on some laptops (e.g. Chromebooks). |
+| `-igfxsklaskbl` | — | Use the Kaby Lake graphics kext on Skylake. Requires Kaby Lake `device-id` and `ig-platform-id`; unnecessary on macOS 13+. |
+| `-igfxtypec` | — | Force DisplayPort connectivity on Type-C platforms. |
+| `-igfxvesa` | — | Disable Intel graphics acceleration. |
+| `igfxagdc=0` | `disable-agdc` on `IGPU` | Disable AGDC. |
+| `igfxfcms=1` | `complete-modeset` on `IGPU` | Force complete modesets on Skylake or Apple firmware. |
+| `igfxfcmsfbs=MASK` | `complete-modeset-framebuffers` on `IGPU` | Select connectors requiring complete modesets. Each byte in the 64-bit value is a connector index (`0x010203` = connectors 1, 2, and 3). Unlisted connectors use driver logic; `-1` disables the patch. |
+| `igfxframe=frame` | `AAPL,ig-platform-id` or `AAPL,snb-platform-id` on `IGPU` | Inject a framebuffer ID for testing only. |
+| `igfxfw=2` | `igfxfw` on `IGPU` | Force Apple GuC firmware loading. |
+| `igfxgl=1` | `disable-metal` | Disable Intel Metal support. |
+| `igfxmetal=1` | `enable-metal` | Force Intel Metal support for offline rendering. |
+| `igfxonln=1` | `force-online` on `IGPU` | Force all displays online. |
+| `igfxonlnfbs=MASK` | `force-online-framebuffers` on `IGPU` | Select connectors to force online; uses the same mask format as `igfxfcmsfbs`. |
+| `igfxpavp=1` | `igfxpavp` on `IGPU` | Force-enable PAVP output. |
+| `igfxrpsc=1` | `rps-control` on `IGPU` | Enable RPS control: `1` boosts to maximum under sustained load; `2` always requests maximum (legacy behavior; may leave the GPU at max clock after S3/S4). Experimental branch modes `3`–`6` are described below. Kaby Lake/Coffee Lake/Comet Lake only. |
+| `igfxgtfloor=MHz` | `gt-floor-freq` on `IGPU` | With Apple GuC (`igfxfw=2`), cap the minimum frequency requested by AGPM. Example: `igfxgtfloor=500`; values at/below the hardware minimum use that minimum (e.g. `igfxgtfloor=300`). Kaby Lake/Coffee Lake framebuffers only. |
+| `-igfxrc6fix` | `enable-rc6-fix` on `IGPU` | Restore lost RC6 idle-state configuration (e.g. after S3/S4) and log issues as `igfx_pm` in the kernel log. Experimental branch only reports Apple's readback (`weg-rc6-control`, `weg-rc6-status`) and leaves recovery to Apple. Skylake/Kaby Lake/Coffee Lake/Comet Lake only. |
+| `igfxpwr=MASK` | — | Experimental power diagnostics and display-power policies. Off by default; see [Experimental branch](#experimental-branch) and [manual](./Manual/IntelPowerExperiments.md). |
+| `igfxsnb=0` | — | Disable the IntelAccelerator name fix for Sandy Bridge CPUs. |
+
+### Backlight
+
+| Boot argument | DeviceProperties | Description |
+|---|---|---|
+| `applbkl=3` | `applbkl` | Enable PWM backlight control for AMD Radeon RX 5000 GPUs. [Radeon FAQ](./Manual/FAQ.Radeon.en.md). |
+| `applbkl=0` | `applbkl` on `IGPU` | Disable WhateverGreen's `AppleBacklight.kext` patches for the iGPU. For custom profiles, see [manual](./Manual/FAQ.OldPlugins.en.md). |
+
+### Second boot stage
+
+| Boot argument | DeviceProperties | Description |
+|---|---|---|
+| `gfxrst=1` | — | Prefer drawing the Apple logo over framebuffer copying. |
+| `gfxrst=4` | — | Disable framebuffer-init interaction during the second boot stage. |
+
+### Miscellaneous
+
+| Boot argument | DeviceProperties | Description |
+|---|---|---|
+| `wegtree=1` | `rebuild-device-tree` | Force device renaming on Apple firmware. |
+
+## Experimental branch
+
+This branch adds experimental Intel GPU power options on top of `master`. **All options are off by default.** Without `igfxpwr` or experimental `igfxrpsc` values in `boot-args`, behavior is identical to `master`. `igfxpwr` has no DeviceProperties equivalent, so it cannot be enabled accidentally. Keep a bootable backup of your current EFI before testing.
+
+### Compatibility
+
+Applies to a display-connected Kaby Lake, Coffee Lake, or Comet Lake iGPU using Apple's KBL/CFL framebuffer. RPS modes `3`–`6` are limited to these platforms; otherwise RPS control remains off.
+
+### `igfxpwr=MASK` options
+
+Combine options by adding their values (bitmask):
+
+| Option | Value | Behavior |
+|---|---:|---|
+| Observe | `1` | Test-only. Publishes GT RC6 residency and the latest PSR, DC-state, FBC, and CDCLK registers already read by Apple's framebuffer as `weg-power-*` IGPU properties. Samples are taken on GPU notifications, at most every 5 seconds; no timer is added. No policy changes. |
+| Native FBC | `2` | Requests native FBC by adding `FBFramebufferCompression` (`0x4`) to the selected platform entry, after checking DVMT against its stolen-memory budget (`weg-fbc-platform-budget-ok`). |
+| Dynamic CDCLK | `4` | Requests native dynamic CDCLK. Apple's `SupportDynamicCDClk=1` and `dc6config=3` are also required. |
+| HWP-EPP boost | `8` | With `igfxrpsc=1`, `4`, or `5`, uses CPU HWP EPP. Power-saving EPP (`128`–`255`) delays WEG's extra RP0 boost; performance EPP (`0`–`63`) lets mode `1` boost after one busy interval instead of two. Reads MSRs; never writes them. |
+| Disable PSR | `16` | Clears the enable bit in PSR1/PSR2 control writes, preventing PSR entry. |
+| Limit DC to DC5 | `32` | Converts a DC6 request to DC5. |
+| Disable DC5/DC6 | `64` | Clears DC5/DC6 from state writes; overrides bit `32`. |
+| Native modeset | `128` | Disables WEG's forced complete modeset and lets Apple decide, like `igfxfcms=0`. Explicit `igfxfcms` or `complete-modeset` settings take precedence. |
+| Observe dynamic FBC | `256` | Test-only observation with dynamic FBC left under native policy. Forced dynamic-FBC operation is suspended pending panic diagnosis. |
+
+### `igfxrpsc` modes
+
+These modes sample the GT's hardware RP busy counters only during Apple's power-management notifications. They add no timer or ForceWake request.
+
+| Value | Behavior |
+|---:|---|
+| `3` | Measurement only. Publishes GT busy share (`weg-rps-busy-permille`; `1000` = 100%), `weg-rps-high-load`, and `weg-rps-busy-status`. Never changes frequency. |
+| `4` | Requests RP0 after three consecutive 20 ms samples at ≥85% busy; maintains the boost while load remains above 60%. |
+| `5` | Three-tier boost: Apple's request below 65%; midpoint between minimum and maximum after two samples ≥65%; RP0 after three samples ≥90%. Boost ends 40 ms after the last qualifying sample. Battery state or a narrow CPU thermal margin caps boost at the midpoint; this mode only raises Apple's request. Add `-igfxvblboost` to promote the middle tier to RP0 near the next VBL. |
+| `6` | Uses the Linux `i915` (`intel_rps.c`) policy instead of Apple's: busy up/down thresholds are 95/85%, 90/75%, and 85/60%; frequency steps double; base efficient frequency is 300 MHz; downscaling waits 1 second before the base and then the minimum; idle uses minimum frequency. It can request above or below Apple's frequency. Mode `5`'s battery/thermal limits still cap it. If the driver is left in control or no recent sample exists, Apple's request is retained. |
+
+### Important behavior and precedence
+
+- An enabled explicit `framebuffer-flags` patch overrides `igfxpwr` bits `2` (FBC) and `4` (CDCLK).
+- Bits `16`, `32`, and `64` only restrict states requested by Apple; they cannot enable PSR or a deeper DC state that Apple did not request.
+- Disabling PSR or DC states normally increases power consumption. Use these settings as A/B baselines or to isolate flicker, wake, and black-screen issues—not as assumed power-saving options.
+- Full technical details: [Intel Power Experiments manual](./Manual/IntelPowerExperiments.md).
+
+### Daily use
+
+Behavior-changing options publish only a few properties at boot, not continuous runtime telemetry. Omit observation bits for normal use. Example: `igfxpwr=2 igfxrpsc=5` (native FBC + three-tier boost), rather than `igfxpwr=3 igfxrpsc=5` (also enables observation).
+
+Verify the configuration once:
 
 ```sh
 ioreg -lw0 -p IOService | grep -E '"weg-(power-framebuffer|fbc|rps-control-mode)'
 ```
 
-`weg-power-framebuffer-matched` should be `1`, `weg-power-framebuffer-flags` should contain 0x4, and `weg-fbc-platform-budget-ok` should be `1`.
+Expected values for FBC:
+- `weg-power-framebuffer-matched = 1`
+- `weg-power-framebuffer-flags` contains `0x4`
+- `weg-fbc-platform-budget-ok = 1`
 
-##### How to test it
+### Testing procedure
 
-1. Build this branch: `bash build-whatevergreen.sh Release experimental`, or take the artifact of the GitHub Actions run for this branch. Replace `EFI/OC/Kexts/WhateverGreen.kext`.
-2. Start with observation only. Add `igfxpwr=1` to `boot-args` and reboot.
-3. Use the desktop for a few seconds, then read the values:
-
+1. **Build and install.** Build with `bash build-whatevergreen.sh Release experimental`, or download the artifact from this branch's GitHub Actions run. Replace `EFI/OC/Kexts/WhateverGreen.kext`.
+2. **Establish a baseline.** Add `igfxpwr=1` to `boot-args`, reboot, use the desktop for a few seconds, then run:
    ```sh
    ioreg -lw0 -p IOService | grep '"weg-power-'
    ```
+   `weg-power-rc6-permille` is the percentage of the last window spent in GT RC6 (`900` = 90%); `weg-power-window-ms` is the window length; `weg-power-status` indicates whether the sample is valid. A fully idle GPU may leave an older sample visible.
+3. **Change one policy per boot** and compare against the observation-only baseline:
 
-   `weg-power-rc6-permille` is the share of the last window spent in GT RC6 (900 = 90%), `weg-power-window-ms` the window length and `weg-power-status` whether the window was valid. A fully idle GPU may leave an old sample visible.
-4. Then test **one** policy change per boot, comparing with the `igfxpwr=1` readings:
-   - `igfxpwr=3`: FBC (check that `weg-power-framebuffer-matched` is `1` and `weg-power-framebuffer-flags` has 0x4)
-   - `igfxpwr=5`: dynamic CDCLK
-   - `igfxpwr=9 igfxrpsc=1`: EPP-aware boost (`weg-power-hwp-epp`, `weg-power-defer-rp0`, `weg-power-boost-bias`)
-   - `igfxrpsc=3`: GT load measurement only (`ioreg -lw0 -p IOService | grep '"weg-rps-'`); then `igfxrpsc=4` or `5` to boost on measured load and compare with no `igfxrpsc`
-   - `igfxpwr=17`: PSR off
-   - `igfxpwr=33` or `igfxpwr=65`: DC states limited to DC5, or off (`weg-power-dc3-dc5-count`, `weg-power-dc5-dc6-count` when Apple reads them)
-   - `igfxpwr=129`: native modeset (`weg-power-native-modeset` is `1`)
-5. For each setting, keep brightness, panel mode, AC/battery state and workload the same, and compare several equal idle and video intervals. After changing display flags, also check wake from S3/S4, lid open/close and external display reconnect. Use an independent power measurement (for example `powermetrics` or battery drain) for watts or battery life.
-6. To go back, remove `igfxpwr` (and the extra `igfxrpsc`) from `boot-args` and reboot.
+   | Boot arguments | Test / values to inspect |
+   |---|---|
+   | `igfxpwr=3` | Native FBC; check `weg-power-framebuffer-matched = 1` and the framebuffer flags include `0x4`. |
+   | `igfxpwr=5` | Dynamic CDCLK. |
+   | `igfxpwr=9 igfxrpsc=1` | EPP-aware boost: `weg-power-hwp-epp`, `weg-power-defer-rp0`, `weg-power-boost-bias`. |
+   | `igfxrpsc=3` | GT load measurement only; inspect with `ioreg -lw0 -p IOService | grep '"weg-rps-'`. Then try `igfxrpsc=4` or `5` and compare with RPS disabled. |
+   | `igfxpwr=17` | PSR disabled. |
+   | `igfxpwr=33` / `igfxpwr=65` | DC limited to DC5 / DC5 and DC6 disabled. When Apple reads them, inspect `weg-power-dc3-dc5-count` and `weg-power-dc5-dc6-count`. |
+   | `igfxpwr=129` | Native modeset; `weg-power-native-modeset` should be `1`. |
+4. **Keep comparisons controlled.** For every setting, keep brightness, panel mode, AC/battery state, and workload constant; compare several equal-length idle and video intervals. After display-flag changes, test S3/S4 wake, lid open/close, and external-display reconnect. Use an independent measurement (e.g. `powermetrics` or battery drain) to assess watts or battery life.
+5. **Revert.** Remove `igfxpwr` and any additional `igfxrpsc` argument from `boot-args`, then reboot.
+
+## Credits
+
+- [Apple](https://www.apple.com): macOS.
+- [AMD](https://www.amd.com): ATOM VBIOS parsing code.
+- [PCI ID Repository](http://pci-ids.ucw.cz): GPU model names.
+- [Andrey1970AppleLife](https://github.com/Andrey1970AppleLife): [FAQs](./Manual/).
+- [FireWolf](https://github.com/0xFireWolf/): DPCD maximum link-rate and Intel HDMI infinite-loop fixes; LSPCON support; Ice Lake CDCLK, DVMT, and DBUF fixes; Ivy Bridge+ Backlight Smoother; Backlight Registers Alternative Fix.
+- [Floris497](https://github.com/Floris497): [CoreDisplay patches](https://github.com/Floris497/mac-pixel-clock-patch-v2).
+- [Fraxul](https://github.com/Fraxul): original Coffee Lake backlight patch.
+- [headkaze](https://github.com/headkaze): Intel framebuffer patching and Coffee Lake backlight improvements.
+- [hieplpvip](https://github.com/hieplpvip): initial AppleBacklight patching plugin.
+- [igork](https://applelife.ru/members/igork.564/): power-gating patch discovery and FP research.
+- [lvs1974](https://applelife.ru/members/lvs1974.53809): ongoing Intel and NVIDIA fixes.
+- [mologie](https://github.com/mologie/NVWebDriverLibValFix): `NVWebDriverLibValFix.kext` and NVIDIA web-driver platform-binary handling.
+- [PMheart](https://github.com/PMheart): CoreDisplay patching and Intel fix backports.
+- [RehabMan](https://github.com/RehabMan): various enhancements.
+- [RemB](https://applelife.ru/members/remb.8064/): sleep/wake research and AMD register discovery.
+- [Vandroiy](https://applelife.ru/members/vandroiy.83653/): GPU model detection database.
+- [YungRaj](https://github.com/YungRaj/) and [syscl](https://github.com/syscl): Intel fix backports.
+- [vit9696](https://github.com/vit9696): software author and maintainer.
