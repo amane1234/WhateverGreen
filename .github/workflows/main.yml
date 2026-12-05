@@ -2,18 +2,33 @@ name: CI
 
 on:
   push:
+    branches: [experimental, master]
+    tags: ['*']
   pull_request:
   workflow_dispatch:
   release:
     types: [published]
+
+# Cancel superseded runs of the same branch/PR (never release runs).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'release' }}
+
+permissions:
+  contents: read
 
 env:
   PROJECT_TYPE: KEXT
 
 jobs:
   build:
-    name: Build
+    name: Build (${{ matrix.configuration }})
     runs-on: macos-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        configuration: [Debug, Release]
     env:
       JOB_TYPE: BUILD
     steps:
@@ -22,33 +37,56 @@ jobs:
         with:
           repository: acidanthera/MacKernelSDK
           path: MacKernelSDK
+          fetch-depth: 1
       - name: CI Bootstrap
         run: |
           src=$(/usr/bin/curl -Lfs https://raw.githubusercontent.com/acidanthera/ocbuild/master/ci-bootstrap.sh) && eval "$src" || exit 1
       - name: Lilu Bootstrap
         run: |
           src=$(/usr/bin/curl -Lfs https://raw.githubusercontent.com/acidanthera/Lilu/master/Lilu/Scripts/bootstrap.sh) && eval "$src" || exit 1
+      - name: Build
+        run: xcodebuild -configuration ${{ matrix.configuration }}
 
-      - run: xcodebuild -jobs 1 -configuration Debug
-      - run: xcodebuild -jobs 1 -configuration Release
+      - name: Show build output
+        run: ls -lh build/${{ matrix.configuration }}/
 
       - name: Upload to Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Artifacts
-          path: build/*/*.zip
+          name: WhateverGreen-${{ matrix.configuration }}-${{ github.sha }}
+          path: build/${{ matrix.configuration }}/*.zip
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: Upload to Release
+    if: github.event_name == 'release'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: WhateverGreen-*-${{ github.sha }}
+          path: dist
+          merge-multiple: true
       - name: Upload to Release
-        if: github.event_name == 'release'
         uses: svenstaro/upload-release-action@v2
         with:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
-          file: build/*/*.zip
+          file: dist/*.zip
           tag: ${{ github.ref }}
           file_glob: true
 
   analyze-clang:
-    name: Analyze Clang
+    name: Analyze Clang (${{ matrix.configuration }})
     runs-on: macos-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        configuration: [Debug, Release]
     env:
       JOB_TYPE: ANALYZE
     steps:
@@ -57,19 +95,29 @@ jobs:
         with:
           repository: acidanthera/MacKernelSDK
           path: MacKernelSDK
+          fetch-depth: 1
       - name: CI Bootstrap
         run: |
           src=$(/usr/bin/curl -Lfs https://raw.githubusercontent.com/acidanthera/ocbuild/master/ci-bootstrap.sh) && eval "$src" || exit 1
       - name: Lilu Bootstrap
         run: |
           src=$(/usr/bin/curl -Lfs https://raw.githubusercontent.com/acidanthera/Lilu/master/Lilu/Scripts/bootstrap.sh) && eval "$src" || exit 1
-
-      - run: xcodebuild analyze -quiet -scheme WhateverGreen -configuration Debug CLANG_ANALYZER_OUTPUT=plist-html CLANG_ANALYZER_OUTPUT_DIR="$(pwd)/clang-analyze" && [ "$(find clang-analyze -name "*.html")" = "" ]
-      - run: xcodebuild analyze -quiet -scheme WhateverGreen -configuration Release CLANG_ANALYZER_OUTPUT=plist-html CLANG_ANALYZER_OUTPUT_DIR="$(pwd)/clang-analyze" && [ "$(find clang-analyze -name "*.html")" = "" ]
+      - name: Analyze
+        run: |
+          xcodebuild analyze -quiet -scheme WhateverGreen -configuration ${{ matrix.configuration }} CLANG_ANALYZER_OUTPUT=plist-html CLANG_ANALYZER_OUTPUT_DIR="$(pwd)/clang-analyze"
+          [ "$(find clang-analyze -name "*.html")" = "" ]
+      - name: Upload analyzer report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: clang-analyze-${{ matrix.configuration }}
+          path: clang-analyze
+          if-no-files-found: ignore
 
   analyze-coverity:
     name: Analyze Coverity
     runs-on: macos-latest
+    timeout-minutes: 60
     env:
       JOB_TYPE: COVERITY
     if: github.repository_owner == 'acidanthera' && github.event_name != 'pull_request'
@@ -79,13 +127,13 @@ jobs:
         with:
           repository: acidanthera/MacKernelSDK
           path: MacKernelSDK
+          fetch-depth: 1
       - name: CI Bootstrap
         run: |
           src=$(/usr/bin/curl -Lfs https://raw.githubusercontent.com/acidanthera/ocbuild/master/ci-bootstrap.sh) && eval "$src" || exit 1
       - name: Lilu Bootstrap
         run: |
           src=$(/usr/bin/curl -Lfs https://raw.githubusercontent.com/acidanthera/Lilu/master/Lilu/Scripts/bootstrap.sh) && eval "$src" || exit 1
-
       - name: Run Coverity
         run: |
           src=$(/usr/bin/curl -Lfs https://raw.githubusercontent.com/acidanthera/ocbuild/master/coverity/covstrap.sh) && eval "$src" || exit 1
