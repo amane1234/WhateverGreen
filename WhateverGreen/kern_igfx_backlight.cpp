@@ -288,6 +288,14 @@ void IGFX::S4WakeFix::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 }
 
 void IGFX::S4WakeFix::processFramebufferKext(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) {
+	// -igfxs4cycle (HDC) already cycles the display after S4; doing both would turn the display off and on twice.
+	// HDC decides in processKernel(), which has finished for every submodule by the time the framebuffer driver loads.
+	if (callbackIGFX->modHibernateDisplayCycle.enabled) {
+		SYSLOG("igfx", "S4W: -igfxs4cycle is enabled. Will not route doSetPowerState.");
+		enabled = false;
+		return;
+	}
+	
 	auto framebuffer = Value::of(callbackIGFX->getRealFramebuffer(index));
 	if (!framebuffer.isOneOf(&kextIntelSKLFb, &kextIntelKBLFb, &kextIntelCFLFb, &kextIntelICLLPFb)) {
 		DBGLOG("igfx", "S4W: Unsupported platform. Will not perform any injections.");
