@@ -124,6 +124,10 @@ void IGFX::BacklightRegistersFix::wrapKBLWriteRegisterPWMFreq1(void *controller,
 	// zero, we allow that, since it's trying to turn off the backlight PWM for sleep.
 	callbackIGFX->writeRegister32(controller, BXT_BLC_PWM_FREQ1, frequency ? self->targetBacklightFrequency : 0);
 
+	self->lastController = controller;
+	if (rescaledValue)
+		self->savedDuty = rescaledValue;
+
 	// Finish by writing the duty cycle.
 	if (callbackIGFX->modBacklightSmoother.enabled) {
 		// Need to pass the scaled value to the smoother
@@ -218,6 +222,9 @@ void IGFX::BacklightRegistersFix::wrapCFLWriteRegisterPWMDuty1(void *controller,
 		DBGLOG("igfx", "BLR: [CFL+] WriteRegister32<BXT_BLC_PWM_DUTY1>: Write PWM_DUTY1 0x%x/0x%x, rescaled to 0x%x/0x%x.",
 			   value, self->driverBacklightFrequency, rescaledValue, self->targetBacklightFrequency);
 		value = rescaledValue;
+		self->lastController = controller;
+		if (value)
+			self->savedDuty = value;
 	} else {
 		// This should never happen, but in case it does we should log it at the very least.
 		SYSLOG("igfx", "BLR: [CFL+] WriteRegister32<BXT_BLC_PWM_DUTY1>: Write PWM_DUTY1 has zero frequency driver (%d) target (%d).",
@@ -233,6 +240,103 @@ void IGFX::BacklightRegistersFix::wrapCFLWriteRegisterPWMDuty1(void *controller,
 		DBGLOG("igfx", "BLR: [CFL+] Will pass the rescaled value 0x%08x to the original version.", value);
 		callbackIGFX->writeRegister32(controller, reg, value);
 	}
+}
+
+void IGFX::BacklightRegistersFix::restoreAfterWake() {
+	if (!enabled)
+		return;
+	
+	// Nothing to restore if the driver never wrote the backlight on this boot
+	if (!lastController || !savedDuty || !targetBacklightFrequency)
+		return;
+	
+	auto controller = lastController;
+	uint32_t freq = callbackIGFX->readRegister32(controller, BXT_BLC_PWM_FREQ1);
+	uint32_t duty = callbackIGFX->readRegister32(controller, BXT_BLC_PWM_DUTY1);
+	uint32_t ctl = callbackIGFX->readRegister32(controller, BXT_BLC_PWM_CTL1);
+	SYSLOG("igfx", "BLR: [WAKE] FREQ1 = 0x%x DUTY1 = 0x%x CTL1 = 0x%x (saved duty 0x%x)", freq, duty, ctl, savedDuty);
+	
+	// The display engine is not answering; do not write blindly
+	if (freq == UINT32_MAX || duty == UINT32_MAX || ctl == UINT32_MAX) {
+		SYSLOG("igfx", "BLR: [WAKE] Registers are unreadable. Skipped.");
+		return;
+	}
+	
+	// The driver already lit the panel
+	if (freq != 0 && duty != 0 && (ctl & (1U << 31)) != 0)
+		return;
+	
+	SYSLOG("igfx", "BLR: [WAKE] Backlight is off after wake. Restoring FREQ1 = 0x%x DUTY1 = 0x%x.", targetBacklightFrequency, savedDuty);
+	// Same order as the driver: frequency first, then duty, then enable the PWM generator
+	callbackIGFX->writeRegister32(controller, BXT_BLC_PWM_FREQ1, targetBacklightFrequency);
+	callbackIGFX->writeRegister32(controller, BXT_BLC_PWM_DUTY1, savedDuty);
+	callbackIGFX->writeRegister32(controller, BXT_BLC_PWM_CTL1, targetPwmControl ? targetPwmControl : (ctl | (1U << 31)));
+}
+
+//
+// MARK: - S4 Wake Fix
+//
+
+void IGFX::S4WakeFix::init() {
+	// We only need to patch the framebuffer driver
+	requiresPatchingFramebuffer = true;
+}
+
+void IGFX::S4WakeFix::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
+	// Enabled by default; the framebuffer driver is checked when it loads
+	enabled = !checkKernelArgument("-igfxnos4fix");
+}
+
+void IGFX::S4WakeFix::processFramebufferKext(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) {
+	auto framebuffer = Value::of(callbackIGFX->getRealFramebuffer(index));
+	if (!framebuffer.isOneOf(&kextIntelSKLFb, &kextIntelKBLFb, &kextIntelCFLFb, &kextIntelICLLPFb)) {
+		DBGLOG("igfx", "S4W: Unsupported platform. Will not perform any injections.");
+		return;
+	}
+	
+	KernelPatcher::RouteRequest request("__ZN21AppleIntelFramebuffer15doSetPowerStateEj", wrapDoSetPowerState, orgDoSetPowerState);
+	if (!patcher.routeMultiple(index, &request, 1, address, size)) {
+		SYSLOG("igfx", "S4W: Failed to route doSetPowerState. The black screen after S4 will not be fixed.");
+		enabled = false;
+	}
+}
+
+IOReturn IGFX::S4WakeFix::wrapDoSetPowerState(IOService *framebuffer, uint32_t state) {
+	auto self = &callbackIGFX->modS4WakeFix;
+	
+	// Find (or allocate) the history slot of this framebuffer
+	PowerHistory *slot = nullptr;
+	for (auto &entry : self->powerHistory) {
+		if (entry.framebuffer == framebuffer) {
+			slot = &entry;
+			break;
+		}
+		if (!slot && !entry.framebuffer)
+			slot = &entry;
+	}
+	
+	// A wake request identical to the previous request that arrives long after it (or after the clock went backwards)
+	// is what the driver ignores after S4. Force a real sleep/wake cycle, just like a manual display sleep/wake.
+	uint64_t now = getCurrentTimeNs();
+	bool stale = false;
+	if (slot && slot->framebuffer == framebuffer && state != 0 && slot->state == state)
+		stale = now < slot->timeNs || now - slot->timeNs > kStaleGapNs;
+	if (slot) {
+		slot->framebuffer = framebuffer;
+		slot->state = state;
+		slot->timeNs = now;
+	}
+	
+	if (stale) {
+		SYSLOG("igfx", "S4W: Stale power state %u request on framebuffer %p. Forcing a sleep/wake cycle.", state, framebuffer);
+		self->orgDoSetPowerState(framebuffer, 0);
+	}
+	
+	IOReturn ret = self->orgDoSetPowerState(framebuffer, state);
+	// state 0 = sleep; anything else is a wake/doze request
+	if (state != 0)
+		callbackIGFX->modBacklightRegistersFix.restoreAfterWake();
+	return ret;
 }
 
 //

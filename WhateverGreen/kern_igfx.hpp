@@ -1897,6 +1897,15 @@ private:
 		uint32_t driverBacklightFrequency {};
 		
 		/**
+		 *  [COMM] Controller last seen writing the backlight registers and the last non-zero duty value (in hardware scale)
+		 *
+		 *  @note Used to re-apply the backlight after wake: when the system resumes from S4 the driver may not write
+		 *        the PWM registers at all, so the hooks below never run and the panel stays dark.
+		 */
+		void *lastController {nullptr};
+		uint32_t savedDuty {};
+		
+		/**
 		 *  [KBL ] Wrapper to fix the value of BXT_BLC_PWM_FREQ1
 		 *
 		 *  @note When this function is called, `reg` is guaranteed to be `BXT_BLC_PWM_FREQ1`.
@@ -1945,6 +1954,13 @@ private:
 		MMIOWriteInjectionDescriptor dCFLPWMDuty1 {BXT_BLC_PWM_DUTY1, wrapCFLWriteRegisterPWMDuty1};
 		
 	public:
+		/**
+		 *  Re-program the backlight registers if the hardware lost them during sleep
+		 *
+		 *  @note Does nothing unless this submodule is enabled and has seen the driver write the backlight.
+		 */
+		void restoreAfterWake();
+		
 		// MARK: Patch Submodule IMP
 		void init() override;
 		void processKernel(KernelPatcher &patcher, DeviceInfo *info) override;
@@ -2677,6 +2693,49 @@ private:
 	} modBacklightSmoother;
 	
 	/**
+	 *  A submodule to fix the black screen after waking up from S4 (hibernation)
+	 *
+	 *  @note After S4 the framebuffer driver believes it is already powered on and ignores the wake request
+	 *        ("current power state is same as new"), so nothing reprograms the display hardware. A manual display
+	 *        sleep/wake fixes it. This submodule detects such a stale wake request and turns it into a real
+	 *        sleep/wake cycle, then lets BLR re-apply the backlight if it is enabled.
+	 *  @note Supported Platforms: SKL, KBL, CFL, ICL. Enabled by default; use `-igfxnos4fix` to disable it.
+	 */
+	class S4WakeFix: public PatchSubmodule {
+		/**
+		 *  Original AppleIntelFramebuffer::doSetPowerState
+		 */
+		IOReturn (*orgDoSetPowerState)(IOService *, uint32_t) {nullptr};
+		
+		/**
+		 *  The last power state requested for each framebuffer and when
+		 */
+		struct PowerHistory {
+			IOService *framebuffer {nullptr};
+			uint32_t state {UINT32_MAX};
+			uint64_t timeNs {0};
+		};
+		static constexpr size_t kMaxFramebuffers = 8;
+		
+		/**
+		 *  A repeated wake request is considered stale if it arrives later than this after the previous request
+		 */
+		static constexpr uint64_t kStaleGapNs = 10ULL * 1000000000ULL;
+		PowerHistory powerHistory[kMaxFramebuffers] {};
+		
+		/**
+		 *  Wrapper that forces a sleep/wake cycle on a stale wake request
+		 */
+		static IOReturn wrapDoSetPowerState(IOService *framebuffer, uint32_t state);
+		
+	public:
+		// MARK: Patch Submodule IMP
+		void init() override;
+		void processKernel(KernelPatcher &patcher, DeviceInfo *info) override;
+		void processFramebufferKext(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) override;
+	} modS4WakeFix;
+	
+	/**
 	 *  A submodule to provide support for debugging the framebuffer driver
 	 */
 	class FramebufferDebugSupport: public PatchSubmodule {
@@ -2830,7 +2889,7 @@ private:
 	/**
 	 *  A collection of submodules
 	 */
-	PatchSubmodule *submodules[22] = {
+	PatchSubmodule *submodules[23] = {
 		&modDVMTCalcFix,
 		&modDPCDMaxLinkRateFix,
 		&modCoreDisplayClockFix,
@@ -2849,6 +2908,7 @@ private:
 		&modBacklightRegistersFix,
 		&modBacklightRegistersAltFix,
 		&modBacklightSmoother,
+		&modS4WakeFix,
 		&modFramebufferDebugSupport,
 		&modMaxPixelClockOverride,
 		&modDisplayDataBufferEarlyOptimizer,
