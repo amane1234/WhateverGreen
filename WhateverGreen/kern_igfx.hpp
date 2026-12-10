@@ -2714,8 +2714,20 @@ private:
 			IOService *framebuffer {nullptr};
 			uint32_t state {UINT32_MAX};
 			uint64_t timeNs {0};
+			/**
+			 *  The display was already cycled for the current hibernate wake
+			 */
+			bool cycled {false};
 		};
 		static constexpr size_t kMaxFramebuffers = 8;
+		
+		/**
+		 *  kIOHibernateStateWakingFromHibernate: set by the image restore and cleared by the next sleep.
+		 *  It tells an S4 wake from an S3 wake, including S3 followed by standby S4 (hibernatemode 3),
+		 *  where the driver sees an ordinary sleep and wake and no repeated request.
+		 */
+		static constexpr uint32_t kWakingFromHibernate = 2;
+		const uint32_t *hibernateState {nullptr};
 		
 		/**
 		 *  A repeated wake request is considered stale if it arrives later than this after the previous request

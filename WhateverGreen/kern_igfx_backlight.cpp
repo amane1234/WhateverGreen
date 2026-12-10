@@ -285,6 +285,15 @@ void IGFX::S4WakeFix::init() {
 void IGFX::S4WakeFix::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 	// Enabled by default; the framebuffer driver is checked when it loads
 	enabled = !checkKernelArgument("-igfxnos4fix");
+	if (!enabled)
+		return;
+	
+	// Optional: without it only a repeated (stale) wake request is detected
+	hibernateState = reinterpret_cast<const uint32_t *>(patcher.solveSymbol(KernelPatcher::KernelID, "_gIOHibernateState"));
+	if (!hibernateState) {
+		patcher.clearError();
+		SYSLOG("igfx", "S4W: Failed to resolve gIOHibernateState. Will only detect repeated wake requests.");
+	}
 }
 
 void IGFX::S4WakeFix::processFramebufferKext(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) {
@@ -329,14 +338,32 @@ IOReturn IGFX::S4WakeFix::wrapDoSetPowerState(IOService *framebuffer, uint32_t s
 	bool stale = false;
 	if (slot && slot->framebuffer == framebuffer && state != 0 && slot->state == state)
 		stale = now < slot->timeNs || now - slot->timeNs > kStaleGapNs;
+	
+	// The system woke from hibernation: cycle the display once per framebuffer, whatever the driver was told
+	// before. This also covers S3 followed by S4 (hibernatemode 3), which is an ordinary 0 -> 1 transition.
+	const bool hibernateWake = self->hibernateState && __atomic_load_n(self->hibernateState, __ATOMIC_ACQUIRE) == kWakingFromHibernate;
+	bool cycle = stale;
+	if (slot && state != 0) {
+		if (hibernateWake) {
+			if (!slot->cycled)
+				cycle = true;
+			slot->cycled = true;
+		} else {
+			slot->cycled = false;
+		}
+	} else if (slot && !hibernateWake) {
+		// A sleep after the hibernate state was cleared starts a new cycle
+		slot->cycled = false;
+	}
 	if (slot) {
 		slot->framebuffer = framebuffer;
 		slot->state = state;
 		slot->timeNs = now;
 	}
 	
-	if (stale) {
-		SYSLOG("igfx", "S4W: Stale power state %u request on framebuffer %p. Forcing a sleep/wake cycle.", state, framebuffer);
+	if (cycle) {
+		SYSLOG("igfx", "S4W: %s power state %u request on framebuffer %p. Forcing a sleep/wake cycle.",
+			   stale ? "Stale" : "Hibernate wake", state, framebuffer);
 		self->orgDoSetPowerState(framebuffer, 0);
 	}
 	
