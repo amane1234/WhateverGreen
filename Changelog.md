@@ -1,7 +1,6 @@
  WhateverGreen Changelog
 =======================
 #### v1.7.1
-- Fixed the black screen after waking from S4 (hibernation) on SKL/KBL/CFL/ICL: the framebuffer driver ignores the wake request ("current power state is same as new"), so WEG now turns such a stale request into a real sleep/wake cycle and, with `-igfxblr`, restores the backlight registers (`-igfxnos4fix` disables it)
 - Added support for routing IOReg getProperty in other kexts
 - Fixed the backlight smoother fading the backlight off asynchronously during display/system sleep and raising it to `backlight-smoother-lowerbound` instead of turning it off
 - Fixed `-igfxmlr` overwriting a valid maximum link rate with 0 on panels older than eDP 1.4 (division by zero it is meant to prevent)
