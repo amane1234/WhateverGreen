@@ -21,6 +21,20 @@
 #include <IOKit/IOLocks.h>
 #include <IOKit/IOTimerEventSource.h>
 
+/**
+ *  Publish a diagnostic IORegistry property
+ *
+ *  @note The `weg-*` observation properties are published in DEBUG builds only; release builds publish nothing.
+ *        The arguments are the ones of `IORegistryEntry::setProperty`, so each call keeps its original overload.
+ */
+template <typename... Args>
+static inline void diagProperty([[maybe_unused]] IORegistryEntry *entry, [[maybe_unused]] const char *key, [[maybe_unused]] Args... args) {
+#ifdef DEBUG
+	if (entry)
+		entry->setProperty(key, args...);
+#endif
+}
+
 class IOFramebuffer;
 struct IOPixelInformation;
 
@@ -2780,7 +2794,7 @@ private:
 		// IODisplayWrangler power state of a display that is on
 		static constexpr unsigned long kWranglerPowerStateMax = 4;
 		// Default time in ms between the display reaching full power and turning it off
-		static constexpr uint32_t kDefaultDelay = 2000;
+		static constexpr uint32_t kDefaultDelay = 1000;
 		// Time in ms the display stays off; the wrangler ignores activity for this long
 		static constexpr uint32_t kOffTime = 1000;
 		// Extra time in ms before the display is turned back on

@@ -197,7 +197,7 @@ void IGFX::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 		if (guardFBCTimer && !fbcGuardDevice) {
 			fbcGuardDevice = info->videoBuiltin;
 			fbcGuardDevice->retain();
-			fbcGuardDevice->setProperty("weg-fbc-timer-guard", "waiting for CFL framebuffer");
+			diagProperty(fbcGuardDevice, "weg-fbc-timer-guard", "waiting for CFL framebuffer");
 		}
 		applyFramebufferPatch = loadPatchesFromDevice(info->videoBuiltin, info->reportedFramebufferId);
 
@@ -244,7 +244,7 @@ void IGFX::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 						stolenMB = gms / 0x10 * 512;
 					else if (gms >= 0xf0 && gms <= 0xfe)
 						stolenMB = (gms - 0xef) * 4;
-					info->videoBuiltin->setProperty("weg-fbc-gms-raw", gms, 32);
+					diagProperty(info->videoBuiltin, "weg-fbc-gms-raw", gms, 32);
 				}
 				// The compressed buffer is reserved even when an explicit framebuffer-flags patch sets FBC.
 				reserveFBCMemory = true;
@@ -257,7 +257,7 @@ void IGFX::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 			}
 			if (!framebufferPatchFlags.bits.FPFFlags) {
 				if (options & RequestDynamicFBC)
-					info->videoBuiltin->setProperty("weg-dynamic-fbc-policy", "native only");
+					diagProperty(info->videoBuiltin, "weg-dynamic-fbc-policy", "native only");
 				if (options & RequestCDCLK)
 					powerFlagMask |= 0x200000; // FBEnableDynamicCDCLK
 			}
@@ -380,7 +380,7 @@ bool IGFX::installLifecycle(KernelPatcher &patcher, size_t index, mach_vm_addres
 		patcher.clearError();
 	if (!systemWake || !matchesFBCTimerLayout(address, size) || !orgUpdateFBC || !orgFBCTimerFired ||
 		!modMMIORegistersReadSupport.orgReadRegister32) {
-		fbcGuardDevice->setProperty("weg-gpu-lifecycle", "disabled: missing prerequisite");
+		diagProperty(fbcGuardDevice, "weg-gpu-lifecycle", "disabled: missing prerequisite");
 		return false;
 	}
 	KernelPatcher::RouteRequest hooks[] {
@@ -390,11 +390,11 @@ bool IGFX::installLifecycle(KernelPatcher &patcher, size_t index, mach_vm_addres
 	};
 	if (!patcher.routeMultiple(index, hooks, arrsize(hooks), address, size)) {
 		patcher.clearError();
-		fbcGuardDevice->setProperty("weg-gpu-lifecycle", "disabled: incomplete hooks");
+		diagProperty(fbcGuardDevice, "weg-gpu-lifecycle", "disabled: incomplete hooks");
 		return false;
 	}
 	__atomic_store_n(&powerToken, static_cast<uint64_t>(AwaitClock), __ATOMIC_RELEASE);
-	fbcGuardDevice->setProperty("weg-gpu-lifecycle", "installed");
+	diagProperty(fbcGuardDevice, "weg-gpu-lifecycle", "installed");
 	hibernateState = reinterpret_cast<const uint32_t *>(patcher.solveSymbol(KernelPatcher::KernelID, "_gIOHibernateState"));
 	if (!hibernateState)
 		patcher.clearError();
@@ -407,12 +407,12 @@ bool IGFX::installLifecycle(KernelPatcher &patcher, size_t index, mach_vm_addres
 		patcher.clearError();
 	if (fbcWriteControl)
 		fbcRefreshCall = thread_call_allocate(reinterpret_cast<thread_call_func_t>(refreshFBC), nullptr);
-	fbcGuardDevice->setProperty("weg-fbc-wake-refresh", fbcRefreshCall ? "after every wake" : "unavailable");
-	fbcGuardDevice->setProperty("weg-fbc-supervision", fbcRefreshCall ? "installed" : "unavailable");
+	diagProperty(fbcGuardDevice, "weg-fbc-wake-refresh", fbcRefreshCall ? "after every wake" : "unavailable");
+	diagProperty(fbcGuardDevice, "weg-fbc-supervision", fbcRefreshCall ? "installed" : "unavailable");
 #ifdef DEBUG
 	if (powerOptions & Diagnose) {
 		fbcWakeCall = thread_call_allocate(reinterpret_cast<thread_call_func_t>(sampleFBCWake), nullptr);
-		fbcGuardDevice->setProperty("weg-fbc-wake-diagnostics", fbcWakeCall ? "installed" : "unavailable");
+		diagProperty(fbcGuardDevice, "weg-fbc-wake-diagnostics", fbcWakeCall ? "installed" : "unavailable");
 	}
 #endif
 	return true;
@@ -682,9 +682,9 @@ void IGFX::setFBCVeto(const char *reason, uint64_t signature) {
 				(needed + MiB - 1) / MiB, __atomic_load_n(&fbcReservedBytes, __ATOMIC_RELAXED) / MiB);
 		else
 			snprintf(status, sizeof(status), "%s%s", reason ? "FBC off: " : "", text);
-		fbcGuardDevice->setProperty("weg-fbc-validation", status);
+		diagProperty(fbcGuardDevice, "weg-fbc-validation", status);
 		if (reason)
-			SYSLOG("igfx", "FBC turned off: %s", reason);
+			DBGLOG("igfx", "FBC turned off: %s", reason);
 	}
 }
 
@@ -767,18 +767,18 @@ void IGFX::refreshFBC(void *, void *) {
 				return kIOReturnSuccess;
 #ifdef DEBUG
 			if (s.fbcGuardDevice) {
-				s.fbcGuardDevice->setProperty("weg-fbc-check-plane-ctl", check.planeCtl, 64);
-				s.fbcGuardDevice->setProperty("weg-fbc-check-stride-bytes", check.strideBytes, 32);
-				s.fbcGuardDevice->setProperty("weg-fbc-check-plane-size", check.planeSize, 64);
-				s.fbcGuardDevice->setProperty("weg-fbc-check-cb-base", check.cbBase, 64);
-				s.fbcGuardDevice->setProperty("weg-fbc-check-cfb-bytes", check.cfbBytes, 64);
-				s.fbcGuardDevice->setProperty("weg-fbc-check-limit", check.limit, 32);
-				s.fbcGuardDevice->setProperty("weg-fbc-check-stolen-mb", check.stolenSize / MiB, 64);
-				s.fbcGuardDevice->setProperty("weg-fbc-check-workarounds-missing", static_cast<uint32_t>(check.workaroundsMissing), 32);
-				s.fbcGuardDevice->setProperty("weg-fbc-check-result", reason ? reason : "valid");
-				s.fbcGuardDevice->setProperty("weg-fbc-check-gtt-baseline", __atomic_load_n(&s.fbcGTTBaseline, __ATOMIC_RELAXED), 32);
-				s.fbcGuardDevice->setProperty("weg-fbc-check-chicken", check.chicken, 64);
-				s.fbcGuardDevice->setProperty("weg-fbc-check-arb-ctl", check.arbCtl, 64);
+				diagProperty(s.fbcGuardDevice, "weg-fbc-check-plane-ctl", check.planeCtl, 64);
+				diagProperty(s.fbcGuardDevice, "weg-fbc-check-stride-bytes", check.strideBytes, 32);
+				diagProperty(s.fbcGuardDevice, "weg-fbc-check-plane-size", check.planeSize, 64);
+				diagProperty(s.fbcGuardDevice, "weg-fbc-check-cb-base", check.cbBase, 64);
+				diagProperty(s.fbcGuardDevice, "weg-fbc-check-cfb-bytes", check.cfbBytes, 64);
+				diagProperty(s.fbcGuardDevice, "weg-fbc-check-limit", check.limit, 32);
+				diagProperty(s.fbcGuardDevice, "weg-fbc-check-stolen-mb", check.stolenSize / MiB, 64);
+				diagProperty(s.fbcGuardDevice, "weg-fbc-check-workarounds-missing", static_cast<uint32_t>(check.workaroundsMissing), 32);
+				diagProperty(s.fbcGuardDevice, "weg-fbc-check-result", reason ? reason : "valid");
+				diagProperty(s.fbcGuardDevice, "weg-fbc-check-gtt-baseline", __atomic_load_n(&s.fbcGTTBaseline, __ATOMIC_RELAXED), 32);
+				diagProperty(s.fbcGuardDevice, "weg-fbc-check-chicken", check.chicken, 64);
+				diagProperty(s.fbcGuardDevice, "weg-fbc-check-arb-ctl", check.arbCtl, 64);
 			}
 #endif
 			const bool appleOn = getMember<uint8_t>(controller, 0x38A8) == 1;
@@ -832,7 +832,7 @@ void IGFX::refreshFBC(void *, void *) {
 		}, controller, const_cast<uint64_t *>(&epoch));
 #ifdef DEBUG
 		if ((s.powerOptions & Diagnose) && s.fbcGuardDevice)
-			s.fbcGuardDevice->setProperty("weg-fbc-wake-refreshes", __atomic_load_n(&s.fbcRefreshes, __ATOMIC_RELAXED), 64);
+			diagProperty(s.fbcGuardDevice, "weg-fbc-wake-refreshes", __atomic_load_n(&s.fbcRefreshes, __ATOMIC_RELAXED), 64);
 #endif
 	}
 	const auto step = __atomic_load_n(&s.fbcRefreshStep, __ATOMIC_RELAXED);
@@ -868,13 +868,13 @@ void IGFX::sampleFBCWake(void *, void *) {
 	for (size_t i = 0; i < arrsize(registers); i++) {
 		snprintf(key, sizeof(key), "%s-%s", prefix, registers[i].name);
 		// 64-bit numbers: ioreg shows a 32-bit value with bit 31 set sign-extended
-		s.fbcGuardDevice->setProperty(key, values[i], 64);
+		diagProperty(s.fbcGuardDevice, key, values[i], 64);
 	}
 	snprintf(key, sizeof(key), "%s-generation", prefix);
-	s.fbcGuardDevice->setProperty(key, epoch >> 3, 64);
+	diagProperty(s.fbcGuardDevice, key, epoch >> 3, 64);
 	if (s.hibernateState) {
 		snprintf(key, sizeof(key), "%s-hibernate", prefix);
-		s.fbcGuardDevice->setProperty(key, static_cast<uint32_t>(__atomic_load_n(&s.fbcWakeHibernate, __ATOMIC_RELAXED)), 32);
+		diagProperty(s.fbcGuardDevice, key, static_cast<uint32_t>(__atomic_load_n(&s.fbcWakeHibernate, __ATOMIC_RELAXED)), 32);
 	}
 	// A newer ready generation reschedules its own 3 s sample; only this generation queues its 30 s one.
 	if (!step && s.token() == epoch) {
@@ -906,7 +906,7 @@ IOReturn IGFX::wrapControllerPower(IOService *controller, unsigned long state, I
 	s.modRPSControlPatch.invalidatePower();
 #ifdef DEBUG
 	if (s.fbcGuardDevice)
-		s.fbcGuardDevice->setProperty("weg-gpu-power-generation", transition >> 3, 64);
+		diagProperty(s.fbcGuardDevice, "weg-gpu-power-generation", transition >> 3, 64);
 #endif
 	// kIOHibernateStateWakingFromHibernate (2) lasts until hibernate post-wake, after the controller powers up.
 	if (state == 2 && s.hibernateState)
@@ -1071,16 +1071,16 @@ bool IGFX::processKext(KernelPatcher &patcher, size_t index, mach_vm_address_t a
 					bool guarded = patcher.routeMultiple(index, &fired, 1, address, size);
 					if (!guarded)
 						patcher.clearError();
-					fbcGuardDevice->setProperty("weg-fbc-timer-callback-guard", guarded ? "installed" : "route failed");
-					fbcGuardDevice->setProperty("weg-fbc-timer-guard", "installed");
-					SYSLOG("igfx", "FBC timer guard installed");
+					diagProperty(fbcGuardDevice, "weg-fbc-timer-callback-guard", guarded ? "installed" : "route failed");
+					diagProperty(fbcGuardDevice, "weg-fbc-timer-guard", "installed");
+					DBGLOG("igfx", "FBC timer guard installed");
 				} else {
-					fbcGuardDevice->setProperty("weg-fbc-timer-guard", "route failed");
+					diagProperty(fbcGuardDevice, "weg-fbc-timer-guard", "route failed");
 					SYSLOG("igfx", "FBC timer guard unavailable: failed to route UpdateFBC");
 					patcher.clearError();
 				}
 			} else {
-				fbcGuardDevice->setProperty("weg-fbc-timer-guard", "UUID mismatch");
+				diagProperty(fbcGuardDevice, "weg-fbc-timer-guard", "UUID mismatch");
 				SYSLOG("igfx", "FBC timer guard unavailable: unrecognized framebuffer UUID");
 			}
 		}
@@ -1098,7 +1098,7 @@ bool IGFX::processKext(KernelPatcher &patcher, size_t index, mach_vm_address_t a
 			// readRegister32 would return all ones, silently disabling every other fix. Run without lifecycle.
 			const bool cfl = getRealFramebuffer(index) == &kextIntelCFLFb;
 			if (!cfl)
-				fbcGuardDevice->setProperty("weg-gpu-lifecycle", "disabled: not the CFL framebuffer");
+				diagProperty(fbcGuardDevice, "weg-gpu-lifecycle", "disabled: not the CFL framebuffer");
 			if (!cfl || !installLifecycle(patcher, index, address, size)) {
 				lifecycle = false;
 				lifecycleFailed = true;
@@ -1450,7 +1450,7 @@ void IGFX::ForceCompleteModeset::processKernel(KernelPatcher &patcher, DeviceInf
 		// full modesets the forced mode causes (blink, link retraining). igfxfcms or complete-modeset win.
 		enabled = false;
 		if (info->videoBuiltin)
-			info->videoBuiltin->setProperty("weg-power-native-modeset", 1U, 32);
+			diagProperty(info->videoBuiltin, "weg-power-native-modeset", 1U, 32);
 		DBGLOG("weg", "force complete-modeset disabled by igfxpwr -> %d", enabled);
 	}
 	
@@ -2079,22 +2079,22 @@ void IGFX::applyPowerFlags(IOService *controller) {
 								match->flags.value &= ~0x10U;
 								mask &= ~0x10U;
 							}
-							controller->setProperty("weg-dynamic-fbc-result", reason ? reason :
+							diagProperty(controller, "weg-dynamic-fbc-result", reason ? reason :
 								(match->flags.value & 0x10) ? "already set in platform flags" : "requested");
 						}
 						// The table value (or an explicit framebuffer-fbmem) is kept; only a missing buffer is reserved.
 						if (budgetOK && wantFBC && !match->fFramebufferMemorySize)
 							match->fFramebufferMemorySize = buffer;
 						__atomic_store_n(&surfaceReservation, budgetOK && wantFBC ? buffer : 0U, __ATOMIC_RELEASE);
-						controller->setProperty("weg-fbc-surface-bytes", fbcSurfaceBytes, 64);
-						controller->setProperty("weg-fbc-dvmt-mb", stolenMB, 32);
-						controller->setProperty("weg-fbc-required-mb", static_cast<uint32_t>((required + 0xfffff) >> 20), 32);
-						controller->setProperty("weg-fbc-platform-budget-ok", static_cast<uint32_t>(budgetOK), 32);
-						controller->setProperty("weg-fbc-buffer-mb", budgetOK && wantFBC ? match->fFramebufferMemorySize >> 20 : 0, 32);
+						diagProperty(controller, "weg-fbc-surface-bytes", fbcSurfaceBytes, 64);
+						diagProperty(controller, "weg-fbc-dvmt-mb", stolenMB, 32);
+						diagProperty(controller, "weg-fbc-required-mb", static_cast<uint32_t>((required + 0xfffff) >> 20), 32);
+						diagProperty(controller, "weg-fbc-platform-budget-ok", static_cast<uint32_t>(budgetOK), 32);
+						diagProperty(controller, "weg-fbc-buffer-mb", budgetOK && wantFBC ? match->fFramebufferMemorySize >> 20 : 0, 32);
 					}
 					uint32_t flags = match->flags.value | mask;
 					match->flags.value = flags;
-					controller->setProperty("weg-power-framebuffer-flags", flags, 32);
+					diagProperty(controller, "weg-power-framebuffer-flags", flags, 32);
 					return true;
 				}
 				return false;
@@ -2111,7 +2111,7 @@ void IGFX::applyPowerFlags(IOService *controller) {
 	};
 	bool applied = powerKblLayout ? apply(static_cast<FramebufferSKL *>(gPlatformInformationList)) :
 		apply(static_cast<FramebufferCFL *>(gPlatformInformationList));
-	controller->setProperty("weg-power-framebuffer-matched", static_cast<uint32_t>(applied), 32);
+	diagProperty(controller, "weg-power-framebuffer-matched", static_cast<uint32_t>(applied), 32);
 }
 
 bool IGFX::wrapGetOSInformation(IOService *that) {

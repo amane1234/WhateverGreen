@@ -1,6 +1,8 @@
  WhateverGreen Changelog
 =======================
 #### v1.7.1
+- Release builds no longer publish any `weg-*` IORegistry property or print informational igfx messages (HDC wake cycles, GT floor requests, FBC turned off, FBC timer guard installed); they are Debug-only, and failures are still logged
+- Turned `-igfxs4cycle` (hibernate display cycle) on by default on Skylake and newer to fix the black screen after waking from S4, including S3 followed by standby S4; `-igfxnos4fix` disables it
 - Added support for routing IOReg getProperty in other kexts
 - Fixed the backlight smoother fading the backlight off asynchronously during display/system sleep and raising it to `backlight-smoother-lowerbound` instead of turning it off
 - Fixed `-igfxmlr` overwriting a valid maximum link rate with 0 on panels older than eDP 1.4 (division by zero it is meant to prevent)

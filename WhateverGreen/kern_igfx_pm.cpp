@@ -152,12 +152,12 @@ void IGFX::RPSControlPatch::init() {
 
 void IGFX::RPSControlPatch::publish(const char *key, uint32_t value) {
 	if (igpu)
-		igpu->setProperty(key, value, 32);
+		diagProperty(igpu, key, value, 32);
 }
 
 void IGFX::RPSControlPatch::publish(const char *key, const char *value) {
 	if (igpu)
-		igpu->setProperty(key, value);
+		diagProperty(igpu, key, value);
 }
 
 void IGFX::RPSControlPatch::unpublish(const char *key) {
@@ -250,7 +250,7 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 		WIOKit::getOSDataValue(info->videoBuiltin, "gt-floor-freq", floorMHz)) && floorMHz > 0) {
 		gtFloorCap = min(floorMHz / 50 + static_cast<uint32_t>(floorMHz % 50 != 0), 255U);
 		enabled = true;
-		SYSLOG(log, "GT floor capped at %u MHz", gtFloorCap * 50);
+		DBGLOG(log, "GT floor capped at %u MHz", gtFloorCap * 50);
 	}
 
 	if (enabled) {
@@ -263,7 +263,7 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 			publish("weg-gt-floor-status", "waiting for AGPM floor request");
 		}
 		if (info->videoBuiltin)
-			info->videoBuiltin->setProperty("weg-rps-control-mode", mode, 32);
+			diagProperty(info->videoBuiltin, "weg-rps-control-mode", mode, 32);
 		if (observe)
 			publish("weg-power-status", "waiting for GPU notifications");
 		if (callbackIGFX->powerOptions & DisablePSR)
@@ -467,7 +467,7 @@ IOReturn IGFX::RPSControlPatch::wrapDoPMWork(void *controller, uint32_t cmd, voi
 			self.publish("weg-gt-floor-applied", (requested > floor ? floor : requested) * 50);
 			self.publish("weg-gt-floor-rpn", rpn * 50);
 			self.publish("weg-gt-floor-status", requested > floor ? "lowered AGPM floor" : "AGPM floor already low enough");
-			SYSLOG(log, "GT%u floor: AGPM requested %u MHz, using %u MHz (RPn %u MHz)",
+			DBGLOG(log, "GT%u floor: AGPM requested %u MHz, using %u MHz (RPn %u MHz)",
 				   cmd == PMWORK_GT2_FLOOR ? 2 : 3, diagnosticMHz, (requested > floor ? floor : requested) * 50, rpn * 50);
 		}
 
@@ -905,9 +905,9 @@ void IGFX::RPSControlPatch::publishFrequency() {
 		covered += ns;
 		bins[i] = ns / 1000000;
 	}
-	igpu->setProperty("weg-gt-50mhz-bins-ms", bins, sizeof(bins));
-	igpu->setProperty("weg-gt-frequency-covered-ms", covered / 1000000, 64);
-	igpu->setProperty("weg-gt-frequency-window-ms", __atomic_load_n(&frequencyWindow, __ATOMIC_RELAXED) / 1000000, 64);
+	diagProperty(igpu, "weg-gt-50mhz-bins-ms", bins, sizeof(bins));
+	diagProperty(igpu, "weg-gt-frequency-covered-ms", covered / 1000000, 64);
+	diagProperty(igpu, "weg-gt-frequency-window-ms", __atomic_load_n(&frequencyWindow, __ATOMIC_RELAXED) / 1000000, 64);
 #endif
 }
 
@@ -1478,8 +1478,12 @@ bool IGFX::HibernateDisplayCycle::wakingFromHibernate() const {
 }
 
 void IGFX::HibernateDisplayCycle::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
-	enabled = checkKernelArgument("-igfxs4cycle") ||
+	// Requested explicitly, or on by default on Skylake and newer (Gen9+ framebuffer drivers) unless -igfxnos4fix is given
+	const bool requested = checkKernelArgument("-igfxs4cycle") ||
 		(info->videoBuiltin && info->videoBuiltin->getProperty("enable-hibernate-display-cycle") != nullptr);
+	const bool byDefault = !checkKernelArgument("-igfxnos4fix") &&
+		BaseDeviceInfo::get().cpuGeneration >= CPUInfo::CpuGeneration::Skylake;
+	enabled = requested || byDefault;
 	if (!enabled)
 		return;
 
@@ -1517,7 +1521,7 @@ void IGFX::HibernateDisplayCycle::processKernel(KernelPatcher &patcher, DeviceIn
 	}
 
 	if (info->videoBuiltin)
-		info->videoBuiltin->setProperty("weg-hibernate-display-cycle-delay", delay, 32);
+		diagProperty(info->videoBuiltin, "weg-hibernate-display-cycle-delay", delay, 32);
 	DBGLOG("igfx", "HDC: Enabled, the display is cycled %u ms after it powers on after an S4 wake.", delay);
 }
 
@@ -1608,7 +1612,7 @@ void IGFX::HibernateDisplayCycle::schedule(const char *reason) {
 	const auto generation = __atomic_load_n(&wakeGeneration, __ATOMIC_ACQUIRE);
 	uint64_t deadline;
 	clock_interval_to_deadline(delay, kMillisecondScale, &deadline);
-	SYSLOG("igfx", "HDC: Wake from hibernation (%s), turning the display off and on in %u ms.", reason, delay);
+	DBGLOG("igfx", "HDC: Wake from hibernation (%s), turning the display off and on in %u ms.", reason, delay);
 	// The low two bits carry the phase, the rest the wake generation
 	thread_call_enter1_delayed(static_cast<thread_call_t>(cycleCall),
 		reinterpret_cast<thread_call_param_t>(static_cast<uintptr_t>(generation << 2) | PhaseOff), deadline);
@@ -1655,6 +1659,8 @@ void IGFX::HibernateDisplayCycle::cycle(void *param0, void *param1) {
 			reinterpret_cast<thread_call_param_t>(static_cast<uintptr_t>(generation << 2) | PhaseOn), deadline);
 	} else if (phase == PhaseOn) {
 		const bool on = self->request(kOSBooleanFalse);
-		SYSLOG("igfx", "HDC: %s", on ? "Turned the display back on." : "Failed to turn the display back on.");
+		SYSLOG_COND(!on, "igfx", "HDC: Failed to turn the display back on.");
+		if (on)
+			DBGLOG("igfx", "HDC: Turned the display back on.");
 	}
 }
