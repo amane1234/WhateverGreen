@@ -22,6 +22,24 @@
 
 IGFX *IGFX::callbackIGFX;
 
+/**
+ *  Decode the Gen9 GGC graphics mode select (GMS) field of the GPU's config space to MiB of stolen memory
+ *  (0x01-0x10 in 32 MB units, 0x20/0x30/0x40 = 1/1.5/2 GB, 0xF0-0xFE = 4-60 MB); 0 when unknown
+ */
+static uint32_t stolenMBFromGGC(uint32_t ggc) {
+	ggc &= 0xffff;
+	if (ggc == 0xffff)
+		return 0;
+	const uint32_t gms = (ggc >> 8) & 0xff;
+	if (gms >= 1 && gms <= 16)
+		return gms * 32;
+	if (gms == 0x20 || gms == 0x30 || gms == 0x40)
+		return gms / 0x10 * 512;
+	if (gms >= 0xf0 && gms <= 0xfe)
+		return (gms - 0xef) * 4;
+	return 0;
+}
+
 void IGFX::init() {
 	callbackIGFX = this;
 	// Initialize each submodule
@@ -221,11 +239,15 @@ void IGFX::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 
 		bool connectorLessFrame = info->reportedFramebufferIsConnectorLess;
 		uint32_t options = 0;
-		if (!disableAccel && !connectorLessFrame &&
+		const bool powerCapable = !disableAccel && !connectorLessFrame &&
 			(cpuGeneration == CPUInfo::CpuGeneration::KabyLake ||
 			 cpuGeneration == CPUInfo::CpuGeneration::CoffeeLake ||
-			 cpuGeneration == CPUInfo::CpuGeneration::CometLake) &&
-			PE_parse_boot_argn("igfxpwr", &options, sizeof(options)) && !(options & ~AllPowerOptions)) {
+			 cpuGeneration == CPUInfo::CpuGeneration::CometLake);
+		if (powerCapable && PE_parse_boot_argn("igfxpwr", &options, sizeof(options)) && (options & ~AllPowerOptions)) {
+			SYSLOG("igfx", "igfxpwr=0x%x has unknown bits (valid mask 0x%x), the option is ignored", options, AllPowerOptions);
+			options = 0;
+		}
+		if (powerCapable && options) {
 			// Release builds have no observation: bit 1 and bit 256 are ignored
 			if (!ObservationBuild)
 				options &= ~(Diagnose | RequestDynamicFBC);
@@ -234,17 +256,8 @@ void IGFX::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 			if (options & RequestFBC) {
 				if (WIOKit::awaitPublishing(info->videoBuiltin)) {
 					auto raw = WIOKit::readPCIConfigValue(info->videoBuiltin, WIOKit::kIOPCIConfigGraphicsControl, 0, 16);
-					auto gms = (raw >> 8) & 0xff;
-					// Gen9 GGC GMS: 0x01-0x10 in 32 MB units, 0x20/0x30/0x40 = 1/1.5/2 GB, 0xF0-0xFE = 4-60 MB
-					if ((raw & 0xffff) == 0xffff)
-						gms = UINT32_MAX;
-					else if (gms >= 1 && gms <= 16)
-						stolenMB = gms * 32;
-					else if (gms == 0x20 || gms == 0x30 || gms == 0x40)
-						stolenMB = gms / 0x10 * 512;
-					else if (gms >= 0xf0 && gms <= 0xfe)
-						stolenMB = (gms - 0xef) * 4;
-					diagProperty(info->videoBuiltin, "weg-fbc-gms-raw", gms, 32);
+					stolenMB = stolenMBFromGGC(raw);
+					diagProperty(info->videoBuiltin, "weg-fbc-gms-raw", static_cast<uint32_t>((raw & 0xffff) == 0xffff ? UINT32_MAX : (raw >> 8) & 0xff), 32);
 				}
 				// The compressed buffer is reserved even when an explicit framebuffer-flags patch sets FBC.
 				reserveFBCMemory = true;
@@ -418,6 +431,23 @@ bool IGFX::installLifecycle(KernelPatcher &patcher, size_t index, mach_vm_addres
 	return true;
 }
 
+void IGFX::watchAwaitClock(uint64_t epoch) {
+	// Ready needs a native CDCLK read after power-up. If Apple's driver never makes one, everything that goes
+	// through the gate stays closed until the next wake: say so once per generation instead of staying silent.
+	const auto now = mach_absolute_time();
+	if (__atomic_load_n(&awaitEpoch, __ATOMIC_ACQUIRE) != epoch) {
+		__atomic_store_n(&awaitSince, now, __ATOMIC_RELAXED);
+		__atomic_store_n(&awaitReported, false, __ATOMIC_RELAXED);
+		__atomic_store_n(&awaitEpoch, epoch, __ATOMIC_RELEASE);
+		return;
+	}
+	uint64_t limit;
+	nanoseconds_to_absolutetime(10000000000ULL, &limit);
+	const auto since = __atomic_load_n(&awaitSince, __ATOMIC_RELAXED);
+	if (now > since && now - since > limit && !__atomic_exchange_n(&awaitReported, true, __ATOMIC_ACQ_REL))
+		SYSLOG("igfx", "GPU power lifecycle: no native CDCLK read for 10 s after power-up, WhateverGreen's register access stays closed");
+}
+
 void IGFX::scheduleFBCWakeSample(void *controller, uint64_t epoch) {
 #ifdef DEBUG
 	if (!fbcWakeCall)
@@ -486,13 +516,7 @@ const char *IGFX::readFBCState(IOService *controller, FBCCheck &c, bool native) 
 	// Stolen memory from the GPU's config space: GGC mirror (0x50, GMS) and BSM (0x5C), as i915 reads it
 	const uint16_t ggc = pci->configRead16(WIOKit::kIOPCIConfigGraphicsControl);
 	const uint32_t bsm = pci->configRead32(0x5C);
-	const uint32_t gms = (ggc >> 8) & 0xFF;
-	if (ggc != 0xFFFF && gms >= 1 && gms <= 16)
-		c.stolenSize = gms * 32 * MiB;
-	else if (gms == 0x20 || gms == 0x30 || gms == 0x40)
-		c.stolenSize = gms / 0x10 * 512 * MiB;
-	else if (gms >= 0xF0 && gms <= 0xFE)
-		c.stolenSize = (gms - 0xEF) * 4 * MiB;
+	c.stolenSize = static_cast<uint64_t>(stolenMBFromGGC(ggc)) * MiB;
 	c.stolenBase = bsm == UINT32_MAX ? 0 : bsm & 0xFFF00000;
 	if (!c.stolenSize || !c.stolenBase)
 		return "stolen memory size or base unknown";
@@ -672,7 +696,8 @@ void IGFX::setFBCVeto(const char *reason, uint64_t signature) {
 	__atomic_store_n(&fbcVeto, veto, __ATOMIC_RELEASE);
 	// Published only when the verdict changes
 	const char *text = reason ? reason : "ok";
-	if (fbcGuardDevice && __atomic_exchange_n(&fbcVerdict, text, __ATOMIC_ACQ_REL) != text) {
+	const char *previousVerdict = nullptr;
+	if (fbcGuardDevice && (previousVerdict = __atomic_exchange_n(&fbcVerdict, text, __ATOMIC_ACQ_REL)) != text) {
 		char status[160];
 		const uint64_t needed = __atomic_load_n(&fbcNeededBytes, __ATOMIC_RELAXED);
 		if (reason && needed && !strcmp(reason, "compressed buffer smaller than the plane needs"))
@@ -683,8 +708,11 @@ void IGFX::setFBCVeto(const char *reason, uint64_t signature) {
 		else
 			snprintf(status, sizeof(status), "%s%s", reason ? "FBC off: " : "", text);
 		diagProperty(fbcGuardDevice, "weg-fbc-validation", status);
+		// Visible in Release builds: a failed check changes behaviour the user cannot otherwise see
 		if (reason)
-			DBGLOG("igfx", "FBC turned off: %s", reason);
+			SYSLOG("igfx", "FBC turned off: %s", reason);
+		else if (previousVerdict)
+			SYSLOG("igfx", "FBC check passed, FBC is allowed again");
 	}
 }
 
@@ -900,8 +928,15 @@ IOReturn IGFX::wrapControllerPower(IOService *controller, unsigned long state, I
 		transition = ((old & ~7ULL) + 8) | Transition;
 	} while (!__atomic_compare_exchange_n(&s.powerToken, &old, transition, false, __ATOMIC_SEQ_CST, __ATOMIC_ACQUIRE));
 	// Drain bounded register accesses and ForceWake pulses before Apple powers down.
-	while (__atomic_load_n(&s.activeAccesses, __ATOMIC_SEQ_CST))
+	// The accessors are bounded by their own deadlines and leave as soon as the token changes; do not hold the
+	// power transition forever if one of them does not
+	for (unsigned waited = 0; __atomic_load_n(&s.activeAccesses, __ATOMIC_SEQ_CST); ++waited) {
+		if (waited >= 2000) {
+			SYSLOG("igfx", "GPU power lifecycle: register accesses did not drain in 2 s, continuing the power transition");
+			break;
+		}
 		IOSleep(1);
+	}
 	s.modBacklightSmoother.cancelPowerRequests();
 	s.modRPSControlPatch.invalidatePower();
 #ifdef DEBUG
@@ -1263,6 +1298,8 @@ uint32_t IGFX::MMIORegistersReadSupport::wrapReadRegister32(void *controller, ui
 		epoch = s.token();
 	}
 	if (s.lifecycle && (epoch & 7) != Ready) {
+		if ((epoch & 7) == AwaitClock)
+			s.watchAwaitClock(epoch);
 		auto wake = s.systemWake ? __atomic_load_n(s.systemWake, __ATOMIC_ACQUIRE) : 0;
 		auto value = s.modMMIORegistersReadSupport.orgReadRegister32(controller, address);
 		if ((epoch & 7) == AwaitClock && address == 0x46000 && value != UINT32_MAX && (value & 0x7ff)) {

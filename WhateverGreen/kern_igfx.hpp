@@ -305,6 +305,10 @@ private:
 			__atomic_fetch_sub(&activeAccesses, 1U, __ATOMIC_SEQ_CST);
 	}
 	bool fbcReady(void *controller) const;
+	// Watchdog for a generation that waits for the native CDCLK read (see watchAwaitClock)
+	uint64_t awaitEpoch {UINT64_MAX}, awaitSince {0};
+	bool awaitReported {false};
+	void watchAwaitClock(uint64_t epoch);
 	bool installLifecycle(KernelPatcher &, size_t, mach_vm_address_t, size_t);
 	/**
 	 *  Wake diagnostics (-igfxpmlifecycle with igfxpwr bit 1): 3 s and 30 s after the GPU is ready again,
@@ -1531,6 +1535,8 @@ private:
 		uint32_t vblSequence {0};
 		bool nearVBL(uint64_t now);
 		uint32_t acGeneration {0}, acConsumed {0}, policyGeneration {0};
+		// Set by a battery notification, consumed by the reporting worker
+		uint32_t acDirty {0};
 		IONotifier *acNotifier {nullptr};
 		IOService *acProvider {nullptr};
 		static IOReturn powerChanged(void *, void *, UInt32, IOService *, void *, vm_size_t);

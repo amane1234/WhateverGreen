@@ -122,7 +122,7 @@ See the [FAQs and manuals](./Manual/). Support is currently unavailable.
 | `igfxpavp=1` | `igfxpavp` on `IGPU` | Force-enable PAVP output. |
 | `igfxrpsc=1` | `rps-control` on `IGPU` | Enable RPS control: `1` boosts to maximum under sustained load; `2` always requests maximum (legacy behavior; may leave the GPU at max clock after S3/S4). Experimental branch modes `3`–`6` are described below. Kaby Lake/Coffee Lake/Comet Lake only. |
 | `igfxgtfloor=MHz` | `gt-floor-freq` on `IGPU` | With Apple GuC (`igfxfw=2`), cap the minimum frequency requested by AGPM. Example: `igfxgtfloor=500`; values at/below the hardware minimum use that minimum (e.g. `igfxgtfloor=300`). Kaby Lake/Coffee Lake framebuffers only. |
-| `-igfxrc6fix` | `enable-rc6-fix` on `IGPU` | Restore lost RC6 idle-state configuration (e.g. after S3/S4) and log issues as `igfx_pm` in the kernel log. Experimental branch only reports Apple's readback (`weg-rc6-control`, `weg-rc6-status`) and leaves recovery to Apple. Skylake/Kaby Lake/Coffee Lake/Comet Lake only. |
+| `-igfxrc6fix` | `enable-rc6-fix` on `IGPU` | `master`: restore lost RC6 idle-state configuration (e.g. after S3/S4) and log issues as `igfx_pm`. Experimental branch: **Debug builds only**, it only reports Apple's RC_CONTROL readback (`weg-rc6-control`, `weg-rc6-status`) and never writes RC6 registers; a Release build ignores it. Skylake/Kaby Lake/Coffee Lake/Comet Lake only. |
 | `igfxpwr=MASK` | — | Experimental power diagnostics and display-power policies. Off by default; see [Experimental branch](#experimental-branch) and [manual](./Manual/IntelPowerExperiments.md). |
 | `igfxsnb=0` | — | Disable the IntelAccelerator name fix for Sandy Bridge CPUs. |
 
@@ -148,7 +148,7 @@ See the [FAQs and manuals](./Manual/). Support is currently unavailable.
 
 ## Experimental branch
 
-This branch adds experimental Intel GPU power options on top of `master`. **All options are off by default.** Without `igfxpwr` or experimental `igfxrpsc` values in `boot-args`, behavior is identical to `master`. `igfxpwr` has no DeviceProperties equivalent, so it cannot be enabled accidentally. Keep a bootable backup of your current EFI before testing.
+This branch adds experimental Intel GPU power options on top of `master`. **The experimental options are off by default.** Without `igfxpwr`, experimental `igfxrpsc` values (`3`–`6`), `-igfxpmlifecycle` or `-igfxfbctimerguard` in `boot-args`, the framebuffer and power behaviour is that of `master`, with these differences that also affect existing options: the hibernate display cycle (`-igfxs4cycle`) is on by default on Skylake and newer (`-igfxnos4fix` turns it off); `-igfxbls` fades with a timer instead of sleeping on the workloop and coalesces identical pending requests; `-igfxrc6fix` no longer writes RC6 registers (see its row); the ForceWake workaround uses one deadline for all domains of a request; Release builds publish no `weg-*` IORegistry properties and log fewer informational messages. `igfxpwr` has no DeviceProperties equivalent, so it cannot be enabled accidentally. Keep a bootable backup of your current EFI before testing.
 
 ### Compatibility
 

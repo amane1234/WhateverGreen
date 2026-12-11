@@ -170,14 +170,20 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 	if (PE_parse_boot_argn("igfxrpsc", &rpsc, sizeof(rpsc)) ||
 		WIOKit::getOSDataValue(info->videoBuiltin, "rps-control", rpsc)) {
 		// The measure-only mode 3 is observation: Release builds leave the driver alone
-		if (!ObservationBuild && rpsc == 3)
+		if (!ObservationBuild && rpsc == 3) {
+			SYSLOG(log, "igfxrpsc=3 only measures and exists in Debug builds, the option is ignored");
 			rpsc = 0;
+		}
 		enabled = rpsc > 0 && available;
 		mode = min(rpsc, 2U);
 		if (rpsc >= 3 && rpsc <= 6) {
 			auto cpu = BaseDeviceInfo::get().cpuGeneration;
 			mode = available && (cpu == CPUInfo::CpuGeneration::KabyLake ||
 				cpu == CPUInfo::CpuGeneration::CoffeeLake || cpu == CPUInfo::CpuGeneration::CometLake) ? rpsc : 0;
+			if (!mode) {
+				SYSLOG(log, "igfxrpsc=%u is available on Kaby Lake, Coffee Lake and Comet Lake only, the option is ignored", rpsc);
+				enabled = false;
+			}
 			nanoseconds_to_absolutetime(20000000ULL, &busySamplePeriod);
 		}
 		DBGLOG("weg", "RPS control patch overriden (%u) availabile %d", rpsc, available);
@@ -824,18 +830,24 @@ void IGFX::RPSControlPatch::logRC6(void *param0, void *) {
 // Look up the AC state at most every 10 s and after each wake: the registry walk is the expensive part.
 // The first power source that reports ExternalConnected wins (other IOPMPowerSource services may not).
 IOReturn IGFX::RPSControlPatch::powerChanged(void *target, void *, UInt32 type, IOService *, void *, vm_size_t) {
-	if (type == kIOPMMessageBatteryStatusHasChanged || type == kIOMessageServiceIsTerminated) {
-		auto self = static_cast<RPSControlPatch *>(target);
+	auto self = static_cast<RPSControlPatch *>(target);
+	if (type == kIOMessageServiceIsTerminated)
 		__atomic_fetch_add(&self->acGeneration, 1U, __ATOMIC_RELEASE);
-	}
+	else if (type == kIOPMMessageBatteryStatusHasChanged)
+		// Battery updates arrive regularly with an unchanged power source: the worker compares the state and
+		// invalidates the policy only when the AC state really changed
+		__atomic_store_n(&self->acDirty, 1U, __ATOMIC_RELEASE);
 	return kIOReturnSuccess;
 }
 
 int IGFX::RPSControlPatch::externalPower(uint64_t now) {
 	const uint64_t wake = lastWake ? __atomic_load_n(lastWake, __ATOMIC_RELAXED) : 0;
 	const auto change = __atomic_load_n(&acGeneration, __ATOMIC_ACQUIRE);
-	if (change == acConsumed && acCheckedAt && now - acCheckedAt < acCheckInterval && acEpoch == wake)
+	if (change == acConsumed && acCheckedAt && now - acCheckedAt < acCheckInterval && acEpoch == wake &&
+		!__atomic_load_n(&acDirty, __ATOMIC_ACQUIRE))
 		return acState;
+	__atomic_store_n(&acDirty, 0U, __ATOMIC_RELEASE);
+	const int previousState = acState;
 	acConsumed = change;
 	acCheckedAt = now;
 	acEpoch = wake;
@@ -868,6 +880,12 @@ int IGFX::RPSControlPatch::externalPower(uint64_t now) {
 		OSSafeReleaseNULL(property);
 	}
 	OSSafeReleaseNULL(iter);
+	if (previousState != acState) {
+		// A real change of the power source: the previous policy no longer applies
+		uint32_t expected = change;
+		if (__atomic_compare_exchange_n(&acGeneration, &expected, change + 1, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
+			acConsumed = change + 1;
+	}
 	return acState;
 }
 
@@ -1166,7 +1184,10 @@ void IGFX::RPSControlPatch::sampleEPP() {
 	if (callbackIGFX->lifecycle) epoch = callbackIGFX->token();
 	if (readMsr && !readMsr(0x770, &lo, &hi) && (lo & 1) &&
 		!readMsr(0x774, &lo, &hi)) {
-		if (!(hi & (1U << 10)) || (hi & (1U << 28)) || !readMsr(0x772, &lo, &hi))
+		// Bit 42 of IA32_HWP_REQUEST selects package control: then the package request holds the preference
+		if (!(hi & (1U << 10)))
+			epp = lo >> 24;
+		else if (!readMsr(0x772, &lo, &hi))
 			epp = lo >> 24;
 	}
 	IOSimpleLockUnlockEnableInterrupt(logLock, irq);

@@ -73,7 +73,8 @@ done
 
 # --- Checkout -----------------------------------------------------------------
 # Use the checkout the script lives in; otherwise clone (or reuse) one at CLONE_DIR.
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# BASH_SOURCE is empty when the script is piped into bash; fall back to the current directory
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$PWD/x}")" && pwd)"
 ROOT=""
 if top="$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null)" && [ -d "$top/WhateverGreen.xcodeproj" ]; then
   ROOT="$top"
