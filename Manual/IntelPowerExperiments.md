@@ -6,6 +6,8 @@ These boot arguments target a display-connected Kaby Lake, Coffee Lake or Comet 
 
 A Release build contains no observation or measurement code: `igfxpwr` bits 1 and 256, `igfxrpsc=3`, `-igfxfreqprofile`, the `-igfxrc6fix` report and the `-igfxpmlifecycle` and FBC wake diagnostics (`weg-gpu-power-generation`, `weg-gpu-ready-generation`, `weg-fbc-surface-valid`, `weg-fbc-wake-*`) are compiled only into Debug builds and ignored by Release builds. Release keeps the options that change behaviour and the FBC refresh after a wake, and publishes no `weg-*` IORegistry property at all, including the boot-time confirmation properties. Informational messages (for example `HDC:` and `FBC turned off`) are Debug-only too; failures are still logged. Build Debug to use the observation and the `weg-*` properties described below.
 
+To check whether an option saves power, follow [MeasuringPower.md](MeasuringPower.md) (Korean).
+
 The options that change behaviour publish nothing at runtime. In a Debug build a few properties set once at boot confirm the configuration. Observation (`igfxpwr=1` or `256`) and the measure-only mode (`igfxrpsc=3`) are for testing. For daily use, leave bit 1 out of `igfxpwr`, for example `igfxpwr=2 igfxrpsc=5` instead of `igfxpwr=3 igfxrpsc=5`.
 
 | Boot argument | Behaviour |
