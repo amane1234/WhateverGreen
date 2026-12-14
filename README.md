@@ -44,7 +44,8 @@ igfxfbc=2 -igfxfbctimerguard
 1. DVMT Pre-Allocated 값을 가능한 한 크게 잡으세요. 예산이 모자란 채로 강제하는 것이 가장 큰 위험입니다.
 2. 먼저 `igfxfbc=1`로 확인하고, 문제가 없을 때 `igfxfbc=2`로 올리세요.
 3. 문제가 생기면 boot-arg를 지우면 기존(안전장치가 켜진) 동작으로 돌아갑니다.
-4. 강제된 경우에는 시스템 로그에서 `igfx`로 검색하면 어떤 검사가 무시되었는지 볼 수 있습니다.
+4. 강제된 경우에는 시스템 로그에서 `igfx`로 검색하면 어떤 검사가 무시되었는지 볼 수 있습니다. IORegistry의 `weg-fbc-validation`에도 `forced on by igfxfbc although: …`로 남습니다.
+5. `igfxfbc`는 Kaby/Coffee/Comet Lake에서만 동작하며, 그 밖의 환경에서는 무시했다는 로그만 남습니다. `-igfxpmlifecycle`과 함께 쓰면 동적 FBC 타이머 가드도 메모리 예산 때문에 막지 않습니다.
 
 ## 소스 위치
 

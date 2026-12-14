@@ -249,8 +249,10 @@ void IGFX::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 		}
 		// igfxfbc=1: force FBC, igfxfbc=2: force FBC and dynamic FBC
 		uint32_t forceLevel = 0;
-		if (powerCapable && PE_parse_boot_argn("igfxfbc", &forceLevel, sizeof(forceLevel))) {
-			if (forceLevel == 1 || forceLevel == 2) {
+		if (PE_parse_boot_argn("igfxfbc", &forceLevel, sizeof(forceLevel))) {
+			if (!powerCapable) {
+				SYSLOG("igfx", "igfxfbc=%u is ignored: it needs a Kaby, Coffee or Comet Lake GPU with acceleration and a display framebuffer", forceLevel);
+			} else if (forceLevel == 1 || forceLevel == 2) {
 				forceFBC = true;
 				forceDynamicFBC = forceLevel == 2;
 				options |= RequestFBC;
@@ -702,9 +704,21 @@ bool IGFX::waitFBCDisabled(IOService *controller) {
 }
 
 void IGFX::noteForcedFBC(const char *reason) {
-	// Reasons are string constants: log each one once instead of on every check
-	if (__atomic_exchange_n(&fbcForceNoted, reason, __ATOMIC_ACQ_REL) != reason)
-		SYSLOG("igfx", "igfxfbc keeps FBC on although: %s", reason);
+	// Reasons are string constants: log and publish each distinct one once instead of on every check
+	for (auto &slot : fbcForceNoted) {
+		const char *seen = __atomic_load_n(&slot, __ATOMIC_ACQUIRE);
+		if (!seen && __atomic_compare_exchange_n(&slot, &seen, reason, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+			SYSLOG("igfx", "igfxfbc keeps FBC on although: %s", reason);
+			if (fbcGuardDevice) {
+				char status[160];
+				snprintf(status, sizeof(status), "forced on by igfxfbc although: %s", reason);
+				diagProperty(fbcGuardDevice, "weg-fbc-validation", status);
+			}
+			return;
+		}
+		if (seen == reason)
+			return;
+	}
 }
 
 void IGFX::setFBCVeto(const char *reason, uint64_t signature) {
@@ -762,9 +776,11 @@ void IGFX::wrapWriteFBCControl(void *controller, uint32_t value) {
 					if (vetoed)
 						s.setFBCVeto(nullptr);
 				} else if (reason != FBCPlaneOff) {
-					if (s.forceFBC)
+					if (s.forceFBC) {
 						s.noteForcedFBC(reason);
-					else
+						// A veto from an earlier non-forced step must not hold Apple's enables back
+						__atomic_store_n(&s.fbcVeto, false, __ATOMIC_RELEASE);
+					} else
 						s.setFBCVeto(reason, check.signature);
 				}
 			}
@@ -815,9 +831,11 @@ void IGFX::refreshFBC(void *, void *) {
 			const char *reason = s.validateFBC(controller, check);
 			if (reason == FBCPlaneOff)
 				return kIOReturnSuccess;
+			const char *forcedReason = nullptr;
 			if (reason && s.forceFBC) {
 				// igfxfbc: report, but never turn FBC off or hold Apple's enables back
 				s.noteForcedFBC(reason);
+				forcedReason = reason;
 				reason = nullptr;
 			}
 #ifdef DEBUG
@@ -830,7 +848,7 @@ void IGFX::refreshFBC(void *, void *) {
 				diagProperty(s.fbcGuardDevice, "weg-fbc-check-limit", check.limit, 32);
 				diagProperty(s.fbcGuardDevice, "weg-fbc-check-stolen-mb", check.stolenSize / MiB, 64);
 				diagProperty(s.fbcGuardDevice, "weg-fbc-check-workarounds-missing", static_cast<uint32_t>(check.workaroundsMissing), 32);
-				diagProperty(s.fbcGuardDevice, "weg-fbc-check-result", reason ? reason : "valid");
+				diagProperty(s.fbcGuardDevice, "weg-fbc-check-result", forcedReason ? forcedReason : reason ? reason : "valid");
 				diagProperty(s.fbcGuardDevice, "weg-fbc-check-gtt-baseline", __atomic_load_n(&s.fbcGTTBaseline, __ATOMIC_RELAXED), 32);
 				diagProperty(s.fbcGuardDevice, "weg-fbc-check-chicken", check.chicken, 64);
 				diagProperty(s.fbcGuardDevice, "weg-fbc-check-arb-ctl", check.arbCtl, 64);
@@ -845,6 +863,16 @@ void IGFX::refreshFBC(void *, void *) {
 					__atomic_store_n(&s.fbcBlockedControl, check.control, __ATOMIC_RELEASE);
 					s.waitFBCDisabled(controller);
 				}
+				return kIOReturnSuccess;
+			}
+			if (forcedReason) {
+				// The state is not valid but FBC is forced: lift any veto without reporting "ok", hand back a held
+				// enable and skip the restart below, which would turn FBC off for a surface that failed its check.
+				__atomic_store_n(&s.fbcVeto, false, __ATOMIC_RELEASE);
+				if (enabled)
+					__atomic_store_n(&s.fbcBlockedControl, 0U, __ATOMIC_RELEASE);
+				else
+					s.restoreAppleFBC(controller);
 				return kIOReturnSuccess;
 			}
 			s.setFBCVeto(nullptr);
@@ -863,7 +891,8 @@ void IGFX::refreshFBC(void *, void *) {
 			s.fbcWriteControl(controller, check.control & ~FBCEnable);
 			if (!s.waitFBCDisabled(controller)) {
 				// Unconfirmed disable: keep FBC off and remember Apple's enable for the next passing check.
-				s.setFBCVeto("FBC disable did not complete", check.signature);
+				if (!s.forceFBC)
+					s.setFBCVeto("FBC disable did not complete", check.signature);
 				__atomic_store_n(&s.fbcBlockedControl, check.control, __ATOMIC_RELEASE);
 				return kIOReturnSuccess;
 			}
@@ -1002,8 +1031,8 @@ IOReturn IGFX::wrapPixels(IOFramebuffer *fb, int mode, int depth, int aperture, 
 	const uint32_t reserved = getMember<uint8_t>(controller, 0x38A2) == 1 ?
 		getMember<uint32_t>(controller, 0x38A4) : (flags & 4U) ? getMember<uint32_t>(platform, 0x18) : 0;
 	const uint64_t required = static_cast<uint64_t>(unit) * ((flags & 2U) ? 1 : count) + reserved + (9ULL << 20);
-	bool fits = count && unit && reserved && required < pool &&
-		reserved >= __atomic_load_n(&s.surfaceReservation, __ATOMIC_ACQUIRE) && !result && pixels && pixels->activeWidth && pixels->activeHeight && pixels->bytesPerRow &&
+	bool fits = count && unit && reserved && (s.forceFBC || required < pool) &&
+		(s.forceFBC || reserved >= __atomic_load_n(&s.surfaceReservation, __ATOMIC_ACQUIRE)) && !result && pixels && pixels->activeWidth && pixels->activeHeight && pixels->bytesPerRow &&
 		pixels->bitsPerPixel && static_cast<uint64_t>(pixels->activeWidth) * pixels->bitsPerPixel <= 8ULL * pixels->bytesPerRow &&
 		static_cast<uint64_t>(pixels->bytesPerRow) * pixels->activeHeight <= reserved;
 	__atomic_store_n(&s.surfaceMode, serial, __ATOMIC_RELEASE);

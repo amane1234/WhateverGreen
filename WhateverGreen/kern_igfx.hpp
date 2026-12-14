@@ -256,7 +256,7 @@ private:
 	 *  Without enough stolen memory this can corrupt the display or panic: it is for experiments.
 	 */
 	bool forceFBC {false}, forceDynamicFBC {false};
-	const char *fbcForceNoted {nullptr};
+	const char *fbcForceNoted[8] {}; // distinct reasons already reported
 	void noteForcedFBC(const char *reason);
 
 	/**
