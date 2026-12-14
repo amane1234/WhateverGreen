@@ -63,6 +63,14 @@ constexpr uint32_t GEN6_RP_STATE_CAP = MCHBAR_MIRROR_BASE_SNB + 0x5998;
 
 [[maybe_unused]] constexpr uint32_t GEN6_RC_CTL_RC6_ENABLE = 1U << 18;
 constexpr uint32_t GEN6_GT_GFX_RC6 = 0x138108;
+// i915 gen9_enable_rc6: coarse power gating follows RC6, with 25 as the idle hysteresis of both wells
+constexpr uint32_t GEN6_RC_CONTROL = 0xA090;
+constexpr uint32_t GEN9_MEDIA_PG_IDLE_HYSTERESIS = 0xA0C4;
+constexpr uint32_t GEN9_RENDER_PG_IDLE_HYSTERESIS = 0xA0C8;
+constexpr uint32_t GEN9_PG_ENABLE = 0xA218;
+constexpr uint32_t GEN9_PG_ENABLE_BITS = 3; // render (bit 0) and media (bit 1)
+constexpr uint32_t GEN8_FUSE2 = 0x9120;     // bits 27:25 = enabled slices
+constexpr uint32_t GEN9_PG_HYSTERESIS = 25;
 enum RC6Event : uint32_t {
 	NativeRC6State = 1U << 14, RefreshVBL = 1U << 13,
 	RPSEventEPP = 1U << 9, RPSEventBusy = 1U << 8, RC6EventTelemetry = 1U << 5
@@ -232,7 +240,10 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 		}
 	}
 	// igfxpwr=16/32/64 filter the framebuffer's own PSR and DC state writes, so they need the write hook
-	displayPolicy = (callbackIGFX->powerOptions & (DisablePSR | LimitDC5 | DisableDC)) != 0;
+	displayPolicy = (callbackIGFX->powerOptions & (DisablePSR | ReportPSR | LimitDC5 | DisableDC)) != 0;
+	gating = available && (callbackIGFX->powerOptions & PowerGating) != 0 && callbackIGFX->fwLoadMode != FW_APPLE;
+	if ((callbackIGFX->powerOptions & PowerGating) && !gating)
+		SYSLOG(log, "igfxpwr=1024 is ignored: it needs the host driver (no Apple GuC, igfxfw=2) on a supported GPU");
 	if (rc6Fix || diagnostics) {
 		enabled = true;
 		if (rc6Fix)
@@ -243,8 +254,10 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 	if (displayPolicy)
 		enabled = true;
 	// Only ever set here, as on master: without -igfxrc6fix or an igfxpwr display policy nothing changes
-	if (rc6Fix || displayPolicy || mode >= 3)
+	if (rc6Fix || displayPolicy || mode >= 3 || gating)
 		requiresMMIORegistersWriteAccess = true;
+	if (gating)
+		enabled = true;
 
 	// Submissions closer together than this mean the GPU is under sustained load
 	nanoseconds_to_absolutetime(8 * 1000 * 1000, &busyInterval);
@@ -260,7 +273,7 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 	}
 
 	if (enabled) {
-		if ((mode >= 3 || gtFloorCap || rc6Fix || diagnostics || displayPolicy) && info->videoBuiltin && !igpu) {
+		if ((mode >= 3 || gtFloorCap || rc6Fix || diagnostics || displayPolicy || gating) && info->videoBuiltin && !igpu) {
 			igpu = info->videoBuiltin;
 			igpu->retain();
 		}
@@ -274,6 +287,10 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 			publish("weg-power-status", "waiting for GPU notifications");
 		if (callbackIGFX->powerOptions & DisablePSR)
 			publish("weg-power-psr-policy", "PSR1/PSR2 enable writes cleared");
+		if (callbackIGFX->powerOptions & ReportPSR)
+			publish("weg-psr-report", "waiting for the framebuffer's PSR enable write");
+		if (gating)
+			publish("weg-power-gating", "see the system log: igfx_pm power gating");
 		if (callbackIGFX->powerOptions & DisableDC)
 			publish("weg-power-dc-policy", "DC5/DC6 disabled");
 		else if (callbackIGFX->powerOptions & LimitDC5)
@@ -436,14 +453,14 @@ void IGFX::RPSControlPatch::processFramebufferKext(KernelPatcher &patcher, size_
 	}
 	if (displayPolicy && !displayPolicyRegistered) {
 		displayPolicyRegistered = true;
-		if (callbackIGFX->powerOptions & DisablePSR) {
+		if (callbackIGFX->powerOptions & (DisablePSR | ReportPSR)) {
 			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dPSR1);
 			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dPSR2);
 		}
 		if (callbackIGFX->powerOptions & (LimitDC5 | DisableDC))
 			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dDCState);
 	}
-	if (mode < 3 && !gtFloorCap && !rc6Fix && !diagnostics && !displayPolicy)
+	if (mode < 3 && !gtFloorCap && !rc6Fix && !diagnostics && !displayPolicy && !gating)
 		OSSafeReleaseNULL(igpu);
 }
 
@@ -528,6 +545,8 @@ int IGFX::RPSControlPatch::wrapPmNotifyWrapper(unsigned int a0, unsigned int a1,
 		return ret;
 	if (self.rc6Fix || self.diagnostics)
 		self.checkRC6();
+	if (self.gating)
+		self.reportPowerGating();
 	if (self.mode == 0 || !freq || ret != 0)
 		return ret;
 	unsigned tier = 2;
@@ -1126,12 +1145,91 @@ void IGFX::RPSControlPatch::sampleTelemetry(void *controller) {
 #endif
 }
 
+// igfxpwr=1024: i915 gen9_enable_rc6 turns coarse power gating on right after RC6. Apple's driver programs RC6
+// itself; this adds GEN9_PG_ENABLE only where Apple left it off. It never turns RC6 on: without it the idle
+// hysteresis the wells need is not configured. Runs while the driver holds the blitter ForceWake domain.
+const char *IGFX::RPSControlPatch::programPowerGating(void *controller) {
+	auto &s = *callbackIGFX;
+	auto read = [&](uint32_t reg) { return s.modMMIORegistersReadSupport.orgReadRegister32(controller, reg); };
+	const uint32_t rc = read(GEN6_RC_CONTROL);
+	if (rc == UINT32_MAX)
+		return "waiting: RC_CONTROL unreadable";
+	if (!(rc & GEN6_RC_CTL_RC6_ENABLE))
+		return "not requested: Apple's driver has RC6 off";
+	// WaRsDisableCoarsePowerGating: GT3/GT4 (two or more slices) must keep coarse gating off
+	const uint32_t fuse = read(GEN8_FUSE2);
+	if (fuse == UINT32_MAX || !((fuse >> 25) & 7))
+		return "skipped: slice fuse unreadable";
+	if (__builtin_popcount((fuse >> 25) & 7) != 1)
+		return "skipped: GT3/GT4 (WaRsDisableCoarsePowerGating)";
+	uint32_t pg = read(GEN9_PG_ENABLE);
+	if (pg == UINT32_MAX)
+		return "waiting: GEN9_PG_ENABLE unreadable";
+	if ((pg & GEN9_PG_ENABLE_BITS) == GEN9_PG_ENABLE_BITS)
+		return gatingOurs ? "enabled by igfxpwr=1024" : "already enabled by Apple's driver";
+	if (!read(GEN9_MEDIA_PG_IDLE_HYSTERESIS))
+		s.writeRegister32(controller, GEN9_MEDIA_PG_IDLE_HYSTERESIS, GEN9_PG_HYSTERESIS);
+	if (!read(GEN9_RENDER_PG_IDLE_HYSTERESIS))
+		s.writeRegister32(controller, GEN9_RENDER_PG_IDLE_HYSTERESIS, GEN9_PG_HYSTERESIS);
+	s.writeRegister32(controller, GEN9_PG_ENABLE, pg | GEN9_PG_ENABLE_BITS);
+	pg = read(GEN9_PG_ENABLE);
+	gatingOurs = pg != UINT32_MAX && (pg & GEN9_PG_ENABLE_BITS) == GEN9_PG_ENABLE_BITS;
+	return gatingOurs ? "enabled by igfxpwr=1024" : "write did not stick";
+}
+
+void IGFX::RPSControlPatch::tryPowerGating() {
+	// Once per power generation and GT reset; a failed or unready attempt is retried at most every 500 ms
+	const uint64_t now = mach_absolute_time();
+	const uint64_t key = (callbackIGFX->token() << 16) ^ currentGeneration();
+	if (key == __atomic_load_n(&gatingKey, __ATOMIC_ACQUIRE) || now < __atomic_load_n(&gatingNext, __ATOMIC_RELAXED))
+		return;
+	uint32_t idle = 0;
+	if (!__atomic_compare_exchange_n(&gatingBusy, &idle, 1U, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+		return;
+	auto controller = callbackIGFX->defaultController();
+	const auto epoch = callbackIGFX->token();
+	uint64_t retry;
+	nanoseconds_to_absolutetime(500ULL * 1000 * 1000, &retry);
+	__atomic_store_n(&gatingNext, now + retry, __ATOMIC_RELAXED);
+	if (controller && callbackIGFX->beginAccess(controller, epoch)) {
+		const char *status = programPowerGating(controller);
+		callbackIGFX->endAccess();
+		__atomic_store_n(&gatingStatus, status, __ATOMIC_RELEASE);
+		// "enabled", "already enabled" and "skipped" are final until the next power generation or GT reset;
+		// "waiting", "not requested" (Apple may enable RC6 later) and a failed write are retried
+		if (status[0] == 'e' || status[0] == 'a' || status[0] == 's')
+			__atomic_store_n(&gatingKey, key, __ATOMIC_RELEASE);
+	}
+	__atomic_fetch_and(&gatingBusy, ~1U, __ATOMIC_RELEASE);
+}
+
+// Logged from the PM notification, which runs on an ordinary thread, not from the ForceWake path
+void IGFX::RPSControlPatch::reportPowerGating() {
+	auto status = __atomic_load_n(&gatingStatus, __ATOMIC_ACQUIRE);
+	if (status && status != gatingLogged) {
+		gatingLogged = status;
+		SYSLOG(log, "power gating: %s", status);
+	}
+}
+
 // igfxpwr=16: the framebuffer enables PSR1/PSR2 with bit 31 of EDP_PSR_CTL/EDP_PSR2_CTL. Clearing it keeps
 // the rest of the configuration the driver wrote, so the link stays as the driver set it up; PSR is never
 // entered. Writes that disable PSR go through unchanged.
 void IGFX::RPSControlPatch::filterPSR(void *controller, uint32_t address, uint32_t value) {
-	// Clearing the enable bit keeps the rest of the configuration
-	value &= ~(1U << 31);
+	auto &self = callbackIGFX->modRPSControlPatch;
+	// igfxpwr=512: record what Apple's framebuffer asked for. This is the precondition of any PSR work:
+	// if it never enables PSR on this panel, turning PSR on needs a complete bring-up (sink config over AUX).
+	if (value & (1U << 31)) {
+		const uint32_t bit = address == PSR2Control ? 2U : 1U;
+		if ((callbackIGFX->powerOptions & ReportPSR) && !(__atomic_fetch_or(&self.psrSeen, bit, __ATOMIC_ACQ_REL) & bit)) {
+			SYSLOG(log, "the framebuffer enables PSR%u (control 0x%x)", bit, value);
+			self.publish(bit == 1 ? "weg-psr1-apple-enable" : "weg-psr2-apple-enable", value);
+			self.publish("weg-psr-report", "the framebuffer enables PSR");
+		}
+	}
+	// Without igfxpwr=16 the write goes through unchanged
+	if (callbackIGFX->powerOptions & DisablePSR)
+		value &= ~(1U << 31);
 	callbackIGFX->writeRegister32(controller, address, value);
 }
 
@@ -1405,6 +1503,10 @@ bool IGFX::ForceWakeWorkaround::forceWakeWaitAckFallback(void *controller, uint3
 void IGFX::RPSControlPatch::wakeRequest(bool set, uint32_t domains, uint32_t context) {
 	if (!callbackIGFX->admitted() || !(domains & DOM_BLITTER) || context >= 15)
 		return;
+	// The render/media power gating registers sit in the blitter ForceWake range: program them only while
+	// the driver holds the domain, as it does for its own accesses to the same range
+	if (set && gating)
+		tryPowerGating();
 #ifdef DEBUG
 	if (!set && observe && callbackIGFX->modMMIORegistersReadSupport.orgReadRegister32) {
 		auto controller = callbackIGFX->defaultController();

@@ -2,6 +2,7 @@
 =======================
 #### v1.7.1
 - Added `igfxfbc=1` (force FBC) and `igfxfbc=2` (force FBC and dynamic FBC): the platform flags are set and the compressed buffer is reserved, and the DVMT budget, the dynamic FBC prerequisite checks and the FBC supervision veto no longer switch FBC off (they only log). Experimental; see `Manual/IntelPowerExperiments.md`
+- Added `igfxpwr=512` (report whether the framebuffer ever enables PSR; changes nothing) and `igfxpwr=1024` (coarse render/media power gating on top of Apple's RC6, GT1/GT2 host-driver only). Experimental; see `Manual/IntelPowerExperiments.md`
 - Release builds no longer publish any `weg-*` IORegistry property (including the boot-time confirmation properties) or print informational igfx messages (hibernate display cycle, GT floor requests, FBC turned off, FBC timer guard installed); these are Debug-only, and failures are still logged
 - Added support for routing IOReg getProperty in other kexts
 - Fixed the backlight smoother fading the backlight off asynchronously during display/system sleep and raising it to `backlight-smoother-lowerbound` instead of turning it off

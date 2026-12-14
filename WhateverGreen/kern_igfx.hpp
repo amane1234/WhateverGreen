@@ -229,7 +229,8 @@ private:
 		Diagnose = 1, RequestFBC = 2, RequestCDCLK = 4, RespectEPP = 8,
 		DisablePSR = 16, LimitDC5 = 32, DisableDC = 64, NativeModeset = 128,
 		RequestDynamicFBC = 256,
-		AllPowerOptions = 511
+		ReportPSR = 512, PowerGating = 1024,
+		AllPowerOptions = 2047
 	};
 	/**
 	 *  Observation and measurement exist only in DEBUG builds: igfxpwr bits 1 and 256, igfxrpsc=3,
@@ -1605,6 +1606,17 @@ private:
 		static constexpr uint32_t DCStateEnable = 0x45504; // DC_STATE_EN, bits 1:0 = 1 up to DC5, 2 up to DC6
 		bool displayPolicy {false};
 		bool displayPolicyRegistered {false};
+		// igfxpwr=512: which PSR enables the Apple framebuffer wrote (bit 0 PSR1, bit 1 PSR2)
+		uint32_t psrSeen {0};
+		// igfxpwr=1024: coarse render/media power gating (GEN9_PG_ENABLE) on top of Apple's RC6, KBL/CFL/CML GT1/GT2 only
+		bool gating {false};
+		uint32_t gatingBusy {0};
+		uint64_t gatingKey {UINT64_MAX}, gatingNext {0};
+		const char *gatingStatus {nullptr}, *gatingLogged {nullptr};
+		bool gatingOurs {false};
+		const char *programPowerGating(void *controller);
+		void tryPowerGating();
+		void reportPowerGating();
 		static void filterPSR(void *controller, uint32_t address, uint32_t value);
 		static void filterDCState(void *controller, uint32_t address, uint32_t value);
 		MMIOWriteInjectionDescriptor dPSR1 {PSR1Control, filterPSR};
@@ -1662,7 +1674,7 @@ private:
 			__atomic_fetch_add(&resetRequests, 1U, __ATOMIC_RELAXED);
 			__atomic_fetch_add(&resetGeneration, 1U, __ATOMIC_ACQ_REL);
 		}
-		bool wantsWakeHook() const { return observe || mode >= 3; }
+		bool wantsWakeHook() const { return observe || mode >= 3 || gating; }
 		void wakeRequest(bool set, uint32_t domains, uint32_t context);
 		uint32_t lastGTReleaseAck {UINT32_MAX};
 		void observeFrequency(uint32_t value, uint32_t generation);

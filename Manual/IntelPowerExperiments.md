@@ -18,6 +18,8 @@ The options that change behaviour publish nothing at runtime. In a Debug build a
 | `igfxpwr=32` | DC states limited to DC5: a DC6 request is written as DC5. |
 | `igfxpwr=64` | DC5/DC6 off (overrides `32`). |
 | `igfxpwr=128` | Native modeset: WhateverGreen's forced complete modeset is turned off so the Apple driver decides. |
+| `igfxpwr=512` | Report PSR: log and publish (system log in every build, `weg-psr-report`, `weg-psr1-apple-enable` and `weg-psr2-apple-enable` in Debug builds) whether Apple's framebuffer ever writes the PSR1/PSR2 enable bit. Changes nothing. If it never does, PSR is off on this panel and turning it on needs a full bring-up that this build does not contain. |
+| `igfxpwr=1024` | Coarse render/media power gating (`GEN9_PG_ENABLE` 0xA218 = 3, idle hysteresis 25 as in i915 `gen9_enable_rc6`), only while Apple's driver has RC6 enabled, the GPU has one slice (GT1/GT2) and the host driver (no Apple GuC, `igfxfw=2`) runs. Programmed when the driver holds the blitter ForceWake domain, once per power generation and GT reset. Result in the system log (`igfx_pm`: `power gating: ...`). Never turns RC6 on. Kaby/Coffee/Comet Lake only. |
 | `igfxpwr=256` | Observe with dynamic FBC left under native policy. Bit 256 no longer forces dynamic FBC: that path panicked in testing and its cause is unresolved. |
 | `igfxrpsc=3` | Measure GT load only (`weg-rps-busy-permille`). Never changes the frequency. |
 | `igfxrpsc=4` | Boost to RP0 only while the measured hardware load stays high. |
