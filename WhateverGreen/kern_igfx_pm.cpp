@@ -1174,7 +1174,15 @@ const char *IGFX::RPSControlPatch::programPowerGating(void *controller) {
 	s.writeRegister32(controller, GEN9_PG_ENABLE, pg | GEN9_PG_ENABLE_BITS);
 	pg = read(GEN9_PG_ENABLE);
 	gatingOurs = pg != UINT32_MAX && (pg & GEN9_PG_ENABLE_BITS) == GEN9_PG_ENABLE_BITS;
-	return gatingOurs ? "enabled by igfxpwr=1024" : "write did not stick";
+	if (gatingOurs)
+		return "enabled by igfxpwr=1024";
+	// The write was made with the blitter ForceWake domain held and the value stayed: a bit that does not take
+	// a write here is not writable on this GPU (measured on Comet Lake GT2 9B41: only the render bit, which
+	// Apple's driver had already set, read back). Retrying every 500 ms changes nothing: final until the next
+	// power generation or GT reset ("skipped" is final).
+	if (pg != UINT32_MAX && (pg & 1))
+		return "skipped: the media bit does not take the write, only the render gating Apple's driver set is on";
+	return "skipped: GEN9_PG_ENABLE does not take the write";
 }
 
 void IGFX::RPSControlPatch::tryPowerGating() {
@@ -1196,7 +1204,7 @@ void IGFX::RPSControlPatch::tryPowerGating() {
 		callbackIGFX->endAccess();
 		__atomic_store_n(&gatingStatus, status, __ATOMIC_RELEASE);
 		// "enabled", "already enabled" and "skipped" are final until the next power generation or GT reset;
-		// "waiting", "not requested" (Apple may enable RC6 later) and a failed write are retried
+		// "waiting" and "not requested" (Apple may enable RC6 later) are retried
 		if (status[0] == 'e' || status[0] == 'a' || status[0] == 's')
 			__atomic_store_n(&gatingKey, key, __ATOMIC_RELEASE);
 	}
