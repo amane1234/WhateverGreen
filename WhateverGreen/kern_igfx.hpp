@@ -248,6 +248,18 @@ private:
 	void applyPowerFlags(IOService *controller);
 
 	/**
+	 *  igfxfbc=1 forces FBC, igfxfbc=2 forces FBC and dynamic FBC (Kaby/Coffee/Comet Lake only).
+	 *  Forcing sets FBFramebufferCompression (0x4) and FBDynamicFBCEnable (0x10) in the platform flags and
+	 *  overrides the safety nets that would clear them or turn FBC off again: the DVMT/reservation budget,
+	 *  the lifecycle, internal-port and counts checks for dynamic FBC, and the FBC supervision veto.
+	 *  The checks still run and log what they would have done. A buffer is still reserved when it is empty.
+	 *  Without enough stolen memory this can corrupt the display or panic: it is for experiments.
+	 */
+	bool forceFBC {false}, forceDynamicFBC {false};
+	const char *fbcForceNoted {nullptr};
+	void noteForcedFBC(const char *reason);
+
+	/**
 	 *  igfxpwr=2 also reserves the FBC compressed buffer. The framebuffer controller (24H232 CFL
 	 *  FBMemMgr_Init) sizes it from fFramebufferMemorySize, which is 0 in the CFL/CML tables, and
 	 *  only enables FBC while stolen + fbmem + 1 MiB stays below the stolen pool (DVMT - 4 KiB)

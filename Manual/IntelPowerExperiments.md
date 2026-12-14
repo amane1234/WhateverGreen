@@ -25,6 +25,8 @@ The options that change behaviour publish nothing at runtime. In a Debug build a
 | `igfxrpsc=6` | Linux i915 frequency policy, capped by the AC/battery and temperature limits of `5`; can also lower the frequency. |
 | `-igfxvblboost` | With `igfxrpsc=5`, promote a middle-tier request to RP0 near the next predicted VBL. |
 | `-igfxdynfbc` | With `igfxpwr=2`: also request native dynamic FBC (`0x10`) when the FBC check passes and connector 0 is the built-in port. |
+| `igfxfbc=1` | Force FBC: implies `igfxpwr=2`, sets `0x4` and reserves the buffer, but the DVMT/reservation budget and the FBC supervision veto no longer turn FBC off (they only log, once per reason). Kaby/Coffee/Comet Lake only. With too little stolen memory this can corrupt the display or panic. |
+| `igfxfbc=2` | As `igfxfbc=1`, and also force native dynamic FBC (`0x10`): the lifecycle, built-in-port and port/pipe/memory-count checks no longer clear it. `weg-dynamic-fbc-result` reads `forced by igfxfbc=2`. Dynamic FBC panicked in earlier testing; combine with `-igfxfbctimerguard` or `-igfxpmlifecycle`. |
 | `-igfxfbctimerguard` | 24H232 CFL framebuffer only: skip FBC timer arming when the controller has no timer object. Optional safety net for dynamic FBC. |
 | `-igfxfreqprofile` | With observation (`igfxpwr=1`), a 50 MHz GT frequency histogram from Apple's own RPSTAT1 reads. Testing only. |
 | `igfxfcms=0` | Existing independent option with the same modeset effect as `igfxpwr=128`; `igfxfcms` and `complete-modeset` take precedence. |

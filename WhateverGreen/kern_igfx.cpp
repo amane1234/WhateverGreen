@@ -247,6 +247,19 @@ void IGFX::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 			SYSLOG("igfx", "igfxpwr=0x%x has unknown bits (valid mask 0x%x), the option is ignored", options, AllPowerOptions);
 			options = 0;
 		}
+		// igfxfbc=1: force FBC, igfxfbc=2: force FBC and dynamic FBC
+		uint32_t forceLevel = 0;
+		if (powerCapable && PE_parse_boot_argn("igfxfbc", &forceLevel, sizeof(forceLevel))) {
+			if (forceLevel == 1 || forceLevel == 2) {
+				forceFBC = true;
+				forceDynamicFBC = forceLevel == 2;
+				options |= RequestFBC;
+				SYSLOG("igfx", "igfxfbc=%u forces %s: memory and safety checks no longer turn it off", forceLevel,
+					forceDynamicFBC ? "FBC and dynamic FBC" : "FBC");
+			} else if (forceLevel) {
+				SYSLOG("igfx", "igfxfbc=%u is not valid (1 forces FBC, 2 forces FBC and dynamic FBC), the option is ignored", forceLevel);
+			}
+		}
 		if (powerCapable && options) {
 			// Release builds have no observation: bit 1 and bit 256 are ignored
 			if (!ObservationBuild)
@@ -261,10 +274,10 @@ void IGFX::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 				}
 				// The compressed buffer is reserved even when an explicit framebuffer-flags patch sets FBC.
 				reserveFBCMemory = true;
-				if (!framebufferPatchFlags.bits.FPFFlags) {
+				if (!framebufferPatchFlags.bits.FPFFlags || forceFBC) {
 					powerFlagMask |= 0x4; // FBFramebufferCompression
 					// Dynamic FBC rides on the same check and buffer; bit 256 stays observation only
-					if (checkKernelArgument("-igfxdynfbc"))
+					if (forceDynamicFBC || checkKernelArgument("-igfxdynfbc"))
 						powerFlagMask |= 0x10; // FBDynamicFBCEnable
 				}
 			}
@@ -688,6 +701,12 @@ bool IGFX::waitFBCDisabled(IOService *controller) {
 	return false;
 }
 
+void IGFX::noteForcedFBC(const char *reason) {
+	// Reasons are string constants: log each one once instead of on every check
+	if (__atomic_exchange_n(&fbcForceNoted, reason, __ATOMIC_ACQ_REL) != reason)
+		SYSLOG("igfx", "igfxfbc keeps FBC on although: %s", reason);
+}
+
 void IGFX::setFBCVeto(const char *reason, uint64_t signature) {
 	const bool veto = reason != nullptr;
 	// The failing surface goes out before the veto, so Apple's enables never pair a veto with a stale surface
@@ -743,7 +762,10 @@ void IGFX::wrapWriteFBCControl(void *controller, uint32_t value) {
 					if (vetoed)
 						s.setFBCVeto(nullptr);
 				} else if (reason != FBCPlaneOff) {
-					s.setFBCVeto(reason, check.signature);
+					if (s.forceFBC)
+						s.noteForcedFBC(reason);
+					else
+						s.setFBCVeto(reason, check.signature);
 				}
 			}
 		}
@@ -793,6 +815,11 @@ void IGFX::refreshFBC(void *, void *) {
 			const char *reason = s.validateFBC(controller, check);
 			if (reason == FBCPlaneOff)
 				return kIOReturnSuccess;
+			if (reason && s.forceFBC) {
+				// igfxfbc: report, but never turn FBC off or hold Apple's enables back
+				s.noteForcedFBC(reason);
+				reason = nullptr;
+			}
 #ifdef DEBUG
 			if (s.fbcGuardDevice) {
 				diagProperty(s.fbcGuardDevice, "weg-fbc-check-plane-ctl", check.planeCtl, 64);
@@ -2092,7 +2119,9 @@ void IGFX::applyPowerFlags(IOService *controller) {
 							max(static_cast<uint32_t>(largest), minimum);
 						const uint64_t required = unit + buffer + (9ULL << 20) + 4096;
 						const bool budgetOK = representable && buffer >= fbcSurfaceBytes && match->fFBMemoryCount && match->fStolenMemorySize && stolenMB && required < (static_cast<uint64_t>(stolenMB) << 20);
-						if (!budgetOK) {
+						if (!budgetOK && forceFBC)
+							noteForcedFBC("invalid FBC reservation or DVMT");
+						else if (!budgetOK) {
 							match->flags.value &= ~4U;
 							mask &= ~4U;
 						}
@@ -2112,22 +2141,28 @@ void IGFX::applyPowerFlags(IOService *controller) {
 								reason = "skipped: unexpected port, pipe or memory count";
 							else if (panel.index != 0)
 								reason = "skipped: connector 0 is not the built-in port (index 0)";
-							if (reason) {
-								match->flags.value &= ~0x10U;
-								mask &= ~0x10U;
+							if (reason && forceDynamicFBC) {
+								noteForcedFBC(reason);
+								diagProperty(controller, "weg-dynamic-fbc-result", "forced by igfxfbc=2");
+							} else {
+								if (reason) {
+									match->flags.value &= ~0x10U;
+									mask &= ~0x10U;
+								}
+								diagProperty(controller, "weg-dynamic-fbc-result", reason ? reason :
+									(match->flags.value & 0x10) ? "already set in platform flags" : "requested");
 							}
-							diagProperty(controller, "weg-dynamic-fbc-result", reason ? reason :
-								(match->flags.value & 0x10) ? "already set in platform flags" : "requested");
 						}
 						// The table value (or an explicit framebuffer-fbmem) is kept; only a missing buffer is reserved.
-						if (budgetOK && wantFBC && !match->fFramebufferMemorySize)
+						const bool reserve = (budgetOK || (forceFBC && representable)) && wantFBC;
+						if (reserve && !match->fFramebufferMemorySize)
 							match->fFramebufferMemorySize = buffer;
-						__atomic_store_n(&surfaceReservation, budgetOK && wantFBC ? buffer : 0U, __ATOMIC_RELEASE);
+						__atomic_store_n(&surfaceReservation, reserve ? buffer : 0U, __ATOMIC_RELEASE);
 						diagProperty(controller, "weg-fbc-surface-bytes", fbcSurfaceBytes, 64);
 						diagProperty(controller, "weg-fbc-dvmt-mb", stolenMB, 32);
 						diagProperty(controller, "weg-fbc-required-mb", static_cast<uint32_t>((required + 0xfffff) >> 20), 32);
 						diagProperty(controller, "weg-fbc-platform-budget-ok", static_cast<uint32_t>(budgetOK), 32);
-						diagProperty(controller, "weg-fbc-buffer-mb", budgetOK && wantFBC ? match->fFramebufferMemorySize >> 20 : 0, 32);
+						diagProperty(controller, "weg-fbc-buffer-mb", reserve ? match->fFramebufferMemorySize >> 20 : 0, 32);
 					}
 					uint32_t flags = match->flags.value | mask;
 					match->flags.value = flags;
