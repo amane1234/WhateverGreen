@@ -1628,7 +1628,8 @@ private:
 		bool sagv {false};
 		uint32_t sagvStandDown {0}, sagvBusy {0}, sagvOwn {0}, sagvState {0}; // state: 0 unknown, 1 enabled, 2 disabled
 		uint64_t sagvKey {UINT64_MAX}, sagvNext {0}, appleMailbox {0};
-		const char *sagvLogged {nullptr};
+		const char *sagvLogged {nullptr}, *sagvPublished {nullptr};
+		void setSAGVStatus(const char *status);
 		void manageSAGV();
 		const char *pcodeSAGV(void *controller, bool enable);
 		// igfxpwr=4096: the eDP link the framebuffer trains (DDI_BUF_CTL_A port width, DPLL_CTRL1 link rate of DPLL0,

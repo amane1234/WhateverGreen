@@ -296,6 +296,8 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 			publish("weg-link-report", "waiting for the eDP DDI buffer enable");
 		if (gating)
 			publish("weg-power-gating", "see the system log: igfx_pm power gating");
+		if (sagv)
+			publish("weg-sagv-state", "waiting for a GPU notification");
 		if (callbackIGFX->powerOptions & DisableDC)
 			publish("weg-power-dc-policy", "DC5/DC6 disabled");
 		else if (callbackIGFX->powerOptions & LimitDC5)
@@ -410,7 +412,8 @@ void IGFX::RPSControlPatch::processFramebufferKext(KernelPatcher &patcher, size_
 			rc6Fix = observe = frequencyProfile = diagnostics = false;
 		}
 	}
-	if (mode != 0 || rc6Fix || diagnostics) {
+	// The power gating report and the SAGV management ride on the same notification
+	if (mode != 0 || rc6Fix || diagnostics || gating || sagv) {
 		KernelPatcher::RouteRequest routeRequest = {
 			"__ZL15pmNotifyWrapperjjPyPj",
 			wrapPmNotifyWrapper,
@@ -421,6 +424,7 @@ void IGFX::RPSControlPatch::processFramebufferKext(KernelPatcher &patcher, size_
 			SYSLOG(log, "Failed to route pmNotifyWrapper.");
 			patcher.clearError();
 			mode = 0;
+			sagv = false; // SAGV is managed from this notification
 			if (rc6LogCall && !orgPmNotifyWrapper) {
 				thread_call_free(static_cast<thread_call_t>(rc6LogCall));
 				rc6LogCall = nullptr;
@@ -1226,6 +1230,7 @@ void IGFX::RPSControlPatch::reportPowerGating() {
 	if (status && status != gatingLogged) {
 		gatingLogged = status;
 		SYSLOG(log, "power gating: %s", status);
+		publish("weg-power-gating-status", status);
 	}
 }
 
@@ -1268,8 +1273,10 @@ void IGFX::RPSControlPatch::observePcode(void *controller, uint32_t address, uin
 	} else if ((value & (1U << 31)) && (value & 0xFF) == 0x21) { // GEN6_PCODE_READY | GEN9_PCODE_SAGV_CONTROL
 		const uint32_t data = __atomic_load_n(&self.pcodeData, __ATOMIC_RELAXED);
 		// The framebuffer controls SAGV itself (it knows its watermarks): leave it alone from now on
-		if (self.sagv && !__atomic_exchange_n(&self.sagvStandDown, 1U, __ATOMIC_ACQ_REL))
+		if (self.sagv && !__atomic_exchange_n(&self.sagvStandDown, 1U, __ATOMIC_ACQ_REL)) {
 			SYSLOG(log, "SAGV: the framebuffer controls SAGV itself (data 0x%x), WhateverGreen leaves it alone", data);
+			self.publish("weg-sagv-state", "left alone: the framebuffer controls SAGV itself");
+		}
 		// Report each distinct request once: bit 0 = enable (3), bit 1 = disable (0), bit 2 = anything else
 		const uint32_t bit = data == 3 ? 1U : (data == 0 ? 2U : 4U);
 		if ((callbackIGFX->powerOptions & ReportSAGV) && !(__atomic_fetch_or(&self.sagvSeen, bit, __ATOMIC_ACQ_REL) & bit)) {
@@ -1279,6 +1286,14 @@ void IGFX::RPSControlPatch::observePcode(void *controller, uint32_t address, uin
 		}
 	}
 	callbackIGFX->writeRegister32(controller, address, value);
+}
+
+// Only changes are published; the string literals make the pointer comparison enough
+void IGFX::RPSControlPatch::setSAGVStatus(const char *status) {
+	if (status != sagvPublished) {
+		sagvPublished = status;
+		publish("weg-sagv-state", status);
+	}
 }
 
 // i915 skl_sagv_enable(): pcode write 0x21 = 3, no wait for the effect. skl_sagv_disable(): the same command
@@ -1349,7 +1364,9 @@ void IGFX::RPSControlPatch::manageSAGV() {
 	__atomic_store_n(&sagvNext, now + period, __ATOMIC_RELAXED);
 	auto controller = callbackIGFX->defaultController();
 	const auto epoch = callbackIGFX->token();
-	if (controller && callbackIGFX->beginAccess(controller, epoch)) {
+	if (!controller || !callbackIGFX->beginAccess(controller, epoch))
+		setSAGVStatus("waiting: no access to the controller");
+	else {
 		const uint64_t key = (epoch << 16) ^ currentGeneration();
 		if (key != sagvKey) {
 			sagvKey = key;
@@ -1371,24 +1388,31 @@ void IGFX::RPSControlPatch::manageSAGV() {
 					interlaced = true;
 			}
 		}
-		if (!unknown) {
+		if (unknown)
+			setSAGVStatus("waiting: PIPECONF unreadable");
+		else {
 			const bool want = active <= 1 && !interlaced;
 			const uint32_t wantState = want ? 1U : 2U;
-			if (sagvState != wantState) {
+			if (sagvState == wantState)
+				setSAGVStatus(want ? "enabled by WhateverGreen" : "disabled by WhateverGreen");
+			else {
 				const char *result = pcodeSAGV(controller, want);
 				if (result[0] == 'o') {
 					sagvState = wantState;
 					SYSLOG(log, "SAGV: %s (%u active pipe%s%s)", want ? "enabled" : "disabled", active, active == 1 ? "" : "s",
 						interlaced ? ", interlaced" : "");
-					publish("weg-sagv-state", want ? "enabled by WhateverGreen" : "disabled by WhateverGreen");
+					setSAGVStatus(want ? "enabled by WhateverGreen" : "disabled by WhateverGreen");
 				} else if (result[0] == 'r') {
 					// ILLEGAL_CMD and the like: this pcode has no SAGV control (i915: "No SAGV found on system")
 					__atomic_store_n(&sagvStandDown, 1U, __ATOMIC_RELEASE);
 					SYSLOG(log, "SAGV: the pcode rejects the SAGV control, WhateverGreen leaves it alone");
-					publish("weg-sagv-state", "not controllable");
-				} else if (result != sagvLogged) {
-					sagvLogged = result;
-					SYSLOG(log, "SAGV: not changed (%s), will retry", result);
+					setSAGVStatus("not controllable: the pcode rejects it");
+				} else {
+					if (result != sagvLogged) {
+						sagvLogged = result;
+						SYSLOG(log, "SAGV: not changed (%s), will retry", result);
+					}
+					setSAGVStatus(result[0] == 'b' ? "retrying: the pcode mailbox is busy" : "retrying: the pcode did not accept the request");
 				}
 			}
 		}
