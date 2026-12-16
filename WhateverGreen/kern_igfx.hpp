@@ -231,7 +231,9 @@ private:
 		RequestDynamicFBC = 256,
 		ReportPSR = 512, PowerGating = 1024,
 		ReportSAGV = 2048, ReportLink = 4096, ManageSAGV = 8192,
-		AllPowerOptions = 16383,
+		// Manage SAGV even when the framebuffer writes the SAGV control itself (implies ManageSAGV)
+		ForceSAGV = 16384,
+		AllPowerOptions = 32767,
 		// What is on without igfxpwr, as in Linux i915: FBC (Gen9+ default) and coarse power gating
 		DefaultPowerOptions = RequestFBC | PowerGating | ManageSAGV
 	};

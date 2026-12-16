@@ -1,6 +1,7 @@
  WhateverGreen Changelog
 =======================
 #### v1.7.1
+- Added `igfxpwr=16384` to keep managing SAGV even when the framebuffer writes the SAGV control itself (off by default)
 - Added `igfxpwr=8192`, on by default for Kaby, Coffee and Comet Lake: SAGV as in i915 (enabled while at most one non-interlaced pipe is active, through the pcode mailbox). Without Linux's watermark check; `igfxpwr=1026` turns it off
 - Added `igfxpwr=2048` (log what the framebuffer writes to the SAGV control of the pcode mailbox; changes nothing) and `igfxpwr=4096` (log the eDP lanes, link rate, the share of the link the mode uses and the lowest link i915 would pick; changes nothing)
 - Added the `dpcd-max-lane-count` IGPU property (1, 2 or 4) to `-igfxmlr`: it lowers the lane count the panel reports, never raises it

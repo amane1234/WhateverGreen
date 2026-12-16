@@ -240,8 +240,8 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 		}
 	}
 	// igfxpwr=16/32/64 filter the framebuffer's own PSR and DC state writes, so they need the write hook
-	displayPolicy = (callbackIGFX->powerOptions & (DisablePSR | ReportPSR | LimitDC5 | DisableDC | ReportSAGV | ReportLink | ManageSAGV)) != 0;
-	sagv = available && (callbackIGFX->powerOptions & ManageSAGV) != 0;
+	displayPolicy = (callbackIGFX->powerOptions & (DisablePSR | ReportPSR | LimitDC5 | DisableDC | ReportSAGV | ReportLink | ManageSAGV | ForceSAGV)) != 0;
+	sagv = available && (callbackIGFX->powerOptions & (ManageSAGV | ForceSAGV)) != 0;
 	gating = available && (callbackIGFX->powerOptions & PowerGating) != 0 && callbackIGFX->fwLoadMode != FW_APPLE;
 	if ((callbackIGFX->powerOptions & PowerGating) && !gating && !callbackIGFX->powerDefaulted)
 		SYSLOG(log, "igfxpwr=1024 is ignored: it needs the host driver (no Apple GuC, igfxfw=2) on a supported GPU");
@@ -468,7 +468,7 @@ void IGFX::RPSControlPatch::processFramebufferKext(KernelPatcher &patcher, size_
 		}
 		if (callbackIGFX->powerOptions & (LimitDC5 | DisableDC))
 			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dDCState);
-		if (callbackIGFX->powerOptions & (ReportSAGV | ManageSAGV)) {
+		if (callbackIGFX->powerOptions & (ReportSAGV | ManageSAGV | ForceSAGV)) {
 			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dPcodeMailbox);
 			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dPcodeData);
 		}
@@ -1273,7 +1273,14 @@ void IGFX::RPSControlPatch::observePcode(void *controller, uint32_t address, uin
 	} else if ((value & (1U << 31)) && (value & 0xFF) == 0x21) { // GEN6_PCODE_READY | GEN9_PCODE_SAGV_CONTROL
 		const uint32_t data = __atomic_load_n(&self.pcodeData, __ATOMIC_RELAXED);
 		// The framebuffer controls SAGV itself (it knows its watermarks): leave it alone from now on
-		if (self.sagv && !__atomic_exchange_n(&self.sagvStandDown, 1U, __ATOMIC_ACQ_REL)) {
+		if (self.sagv && (callbackIGFX->powerOptions & ForceSAGV)) {
+			// igfxpwr=16384: keep managing SAGV. Take the framebuffer's request as the current state; the next
+			// evaluation (within a second) puts SAGV back where i915 would have it
+			if (data == 3 || data == 0)
+				__atomic_store_n(&self.sagvState, data == 3 ? 1U : 2U, __ATOMIC_RELEASE);
+			if (!(__atomic_fetch_or(&self.sagvSeen, 8U, __ATOMIC_ACQ_REL) & 8U))
+				SYSLOG(log, "SAGV: the framebuffer writes SAGV itself (data 0x%x), WhateverGreen keeps managing it (igfxpwr=16384)", data);
+		} else if (self.sagv && !__atomic_exchange_n(&self.sagvStandDown, 1U, __ATOMIC_ACQ_REL)) {
 			SYSLOG(log, "SAGV: the framebuffer controls SAGV itself (data 0x%x), WhateverGreen leaves it alone", data);
 			self.publish("weg-sagv-state", "left alone: the framebuffer controls SAGV itself");
 		}
@@ -1370,7 +1377,7 @@ void IGFX::RPSControlPatch::manageSAGV() {
 		const uint64_t key = (epoch << 16) ^ currentGeneration();
 		if (key != sagvKey) {
 			sagvKey = key;
-			sagvState = 0; // the pcode forgets the setting over sleep and GT resets
+			__atomic_store_n(&sagvState, 0U, __ATOMIC_RELEASE); // the pcode forgets the setting over sleep and GT resets
 		}
 		// PIPECONF of pipes A, B, C and the eDP transcoder: bit 31 enable, bits 22:21 interlace
 		static const uint32_t pipeConf[] = {0x70008, 0x71008, 0x72008, 0x7F008};
@@ -1393,12 +1400,12 @@ void IGFX::RPSControlPatch::manageSAGV() {
 		else {
 			const bool want = active <= 1 && !interlaced;
 			const uint32_t wantState = want ? 1U : 2U;
-			if (sagvState == wantState)
+			if (__atomic_load_n(&sagvState, __ATOMIC_ACQUIRE) == wantState)
 				setSAGVStatus(want ? "enabled by WhateverGreen" : "disabled by WhateverGreen");
 			else {
 				const char *result = pcodeSAGV(controller, want);
 				if (result[0] == 'o') {
-					sagvState = wantState;
+					__atomic_store_n(&sagvState, wantState, __ATOMIC_RELEASE);
 					SYSLOG(log, "SAGV: %s (%u active pipe%s%s)", want ? "enabled" : "disabled", active, active == 1 ? "" : "s",
 						interlaced ? ", interlaced" : "");
 					setSAGVStatus(want ? "enabled by WhateverGreen" : "disabled by WhateverGreen");
