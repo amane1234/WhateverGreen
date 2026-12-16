@@ -23,11 +23,12 @@ Intel 내장 GPU의 **FBC(Frame Buffer Compression)** 와 **동적 FBC(Dynamic F
 | boot-arg | 동작 |
 | --- | --- |
 | `igfxpwr=512` | PSR 보고: Apple 프레임버퍼가 PSR1/PSR2 enable 비트를 쓰는지 시스템 로그에 남깁니다. 아무것도 바꾸지 않습니다. 쓰지 않는다면 이 패널에서 PSR이 꺼져 있다는 뜻이며, 켜려면 이 빌드에 없는 전체 초기화 과정이 필요합니다. |
+| `igfxpwr=8192` | **기본으로 켜져 있습니다.** SAGV(시스템 에이전트 전압/주파수 조절)를 Linux i915처럼 pcode 메일박스로 켭니다. 활성 파이프가 1개 이하이고 인터레이스가 아닐 때 켜고, 그렇지 않으면 끕니다. Linux가 하는 워터마크 검사는 할 수 없어서 화면 언더런, 깜빡임, 멈춤이 생길 수 있습니다. `igfxpwr=1026`으로 끌 수 있습니다. 프레임버퍼가 SAGV 제어를 직접 쓰거나 pcode가 거부하면 손대지 않습니다. 로그는 `SAGV:`로 시작합니다. |
 | `igfxpwr=1024` | **기본으로 켜져 있습니다.** Apple 드라이버가 RC6를 켠 경우에 한해 render/media 파워 게이팅(`GEN9_PG_ENABLE` 0xA210, 유휴 히스테리시스 250)을 켭니다. Linux i915처럼 GT 등급과 무관하게 적용합니다. Apple GuC 사용 시에는 동작하지 않습니다. 결과는 시스템 로그(`igfx_pm`)의 `power gating:` 줄에 남습니다. |
 
 전력 측정 방법은 [Manual/MeasuringPower.md](Manual/MeasuringPower.md)를 참고하세요.
 
-`igfxpwr`를 주지 않으면 Linux i915의 기본값에 맞춰 FBC(`igfxpwr=2`)와 파워 게이팅(`1024`)이 켜집니다. `igfxpwr=0`으로 둘 다 끌 수 있고, 다른 값을 주면 그 값이 기본값을 대신합니다. PSR, DC 상태, RC6는 Apple 드라이버가 요청한 것보다 낮추거나 보고만 할 수 있어서 기본값에 넣지 않았습니다. 컴파일과 실기 검증을 하지 않았습니다. `igfxpwr=1024`는 RC6 자체를 켜지는 않습니다.
+`igfxpwr`를 주지 않으면 Linux i915의 기본값에 맞춰 FBC(`igfxpwr=2`), 파워 게이팅(`1024`), SAGV(`8192`)가 켜집니다. `igfxpwr=0`으로 모두 끌 수 있고, 다른 값을 주면 그 값이 기본값을 대신합니다. PSR, DC 상태, RC6는 Apple 드라이버가 요청한 것보다 낮추거나 보고만 할 수 있어서 기본값에 넣지 않았습니다. 컴파일과 실기 검증을 하지 않았습니다. `igfxpwr=1024`는 RC6 자체를 켜지는 않습니다.
 
 예:
 

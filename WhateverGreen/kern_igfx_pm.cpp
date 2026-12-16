@@ -240,7 +240,8 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 		}
 	}
 	// igfxpwr=16/32/64 filter the framebuffer's own PSR and DC state writes, so they need the write hook
-	displayPolicy = (callbackIGFX->powerOptions & (DisablePSR | ReportPSR | LimitDC5 | DisableDC | ReportSAGV | ReportLink)) != 0;
+	displayPolicy = (callbackIGFX->powerOptions & (DisablePSR | ReportPSR | LimitDC5 | DisableDC | ReportSAGV | ReportLink | ManageSAGV)) != 0;
+	sagv = available && (callbackIGFX->powerOptions & ManageSAGV) != 0;
 	gating = available && (callbackIGFX->powerOptions & PowerGating) != 0 && callbackIGFX->fwLoadMode != FW_APPLE;
 	if ((callbackIGFX->powerOptions & PowerGating) && !gating && !callbackIGFX->powerDefaulted)
 		SYSLOG(log, "igfxpwr=1024 is ignored: it needs the host driver (no Apple GuC, igfxfw=2) on a supported GPU");
@@ -254,9 +255,9 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 	if (displayPolicy)
 		enabled = true;
 	// Only ever set here, as on master: without -igfxrc6fix or an igfxpwr display policy nothing changes
-	if (rc6Fix || displayPolicy || mode >= 3 || gating)
+	if (rc6Fix || displayPolicy || mode >= 3 || gating || sagv)
 		requiresMMIORegistersWriteAccess = true;
-	if (gating)
+	if (gating || sagv)
 		enabled = true;
 
 	// Submissions closer together than this mean the GPU is under sustained load
@@ -273,7 +274,7 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 	}
 
 	if (enabled) {
-		if ((mode >= 3 || gtFloorCap || rc6Fix || diagnostics || displayPolicy || gating) && info->videoBuiltin && !igpu) {
+		if ((mode >= 3 || gtFloorCap || rc6Fix || diagnostics || displayPolicy || gating || sagv) && info->videoBuiltin && !igpu) {
 			igpu = info->videoBuiltin;
 			igpu->retain();
 		}
@@ -463,14 +464,14 @@ void IGFX::RPSControlPatch::processFramebufferKext(KernelPatcher &patcher, size_
 		}
 		if (callbackIGFX->powerOptions & (LimitDC5 | DisableDC))
 			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dDCState);
-		if (callbackIGFX->powerOptions & ReportSAGV) {
+		if (callbackIGFX->powerOptions & (ReportSAGV | ManageSAGV)) {
 			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dPcodeMailbox);
 			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dPcodeData);
 		}
 		if (callbackIGFX->powerOptions & ReportLink)
 			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dDDIBuffer);
 	}
-	if (mode < 3 && !gtFloorCap && !rc6Fix && !diagnostics && !displayPolicy && !gating)
+	if (mode < 3 && !gtFloorCap && !rc6Fix && !diagnostics && !displayPolicy && !gating && !sagv)
 		OSSafeReleaseNULL(igpu);
 }
 
@@ -557,6 +558,8 @@ int IGFX::RPSControlPatch::wrapPmNotifyWrapper(unsigned int a0, unsigned int a1,
 		self.checkRC6();
 	if (self.gating)
 		self.reportPowerGating();
+	if (self.sagv)
+		self.manageSAGV();
 	if (self.mode == 0 || !freq || ret != 0)
 		return ret;
 	unsigned tier = 2;
@@ -1253,19 +1256,145 @@ void IGFX::RPSControlPatch::filterPSR(void *controller, uint32_t address, uint32
 // reports what the framebuffer asks the pcode for and passes every write through unchanged.
 void IGFX::RPSControlPatch::observePcode(void *controller, uint32_t address, uint32_t value) {
 	auto &self = callbackIGFX->modRPSControlPatch;
+	// WhateverGreen's own SAGV transaction
+	if (__atomic_load_n(&self.sagvOwn, __ATOMIC_ACQUIRE)) {
+		callbackIGFX->writeRegister32(controller, address, value);
+		return;
+	}
+	if (address == PcodeMailbox)
+		__atomic_store_n(&self.appleMailbox, mach_absolute_time(), __ATOMIC_RELAXED);
 	if (address == PcodeData) {
 		__atomic_store_n(&self.pcodeData, value, __ATOMIC_RELAXED);
 	} else if ((value & (1U << 31)) && (value & 0xFF) == 0x21) { // GEN6_PCODE_READY | GEN9_PCODE_SAGV_CONTROL
 		const uint32_t data = __atomic_load_n(&self.pcodeData, __ATOMIC_RELAXED);
+		// The framebuffer controls SAGV itself (it knows its watermarks): leave it alone from now on
+		if (self.sagv && !__atomic_exchange_n(&self.sagvStandDown, 1U, __ATOMIC_ACQ_REL))
+			SYSLOG(log, "SAGV: the framebuffer controls SAGV itself (data 0x%x), WhateverGreen leaves it alone", data);
 		// Report each distinct request once: bit 0 = enable (3), bit 1 = disable (0), bit 2 = anything else
 		const uint32_t bit = data == 3 ? 1U : (data == 0 ? 2U : 4U);
-		if (!(__atomic_fetch_or(&self.sagvSeen, bit, __ATOMIC_ACQ_REL) & bit)) {
+		if ((callbackIGFX->powerOptions & ReportSAGV) && !(__atomic_fetch_or(&self.sagvSeen, bit, __ATOMIC_ACQ_REL) & bit)) {
 			const char *what = bit == 1 ? "enables SAGV" : (bit == 2 ? "requests SAGV disabled" : "writes an unknown SAGV value");
 			SYSLOG(log, "the framebuffer %s (pcode mailbox 0x%x, data 0x%x)", what, value, data);
 			self.publish("weg-sagv-report", what);
 		}
 	}
 	callbackIGFX->writeRegister32(controller, address, value);
+}
+
+// i915 skl_sagv_enable(): pcode write 0x21 = 3, no wait for the effect. skl_sagv_disable(): the same command
+// with 0, repeated for at least 1 ms until the answer has GEN9_SAGV_IS_DISABLED (bit 0) set. The mailbox must be
+// idle (bit 31 clear) before and answers by clearing bit 31 and putting the error code into bits 7:0.
+const char *IGFX::RPSControlPatch::pcodeSAGV(void *controller, bool enable) {
+	auto &s = *callbackIGFX;
+	uint64_t quiet;
+	nanoseconds_to_absolutetime(20ULL * 1000 * 1000, &quiet);
+	// The framebuffer used the mailbox a moment ago (CDCLK changes use it): try again later
+	if (mach_absolute_time() - __atomic_load_n(&appleMailbox, __ATOMIC_RELAXED) < quiet)
+		return "busy";
+	const uint32_t idleMailbox = s.readRegister32(controller, PcodeMailbox);
+	if (idleMailbox == UINT32_MAX || (idleMailbox & (1U << 31)))
+		return "busy";
+	const uint32_t data = enable ? 3U : 0U;
+	const char *result = "timeout";
+	__atomic_store_n(&sagvOwn, 1U, __ATOMIC_RELEASE);
+	for (unsigned attempt = 0; attempt < (enable ? 1U : 8U); ++attempt) {
+		s.writeRegister32(controller, PcodeData, data);
+		s.writeRegister32(controller, PcodeData1, 0);
+		s.writeRegister32(controller, PcodeMailbox, (1U << 31) | 0x21);
+		uint32_t mailbox = UINT32_MAX;
+		for (unsigned i = 0; i < 200; ++i) {
+			mailbox = s.readRegister32(controller, PcodeMailbox);
+			if (mailbox != UINT32_MAX && !(mailbox & (1U << 31)))
+				break;
+			IODelay(10);
+		}
+		if (mailbox == UINT32_MAX || (mailbox & (1U << 31))) {
+			result = "timeout";
+			break;
+		}
+		if (mailbox & 0xFF) {
+			result = "rejected";
+			break;
+		}
+		if (enable) {
+			result = "ok";
+			break;
+		}
+		if (s.readRegister32(controller, PcodeData) & 1) { // GEN9_SAGV_IS_DISABLED
+			result = "ok";
+			break;
+		}
+		result = "not disabled";
+		IODelay(150);
+	}
+	__atomic_store_n(&sagvOwn, 0U, __ATOMIC_RELEASE);
+	return result;
+}
+
+// i915 enables SAGV while the watermarks tolerate its block time: at most one pipe, no interlace (the rest is
+// the watermark check of skl_watermark.c, which WhateverGreen cannot do for Apple's driver: if the display
+// underruns or the screen flickers with SAGV, turn it off with igfxpwr without bit 8192). Runs from the PM
+// notification, not from the ForceWake path, at most once per second and once per power generation or GT reset.
+void IGFX::RPSControlPatch::manageSAGV() {
+	if (__atomic_load_n(&sagvStandDown, __ATOMIC_ACQUIRE))
+		return;
+	const uint64_t now = mach_absolute_time();
+	if (now < __atomic_load_n(&sagvNext, __ATOMIC_RELAXED))
+		return;
+	uint32_t idle = 0;
+	if (!__atomic_compare_exchange_n(&sagvBusy, &idle, 1U, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+		return;
+	uint64_t period;
+	nanoseconds_to_absolutetime(1000ULL * 1000 * 1000, &period);
+	__atomic_store_n(&sagvNext, now + period, __ATOMIC_RELAXED);
+	auto controller = callbackIGFX->defaultController();
+	const auto epoch = callbackIGFX->token();
+	if (controller && callbackIGFX->beginAccess(controller, epoch)) {
+		const uint64_t key = (epoch << 16) ^ currentGeneration();
+		if (key != sagvKey) {
+			sagvKey = key;
+			sagvState = 0; // the pcode forgets the setting over sleep and GT resets
+		}
+		// PIPECONF of pipes A, B, C and the eDP transcoder: bit 31 enable, bits 22:21 interlace
+		static const uint32_t pipeConf[] = {0x70008, 0x71008, 0x72008, 0x7F008};
+		unsigned active = 0;
+		bool interlaced = false, unknown = false;
+		for (auto reg : pipeConf) {
+			const uint32_t conf = callbackIGFX->readRegister32(controller, reg);
+			if (conf == UINT32_MAX) {
+				unknown = true;
+				break;
+			}
+			if (conf & (1U << 31)) {
+				++active;
+				if ((conf >> 21) & 3)
+					interlaced = true;
+			}
+		}
+		if (!unknown) {
+			const bool want = active <= 1 && !interlaced;
+			const uint32_t wantState = want ? 1U : 2U;
+			if (sagvState != wantState) {
+				const char *result = pcodeSAGV(controller, want);
+				if (result[0] == 'o') {
+					sagvState = wantState;
+					SYSLOG(log, "SAGV: %s (%u active pipe%s%s)", want ? "enabled" : "disabled", active, active == 1 ? "" : "s",
+						interlaced ? ", interlaced" : "");
+					publish("weg-sagv-state", want ? "enabled by WhateverGreen" : "disabled by WhateverGreen");
+				} else if (result[0] == 'r') {
+					// ILLEGAL_CMD and the like: this pcode has no SAGV control (i915: "No SAGV found on system")
+					__atomic_store_n(&sagvStandDown, 1U, __ATOMIC_RELEASE);
+					SYSLOG(log, "SAGV: the pcode rejects the SAGV control, WhateverGreen leaves it alone");
+					publish("weg-sagv-state", "not controllable");
+				} else if (result != sagvLogged) {
+					sagvLogged = result;
+					SYSLOG(log, "SAGV: not changed (%s), will retry", result);
+				}
+			}
+		}
+		callbackIGFX->endAccess();
+	}
+	__atomic_fetch_and(&sagvBusy, ~1U, __ATOMIC_RELEASE);
 }
 
 // igfxpwr=4096: the writes pass through first. When the DDI buffer of port A (the eDP panel) is enabled, the

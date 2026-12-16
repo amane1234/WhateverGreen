@@ -230,10 +230,10 @@ private:
 		DisablePSR = 16, LimitDC5 = 32, DisableDC = 64, NativeModeset = 128,
 		RequestDynamicFBC = 256,
 		ReportPSR = 512, PowerGating = 1024,
-		ReportSAGV = 2048, ReportLink = 4096,
-		AllPowerOptions = 8191,
+		ReportSAGV = 2048, ReportLink = 4096, ManageSAGV = 8192,
+		AllPowerOptions = 16383,
 		// What is on without igfxpwr, as in Linux i915: FBC (Gen9+ default) and coarse power gating
-		DefaultPowerOptions = RequestFBC | PowerGating
+		DefaultPowerOptions = RequestFBC | PowerGating | ManageSAGV
 	};
 	bool powerDefaulted {false}; // igfxpwr was not given: DefaultPowerOptions apply
 	/**
@@ -1621,6 +1621,16 @@ private:
 		static constexpr uint32_t PcodeMailbox = 0x138124, PcodeData = 0x138128;
 		uint32_t pcodeData {UINT32_MAX}, sagvSeen {0};
 		static void observePcode(void *controller, uint32_t address, uint32_t value);
+		// igfxpwr=8192 (on by default): SAGV as in i915 skl_sagv_enable/skl_sagv_disable. Enabled while at most one pipe
+		// is active and not interlaced, disabled otherwise. The framebuffer's own SAGV control writes make WhateverGreen
+		// leave SAGV alone. GEN6_PCODE_DATA1 0x13812C; the mailbox error code is in bits 7:0 after the pcode answers.
+		static constexpr uint32_t PcodeData1 = 0x13812C;
+		bool sagv {false};
+		uint32_t sagvStandDown {0}, sagvBusy {0}, sagvOwn {0}, sagvState {0}; // state: 0 unknown, 1 enabled, 2 disabled
+		uint64_t sagvKey {UINT64_MAX}, sagvNext {0}, appleMailbox {0};
+		const char *sagvLogged {nullptr};
+		void manageSAGV();
+		const char *pcodeSAGV(void *controller, bool enable);
 		// igfxpwr=4096: the eDP link the framebuffer trains (DDI_BUF_CTL_A port width, DPLL_CTRL1 link rate of DPLL0,
 		// the eDP transcoder's DATA_M1/N1 = share of the link the mode uses) and the lowest link that would carry it
 		static constexpr uint32_t DDIBufferA = 0x64000, DPLLControl1 = 0x6C058;
