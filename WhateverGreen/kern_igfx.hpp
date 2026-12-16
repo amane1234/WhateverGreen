@@ -985,6 +985,17 @@ private:
 		 *  dpcd-max-lane-count. 0 keeps the panel's value. It only lowers the value, as i915 prefers the fewest lanes.
 		 */
 		uint32_t maxLaneCount {0};
+		/**
+		 *  Whether -igfxmlr (or enable-dpcd-max-link-rate-fix) asks for the link rate fix. The ReadAUX hook is also
+		 *  installed for the PSR report alone (igfxpwr=512), which must not modify anything.
+		 */
+		bool patchLinkRate {false};
+		bool reportPSR {false};
+		uint32_t panelReported {0};
+		/**
+		 *  Read and publish the PSR support of the builtin panel (DPCD 0x070) and its eDP revision (DPCD 0x700)
+		 */
+		void reportPanelPSR();
 		
 		/**
 		 *  [CFL-] The framebuffer controller instance passed to `ReadAUX()`
@@ -1686,6 +1697,7 @@ private:
 		 */
 		IORegistryEntry *igpu {nullptr};
 
+		friend class DPCDMaxLinkRateFix; // reportPanelPSR() publishes its result through this submodule
 		void publish(const char *key, uint32_t value);
 		void publish(const char *key, const char *value);
 		void unpublish(const char *key);

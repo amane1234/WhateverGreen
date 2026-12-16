@@ -105,11 +105,14 @@ void IGFX::DPCDMaxLinkRateFix::init() {
 
 void IGFX::DPCDMaxLinkRateFix::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 	// Enable maximum link rate patch if the corresponding boot argument is found
-	enabled = checkKernelArgument("-igfxmlr");
+	patchLinkRate = checkKernelArgument("-igfxmlr");
 	// Or if "enable-dpcd-max-link-rate-fix" is set in IGPU property
-	if (!enabled)
-		enabled = info->videoBuiltin->getProperty("enable-dpcd-max-link-rate-fix") != nullptr;
-	if (!enabled)
+	if (!patchLinkRate)
+		patchLinkRate = info->videoBuiltin->getProperty("enable-dpcd-max-link-rate-fix") != nullptr;
+	// igfxpwr=512 reads the PSR support of the panel through the same hook
+	reportPSR = (callbackIGFX->powerOptions & ReportPSR) != 0;
+	enabled = patchLinkRate || reportPSR;
+	if (!patchLinkRate)
 		return;
 	
 	// Read the custom maximum link rate set by the user if present
@@ -250,6 +253,12 @@ IOReturn IGFX::DPCDMaxLinkRateFix::wrapReadAUX(uint32_t address, void *buffer, u
 		// The driver is reading DPCD for an external display
 		return retVal;
 
+	auto &self = callbackIGFX->modDPCDMaxLinkRateFix;
+	if (self.reportPSR && !__atomic_exchange_n(&self.panelReported, 1U, __ATOMIC_ACQ_REL))
+		self.reportPanelPSR();
+	if (!self.patchLinkRate)
+		return retVal;
+
 	// The driver tries to read the receiver capabilities for the builtin display
 	auto caps = reinterpret_cast<DPCDCap16*>(buffer);
 
@@ -282,6 +291,26 @@ IOReturn IGFX::DPCDMaxLinkRateFix::wrapReadAUX(uint32_t address, void *buffer, u
 	// All done
 	DBGLOG("igfx", "MLR: [COMM] wrapReadAUX() Maximum link rate 0x%02x has been set in the DPCD buffer.", caps->maxLinkRate);
 	return retVal;
+}
+
+// Reads only: DP_PSR_SUPPORT (0x070, as Linux intel_psr_init_dpcd()) and DP_EDP_DPCD_REV (0x700)
+void IGFX::DPCDMaxLinkRateFix::reportPanelPSR() {
+	uint8_t psr[2] {};
+	if (orgReadAUX(0x070, psr, sizeof(psr)) != kIOReturnSuccess) {
+		SYSLOG("igfx", "PSR: failed to read the panel's PSR support");
+		callbackIGFX->modRPSControlPatch.publish("weg-psr-panel", "DPCD 0x70 unreadable");
+		// Try again with the next receiver capability read
+		__atomic_store_n(&panelReported, 0U, __ATOMIC_RELEASE);
+		return;
+	}
+	const char *support = psr[0] == 0 ? "PSR not supported by the panel" : (psr[0] == 1 ? "PSR1" :
+		(psr[0] == 2 ? "PSR2" : "PSR2 with Y coordinate or newer"));
+	SYSLOG("igfx", "PSR: panel DPCD 0x70 = 0x%02x (%s), caps 0x%02x", psr[0], support, psr[1]);
+	callbackIGFX->modRPSControlPatch.publish("weg-psr-panel", support);
+	callbackIGFX->modRPSControlPatch.publish("weg-psr-panel-dpcd", static_cast<uint32_t>(psr[0]));
+	uint8_t revision = 0;
+	if (orgReadAUX(DPCD_EDP_VERSION_ADDRESS, &revision, 1) == kIOReturnSuccess)
+		callbackIGFX->modRPSControlPatch.publish("weg-edp-dpcd-rev", static_cast<uint32_t>(revision));
 }
 
 IOReturn IGFX::DPCDMaxLinkRateFix::orgReadAUX(uint32_t address, void *buffer, uint32_t length) {
