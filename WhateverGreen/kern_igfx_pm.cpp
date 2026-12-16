@@ -63,14 +63,14 @@ constexpr uint32_t GEN6_RP_STATE_CAP = MCHBAR_MIRROR_BASE_SNB + 0x5998;
 
 [[maybe_unused]] constexpr uint32_t GEN6_RC_CTL_RC6_ENABLE = 1U << 18;
 constexpr uint32_t GEN6_GT_GFX_RC6 = 0x138108;
-// i915 gen9_enable_rc6: coarse power gating follows RC6, with 25 as the idle hysteresis of both wells
+// i915 gen9_enable_rc6: coarse power gating follows RC6, with 250 (x 1280 ns) as the idle hysteresis of both wells
 constexpr uint32_t GEN6_RC_CONTROL = 0xA090;
 constexpr uint32_t GEN9_MEDIA_PG_IDLE_HYSTERESIS = 0xA0C4;
 constexpr uint32_t GEN9_RENDER_PG_IDLE_HYSTERESIS = 0xA0C8;
-constexpr uint32_t GEN9_PG_ENABLE = 0xA218;
+constexpr uint32_t GEN9_PG_ENABLE = 0xA210; // Linux i915_reg.h / intel_gt_regs.h (0xA218 was wrong)
 constexpr uint32_t GEN9_PG_ENABLE_BITS = 3; // render (bit 0) and media (bit 1)
-constexpr uint32_t GEN8_FUSE2 = 0x9120;     // bits 27:25 = enabled slices
-constexpr uint32_t GEN9_PG_HYSTERESIS = 25;
+// i915 writes 250 for Gen9 (Bspec says 25 us, i915 uses a more conservative value for the CS interrupt latency)
+constexpr uint32_t GEN9_PG_HYSTERESIS = 250;
 enum RC6Event : uint32_t {
 	NativeRC6State = 1U << 14, RefreshVBL = 1U << 13,
 	RPSEventEPP = 1U << 9, RPSEventBusy = 1U << 8, RC6EventTelemetry = 1U << 5
@@ -242,7 +242,7 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 	// igfxpwr=16/32/64 filter the framebuffer's own PSR and DC state writes, so they need the write hook
 	displayPolicy = (callbackIGFX->powerOptions & (DisablePSR | ReportPSR | LimitDC5 | DisableDC)) != 0;
 	gating = available && (callbackIGFX->powerOptions & PowerGating) != 0 && callbackIGFX->fwLoadMode != FW_APPLE;
-	if ((callbackIGFX->powerOptions & PowerGating) && !gating)
+	if ((callbackIGFX->powerOptions & PowerGating) && !gating && !callbackIGFX->powerDefaulted)
 		SYSLOG(log, "igfxpwr=1024 is ignored: it needs the host driver (no Apple GuC, igfxfw=2) on a supported GPU");
 	if (rc6Fix || diagnostics) {
 		enabled = true;
@@ -1146,7 +1146,7 @@ void IGFX::RPSControlPatch::sampleTelemetry(void *controller) {
 }
 
 // igfxpwr=1024: i915 gen9_enable_rc6 turns coarse power gating on right after RC6. Apple's driver programs RC6
-// itself; this adds GEN9_PG_ENABLE only where Apple left it off. It never turns RC6 on: without it the idle
+// itself; this adds GEN9_PG_ENABLE only where Apple left it off (on by default; igfxpwr=0 turns it off). It never turns RC6 on: without it the idle
 // hysteresis the wells need is not configured. Runs while the driver holds the blitter ForceWake domain.
 const char *IGFX::RPSControlPatch::programPowerGating(void *controller) {
 	auto &s = *callbackIGFX;
@@ -1156,17 +1156,13 @@ const char *IGFX::RPSControlPatch::programPowerGating(void *controller) {
 		return "waiting: RC_CONTROL unreadable";
 	if (!(rc & GEN6_RC_CTL_RC6_ENABLE))
 		return "not requested: Apple's driver has RC6 off";
-	// WaRsDisableCoarsePowerGating: GT3/GT4 (two or more slices) must keep coarse gating off
-	const uint32_t fuse = read(GEN8_FUSE2);
-	if (fuse == UINT32_MAX || !((fuse >> 25) & 7))
-		return "skipped: slice fuse unreadable";
-	if (__builtin_popcount((fuse >> 25) & 7) != 1)
-		return "skipped: GT3/GT4 (WaRsDisableCoarsePowerGating)";
+	// i915 NEEDS_WaRsDisableCoarsePowerGating is Skylake GT3/GT4 only; Kaby, Coffee and Comet Lake of any GT
+	// get coarse power gating, so there is no slice check here
 	uint32_t pg = read(GEN9_PG_ENABLE);
 	if (pg == UINT32_MAX)
 		return "waiting: GEN9_PG_ENABLE unreadable";
 	if ((pg & GEN9_PG_ENABLE_BITS) == GEN9_PG_ENABLE_BITS)
-		return gatingOurs ? "enabled by igfxpwr=1024" : "already enabled by Apple's driver";
+		return gatingOurs ? "enabled by WhateverGreen" : "already enabled by Apple's driver";
 	if (!read(GEN9_MEDIA_PG_IDLE_HYSTERESIS))
 		s.writeRegister32(controller, GEN9_MEDIA_PG_IDLE_HYSTERESIS, GEN9_PG_HYSTERESIS);
 	if (!read(GEN9_RENDER_PG_IDLE_HYSTERESIS))
@@ -1175,11 +1171,11 @@ const char *IGFX::RPSControlPatch::programPowerGating(void *controller) {
 	pg = read(GEN9_PG_ENABLE);
 	gatingOurs = pg != UINT32_MAX && (pg & GEN9_PG_ENABLE_BITS) == GEN9_PG_ENABLE_BITS;
 	if (gatingOurs)
-		return "enabled by igfxpwr=1024";
+		return "enabled by WhateverGreen";
 	// The write was made with the blitter ForceWake domain held and the value stayed: a bit that does not take
-	// a write here is not writable on this GPU (measured on Comet Lake GT2 9B41: only the render bit, which
-	// Apple's driver had already set, read back). Retrying every 500 ms changes nothing: final until the next
-	// power generation or GT reset ("skipped" is final).
+	// a write here is not writable on this GPU. (The Comet Lake GT2 9B41 measurement where only the render bit
+	// read back was made at 0xA218, the wrong address: it says nothing about 0xA210.) Retrying every 500 ms
+	// changes nothing: final until the next power generation or GT reset ("skipped" is final).
 	if (pg != UINT32_MAX && (pg & 1))
 		return "skipped: the media bit does not take the write, only the render gating Apple's driver set is on";
 	return "skipped: GEN9_PG_ENABLE does not take the write";

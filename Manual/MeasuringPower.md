@@ -13,7 +13,7 @@
 | `igfxfbc=1/2` | `log show --last boot --predicate 'eventMessage CONTAINS "igfx"'` | `igfxfbc=… forces …` 줄. 검사에 걸린 이유는 `igfxfbc keeps FBC on although: …`로 한 번씩 나옵니다. |
 | `igfxpwr=2` 계열 | Debug 빌드: `ioreg -l \| grep weg-fbc` | `weg-fbc-validation`, `weg-fbc-buffer-mb`, `weg-dynamic-fbc-result` |
 | `igfxpwr=512` | 위와 같은 로그 명령 | `the framebuffer enables PSR1` 또는 `PSR2` 줄이 있으면 Apple이 PSR을 켜는 것입니다. 부팅 후 충분히 지나도 없으면 PSR이 꺼져 있다고 봅니다. |
-| `igfxpwr=1024` | 같은 로그 명령, `igfx_pm` 검색 | `power gating: enabled by igfxpwr=1024`. `already enabled by Apple's driver`이면 추가 효과가 없고, `skipped`나 `not requested`이면 적용되지 않은 것입니다. |
+| `igfxpwr=1024` | 같은 로그 명령, `igfx_pm` 검색 | `power gating: enabled by WhateverGreen`. `already enabled by Apple's driver`이면 추가 효과가 없고, `skipped`나 `not requested`이면 적용되지 않은 것입니다. |
 
 Release 빌드는 `weg-*` IORegistry 속성을 게시하지 않으므로 시스템 로그만 사용할 수 있습니다. 속성까지 보려면 Debug 빌드가 필요합니다.
 

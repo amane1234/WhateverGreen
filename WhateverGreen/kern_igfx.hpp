@@ -230,8 +230,11 @@ private:
 		DisablePSR = 16, LimitDC5 = 32, DisableDC = 64, NativeModeset = 128,
 		RequestDynamicFBC = 256,
 		ReportPSR = 512, PowerGating = 1024,
-		AllPowerOptions = 2047
+		AllPowerOptions = 2047,
+		// What is on without igfxpwr, as in Linux i915: FBC (Gen9+ default) and coarse power gating
+		DefaultPowerOptions = RequestFBC | PowerGating
 	};
+	bool powerDefaulted {false}; // igfxpwr was not given: DefaultPowerOptions apply
 	/**
 	 *  Observation and measurement exist only in DEBUG builds: igfxpwr bits 1 and 256, igfxrpsc=3,
 	 *  -igfxfreqprofile, the -igfxrc6fix report and the lifecycle and FBC wake diagnostics. A Release
@@ -1608,7 +1611,7 @@ private:
 		bool displayPolicyRegistered {false};
 		// igfxpwr=512: which PSR enables the Apple framebuffer wrote (bit 0 PSR1, bit 1 PSR2)
 		uint32_t psrSeen {0};
-		// igfxpwr=1024: coarse render/media power gating (GEN9_PG_ENABLE) on top of Apple's RC6, KBL/CFL/CML GT1/GT2 only
+		// igfxpwr=1024: coarse render/media power gating (GEN9_PG_ENABLE) on top of Apple's RC6, KBL/CFL/CML, on by default
 		bool gating {false};
 		uint32_t gatingBusy {0};
 		uint64_t gatingKey {UINT64_MAX}, gatingNext {0};

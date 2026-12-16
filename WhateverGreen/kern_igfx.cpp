@@ -243,9 +243,17 @@ void IGFX::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 			(cpuGeneration == CPUInfo::CpuGeneration::KabyLake ||
 			 cpuGeneration == CPUInfo::CpuGeneration::CoffeeLake ||
 			 cpuGeneration == CPUInfo::CpuGeneration::CometLake);
-		if (powerCapable && PE_parse_boot_argn("igfxpwr", &options, sizeof(options)) && (options & ~AllPowerOptions)) {
-			SYSLOG("igfx", "igfxpwr=0x%x has unknown bits (valid mask 0x%x), the option is ignored", options, AllPowerOptions);
-			options = 0;
+		if (powerCapable) {
+			if (!PE_parse_boot_argn("igfxpwr", &options, sizeof(options))) {
+				// Like Linux i915 (enable_fbc=-1 is on for Gen9, coarse power gating follows RC6): FBC and the
+				// coarse power gating are on unless igfxpwr is given. PSR, DC states and RC6 are not here:
+				// they cannot be turned on from this side. igfxpwr=0 turns everything off.
+				options = DefaultPowerOptions;
+				powerDefaulted = true;
+			} else if (options & ~AllPowerOptions) {
+				SYSLOG("igfx", "igfxpwr=0x%x has unknown bits (valid mask 0x%x), the option is ignored", options, AllPowerOptions);
+				options = 0;
+			}
 		}
 		// igfxfbc=1: force FBC, igfxfbc=2: force FBC and dynamic FBC
 		uint32_t forceLevel = 0;
