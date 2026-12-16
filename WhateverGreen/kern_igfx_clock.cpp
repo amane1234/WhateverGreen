@@ -124,6 +124,14 @@ void IGFX::DPCDMaxLinkRateFix::processKernel(KernelPatcher &patcher, DeviceInfo 
 	} else {
 		DBGLOG("igfx", "MLR: No custom maximum link rate specified. Will probe the value automatically.");
 	}
+
+	// Optional cap of the lane count (i915 prefers the fewest lanes that carry the mode)
+	if (WIOKit::getOSDataValue(info->videoBuiltin, "dpcd-max-lane-count", maxLaneCount)) {
+		if (maxLaneCount != 1 && maxLaneCount != 2 && maxLaneCount != 4) {
+			SYSLOG("igfx", "MLR: Found an invalid dpcd-max-lane-count %u (1, 2 or 4), ignored.", maxLaneCount);
+			maxLaneCount = 0;
+		}
+	}
 }
 
 void IGFX::DPCDMaxLinkRateFix::processFramebufferKextForICL(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) {
@@ -264,6 +272,13 @@ IOReturn IGFX::DPCDMaxLinkRateFix::wrapReadAUX(uint32_t address, void *buffer, u
 		}
 	}
 	
+	// Lower the lane count when the user asked for it; never raise what the panel reports
+	const uint32_t laneCap = callbackIGFX->modDPCDMaxLinkRateFix.maxLaneCount;
+	if (laneCap != 0 && length > offsetof(DPCDCap16, maxLaneCount) && (caps->maxLaneCount & 0x1F) > laneCap) {
+		SYSLOG("igfx", "MLR: [COMM] wrapReadAUX() Lowering the maximum lane count from %u to %u (dpcd-max-lane-count).", caps->maxLaneCount & 0x1F, laneCap);
+		caps->maxLaneCount = (caps->maxLaneCount & ~0x1F) | laneCap;
+	}
+
 	// All done
 	DBGLOG("igfx", "MLR: [COMM] wrapReadAUX() Maximum link rate 0x%02x has been set in the DPCD buffer.", caps->maxLinkRate);
 	return retVal;

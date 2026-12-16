@@ -1,6 +1,8 @@
  WhateverGreen Changelog
 =======================
 #### v1.7.1
+- Added `igfxpwr=2048` (log what the framebuffer writes to the SAGV control of the pcode mailbox; changes nothing) and `igfxpwr=4096` (log the eDP lanes, link rate, the share of the link the mode uses and the lowest link i915 would pick; changes nothing)
+- Added the `dpcd-max-lane-count` IGPU property (1, 2 or 4) to `-igfxmlr`: it lowers the lane count the panel reports, never raises it
 - Without `igfxpwr`, FBC (`igfxpwr=2`) and coarse power gating (`igfxpwr=1024`) are now on for Kaby, Coffee and Comet Lake, as in Linux i915; `igfxpwr=0` turns them off. PSR, DC states and RC6 stay untouched
 - Fixed `igfxpwr=1024` writing `GEN9_PG_ENABLE` at 0xA218 instead of 0xA210 and using an idle hysteresis of 25 instead of the 250 i915 uses on Gen9; it no longer skips GT3/GT4 (i915 skips only Skylake GT3/GT4)
 - Added `igfxfbc=1` (force FBC) and `igfxfbc=2` (force FBC and dynamic FBC): the platform flags are set and the compressed buffer is reserved, and the DVMT budget, the dynamic FBC prerequisite checks and the FBC supervision veto no longer switch FBC off (they only log). Experimental; see `Manual/IntelPowerExperiments.md`

@@ -230,7 +230,8 @@ private:
 		DisablePSR = 16, LimitDC5 = 32, DisableDC = 64, NativeModeset = 128,
 		RequestDynamicFBC = 256,
 		ReportPSR = 512, PowerGating = 1024,
-		AllPowerOptions = 2047,
+		ReportSAGV = 2048, ReportLink = 4096,
+		AllPowerOptions = 8191,
 		// What is on without igfxpwr, as in Linux i915: FBC (Gen9+ default) and coarse power gating
 		DefaultPowerOptions = RequestFBC | PowerGating
 	};
@@ -977,6 +978,11 @@ private:
 		 *  User: Specify a custom link rate via the `dpcd-max-link-rate` property.
 		 */
 		uint32_t maxLinkRate {0x00};
+		/**
+		 *  Maximum number of lanes the builtin display may use (1, 2 or 4), from the IGPU property
+		 *  dpcd-max-lane-count. 0 keeps the panel's value. It only lowers the value, as i915 prefers the fewest lanes.
+		 */
+		uint32_t maxLaneCount {0};
 		
 		/**
 		 *  [CFL-] The framebuffer controller instance passed to `ReadAUX()`
@@ -1609,6 +1615,21 @@ private:
 		static constexpr uint32_t DCStateEnable = 0x45504; // DC_STATE_EN, bits 1:0 = 1 up to DC5, 2 up to DC6
 		bool displayPolicy {false};
 		bool displayPolicyRegistered {false};
+		// igfxpwr=2048: what the framebuffer writes to the SAGV control of the pcode mailbox (read-only).
+		// i915 skl_watermark.c: GEN6_PCODE_MAILBOX 0x138124 (bit 31 ready, bits 7:0 command), GEN6_PCODE_DATA 0x138128,
+		// GEN9_PCODE_SAGV_CONTROL 0x21 with GEN9_SAGV_ENABLE 3 / GEN9_SAGV_DISABLE 0
+		static constexpr uint32_t PcodeMailbox = 0x138124, PcodeData = 0x138128;
+		uint32_t pcodeData {UINT32_MAX}, sagvSeen {0};
+		static void observePcode(void *controller, uint32_t address, uint32_t value);
+		// igfxpwr=4096: the eDP link the framebuffer trains (DDI_BUF_CTL_A port width, DPLL_CTRL1 link rate of DPLL0,
+		// the eDP transcoder's DATA_M1/N1 = share of the link the mode uses) and the lowest link that would carry it
+		static constexpr uint32_t DDIBufferA = 0x64000, DPLLControl1 = 0x6C058;
+		static constexpr uint32_t EDPDataM1 = 0x6F030, EDPDataN1 = 0x6F034;
+		uint32_t linkSignature {0};
+		static void observeLink(void *controller, uint32_t address, uint32_t value);
+		MMIOWriteInjectionDescriptor dPcodeMailbox {PcodeMailbox, observePcode};
+		MMIOWriteInjectionDescriptor dPcodeData {PcodeData, observePcode};
+		MMIOWriteInjectionDescriptor dDDIBuffer {DDIBufferA, observeLink};
 		// igfxpwr=512: which PSR enables the Apple framebuffer wrote (bit 0 PSR1, bit 1 PSR2)
 		uint32_t psrSeen {0};
 		// igfxpwr=1024: coarse render/media power gating (GEN9_PG_ENABLE) on top of Apple's RC6, KBL/CFL/CML, on by default

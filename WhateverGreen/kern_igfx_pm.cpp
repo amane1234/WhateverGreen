@@ -240,7 +240,7 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 		}
 	}
 	// igfxpwr=16/32/64 filter the framebuffer's own PSR and DC state writes, so they need the write hook
-	displayPolicy = (callbackIGFX->powerOptions & (DisablePSR | ReportPSR | LimitDC5 | DisableDC)) != 0;
+	displayPolicy = (callbackIGFX->powerOptions & (DisablePSR | ReportPSR | LimitDC5 | DisableDC | ReportSAGV | ReportLink)) != 0;
 	gating = available && (callbackIGFX->powerOptions & PowerGating) != 0 && callbackIGFX->fwLoadMode != FW_APPLE;
 	if ((callbackIGFX->powerOptions & PowerGating) && !gating && !callbackIGFX->powerDefaulted)
 		SYSLOG(log, "igfxpwr=1024 is ignored: it needs the host driver (no Apple GuC, igfxfw=2) on a supported GPU");
@@ -289,6 +289,10 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 			publish("weg-power-psr-policy", "PSR1/PSR2 enable writes cleared");
 		if (callbackIGFX->powerOptions & ReportPSR)
 			publish("weg-psr-report", "waiting for the framebuffer's PSR enable write");
+		if (callbackIGFX->powerOptions & ReportSAGV)
+			publish("weg-sagv-report", "waiting for a SAGV control write of the framebuffer");
+		if (callbackIGFX->powerOptions & ReportLink)
+			publish("weg-link-report", "waiting for the eDP DDI buffer enable");
 		if (gating)
 			publish("weg-power-gating", "see the system log: igfx_pm power gating");
 		if (callbackIGFX->powerOptions & DisableDC)
@@ -459,6 +463,12 @@ void IGFX::RPSControlPatch::processFramebufferKext(KernelPatcher &patcher, size_
 		}
 		if (callbackIGFX->powerOptions & (LimitDC5 | DisableDC))
 			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dDCState);
+		if (callbackIGFX->powerOptions & ReportSAGV) {
+			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dPcodeMailbox);
+			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dPcodeData);
+		}
+		if (callbackIGFX->powerOptions & ReportLink)
+			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dDDIBuffer);
 	}
 	if (mode < 3 && !gtFloorCap && !rc6Fix && !diagnostics && !displayPolicy && !gating)
 		OSSafeReleaseNULL(igpu);
@@ -1235,6 +1245,76 @@ void IGFX::RPSControlPatch::filterPSR(void *controller, uint32_t address, uint32
 	if (callbackIGFX->powerOptions & DisablePSR)
 		value &= ~(1U << 31);
 	callbackIGFX->writeRegister32(controller, address, value);
+}
+
+// igfxpwr=2048: i915 enables SAGV only while the watermarks tolerate its block time (skl_watermark.c: a single
+// pipe, every plane able to enable watermarks for latencies >= the SAGV block time, no interlace), otherwise
+// the display engine underruns or the system hangs. WhateverGreen cannot know Apple's watermarks, so this only
+// reports what the framebuffer asks the pcode for and passes every write through unchanged.
+void IGFX::RPSControlPatch::observePcode(void *controller, uint32_t address, uint32_t value) {
+	auto &self = callbackIGFX->modRPSControlPatch;
+	if (address == PcodeData) {
+		__atomic_store_n(&self.pcodeData, value, __ATOMIC_RELAXED);
+	} else if ((value & (1U << 31)) && (value & 0xFF) == 0x21) { // GEN6_PCODE_READY | GEN9_PCODE_SAGV_CONTROL
+		const uint32_t data = __atomic_load_n(&self.pcodeData, __ATOMIC_RELAXED);
+		// Report each distinct request once: bit 0 = enable (3), bit 1 = disable (0), bit 2 = anything else
+		const uint32_t bit = data == 3 ? 1U : (data == 0 ? 2U : 4U);
+		if (!(__atomic_fetch_or(&self.sagvSeen, bit, __ATOMIC_ACQ_REL) & bit)) {
+			const char *what = bit == 1 ? "enables SAGV" : (bit == 2 ? "requests SAGV disabled" : "writes an unknown SAGV value");
+			SYSLOG(log, "the framebuffer %s (pcode mailbox 0x%x, data 0x%x)", what, value, data);
+			self.publish("weg-sagv-report", what);
+		}
+	}
+	callbackIGFX->writeRegister32(controller, address, value);
+}
+
+// igfxpwr=4096: the writes pass through first. When the DDI buffer of port A (the eDP panel) is enabled, the
+// transcoder's M/N and DPLL0 hold the link the mode was configured for; DATA_M1/DATA_N1 is the share of the
+// link capacity the mode needs. i915 (intel_dp_compute_link_config_wide) wants "max bpp, min clock, min
+// lanes": the lowest link rate, then the fewest lanes, that still carries the mode.
+void IGFX::RPSControlPatch::observeLink(void *controller, uint32_t address, uint32_t value) {
+	callbackIGFX->writeRegister32(controller, address, value);
+	auto &self = callbackIGFX->modRPSControlPatch;
+	auto readReg = callbackIGFX->modMMIORegistersReadSupport.orgReadRegister32;
+	if (!readReg || !(value & (1U << 31)))
+		return;
+	const uint32_t dpll = readReg(controller, DPLLControl1), m = readReg(controller, EDPDataM1), n = readReg(controller, EDPDataN1);
+	if (dpll == UINT32_MAX || m == UINT32_MAX || n == UINT32_MAX || !(dpll & 1))
+		return;
+	// DPLL_CTRL1_LINK_RATE of DPLL0: 0 = 5.4 Gbps (0x14), 1 = 2.7 (0x0A), 2 = 1.62 (0x06), 3 = 3.24 (0x0C), 4 = 2.16 (0x08), 5 = 4.32 (0x10)
+	static const uint32_t rateCode[8] = {0x14, 0x0A, 0x06, 0x0C, 0x08, 0x10, 0, 0};
+	const uint32_t rate = rateCode[(dpll >> 1) & 7];
+	// DDI_PORT_WIDTH: 0 = x1, 1 = x2, 3 = x4 (4 = x3)
+	const uint32_t field = (value >> 1) & 7, lanes = field == 4 ? 3 : field + 1;
+	const uint64_t dm = m & 0xFFFFFF, dn = n & 0xFFFFFF;
+	if (!rate || !dn || !dm)
+		return;
+	const uint32_t usedPermille = static_cast<uint32_t>(dm * 1000 / dn);
+	const uint32_t signature = (rate << 24) ^ (lanes << 16) ^ usedPermille;
+	if (__atomic_exchange_n(&self.linkSignature, signature, __ATOMIC_ACQ_REL) == signature)
+		return;
+	// Lowest rate first, then fewest lanes; a candidate fits when the mode's share of the current capacity
+	// fits the candidate's capacity (capacity is proportional to rate code x lanes)
+	static const uint32_t candidateRates[] = {0x06, 0x0A, 0x14};
+	static const uint32_t candidateLanes[] = {1, 2, 4};
+	uint32_t bestRate = rate, bestLanes = lanes;
+	bool found = false;
+	for (auto r : candidateRates) {
+		for (auto l : candidateLanes) {
+			if (r * l > rate * lanes)
+				continue;
+			if (dm * rate * lanes <= dn * r * l) {
+				bestRate = r; bestLanes = l; found = true;
+				break;
+			}
+		}
+		if (found)
+			break;
+	}
+	SYSLOG(log, "eDP link: %u lanes at rate 0x%02x, the mode uses %u permille of it; lowest link that fits: %u lanes at rate 0x%02x%s",
+		lanes, rate, usedPermille, bestLanes, bestRate,
+		(bestRate == rate && bestLanes == lanes) ? " (the same)" : " (set dpcd-max-link-rate and dpcd-max-lane-count with -igfxmlr to try it)");
+	self.publish("weg-link-report", "see the system log: igfx_pm eDP link");
 }
 
 // igfxpwr=32/64: DC_STATE_EN bits 1:0 select the deepest display C-state the DMC may enter (1 = DC5,
