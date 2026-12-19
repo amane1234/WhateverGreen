@@ -253,6 +253,19 @@ void IGFX::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 				SYSLOG("igfx", "igfxpwr=0x%x has unknown bits (valid mask 0x%x), the option is ignored", options, AllPowerOptions);
 				options = 0;
 			}
+			// Each igfxpwr bit that is off by default also has an IGPU property of its own (any value)
+			static const struct { const char *name; uint32_t bit; } powerProperties[] {
+				{"enable-power-diagnose", Diagnose}, {"enable-dynamic-cdclk", RequestCDCLK},
+				{"enable-epp-boost", RespectEPP}, {"disable-psr", DisablePSR},
+				{"limit-dc5", LimitDC5}, {"disable-dc-states", DisableDC},
+				{"disable-forced-complete-modeset", NativeModeset},
+				{"enable-dynamic-fbc-observation", RequestDynamicFBC}, {"report-psr", ReportPSR},
+				{"report-sagv", ReportSAGV}, {"report-edp-link", ReportLink},
+				{"force-sagv-management", ForceSAGV}
+			};
+			for (auto &p : powerProperties)
+				if (info->videoBuiltin->getProperty(p.name))
+					options |= p.bit;
 			if (checkKernelArgument("-igfxnofbc") || info->videoBuiltin->getProperty("disable-fbc")) powerDisabled |= RequestFBC;
 			if (checkKernelArgument("-igfxnopg") || info->videoBuiltin->getProperty("disable-power-gating")) powerDisabled |= PowerGating;
 			if (checkKernelArgument("-igfxnosagv") || info->videoBuiltin->getProperty("disable-sagv")) powerDisabled |= ManageSAGV | ForceSAGV;
