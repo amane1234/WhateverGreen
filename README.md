@@ -6,6 +6,50 @@ Intel 내장 GPU의 **FBC(Frame Buffer Compression)** 와 **동적 FBC(Dynamic F
 > **실험용입니다.** stolen memory(DVMT)가 모자란 상태에서 강제하면 화면이 깨지거나 커널 패닉이 날 수 있습니다.
 > 동적 FBC는 이전 테스트에서 패닉이 보고된 경로입니다. 이 브랜치는 빌드와 실기기 테스트를 거치지 않았습니다.
 
+## 기본값 정리
+
+이 브랜치에서 아무 boot-arg도 주지 않았을 때의 상태입니다. 코드와 문서를 읽고 정리한 것이며 빌드와 실기 검증은 하지 않았습니다.
+
+### 기본으로 켜져 있음
+
+| 기능 | 대상 | 끄는 방법 |
+| --- | --- | --- |
+| FBC (`igfxpwr=2`에 해당) | Kaby/Coffee/Comet Lake | `-igfxnofbc` 또는 `disable-fbc` |
+| 파워 게이팅 (`1024`) | Kaby/Coffee/Comet Lake. Apple 드라이버가 RC6를 켠 경우에 한하고, Apple GuC 사용 시 동작하지 않음 | `-igfxnopg` 또는 `disable-power-gating` |
+| SAGV (`8192`) | Kaby/Coffee/Comet Lake | `-igfxnosagv` 또는 `disable-sagv` |
+| 하이버네이트 디스플레이 사이클 (`-igfxs4cycle`) | Skylake 이상 | `-igfxnos4fix` |
+| DP→HDMI 커넥터 패치(디지털 오디오) | Sandy Bridge 이상, 프레임버퍼 패치를 직접 하지 않을 때 | `-igfxnohdmi` 또는 `disable-hdmi-patches` |
+| 외부 디스플레이 complete modeset | Kaby Lake 이상 (Skylake는 `igfxfcms=1`을 줘야 함) | `igfxfcms`로 조정, `igfxpwr=128`로 끔 |
+| ForceWake 타임아웃 우회 | Kaby/Coffee Lake | — |
+| WhateverGreen 자체 | macOS 26까지 | `-wegoff` (그 이후 버전은 `-wegbeta`가 있어야 켜짐) |
+
+- 앞의 세 가지(FBC, 파워 게이팅, SAGV)는 `igfxpwr` 값과 상관없이 켜지며, `igfxpwr=0`으로는 끌 수 없습니다.
+- Release 빌드에서는 `weg-*` IORegistry 속성과 igfx 정보 로그가 나오지 않습니다(Debug 빌드에서만 나옴). 실패 로그는 남습니다.
+
+### 기본으로 꺼져 있음 (직접 켜야 함)
+
+| 옵션 | 내용 |
+| --- | --- |
+| `igfxfbc=1`, `igfxfbc=2` | FBC / 동적 FBC를 안전장치와 무관하게 강제. 기본 FBC와 달리 안전장치가 걸려도 끄지 않음 |
+| `-igfxdynfbc` | 동적 FBC 요청 (`igfxpwr=2`와 함께) |
+| `-igfxfbctimerguard` | FBC 타이머 보호 |
+| `-igfxpmlifecycle` | 전원 상태 추적과 FBC 검증 (24H232 CFL) |
+| `igfxpwr=4` | 동적 CDCLK 요청 |
+| `igfxpwr=8` | CPU의 HWP EPP를 부스트에 반영 |
+| `igfxpwr=16`, `32`, `64` | PSR 끔, DC 상태를 DC5로 제한, DC5/DC6 끔 |
+| `igfxpwr=128` | 강제 complete modeset 끔 |
+| `igfxpwr=512`, `2048`, `4096` | PSR/eDP 보고, SAGV 쓰기 로그, eDP 링크 로그 (아무것도 바꾸지 않음) |
+| `igfxpwr=16384` | 프레임버퍼가 SAGV 제어를 써도 계속 관리 |
+| `igfxpwr=1`, `256` | 관측/진단. Debug 빌드에서만 동작 |
+| `igfxrpsc=1`~`6` | RPS 제어(GPU 주파수 부스트/정책) |
+| `igfxgtfloor=MHz` | Apple GuC 사용 시 최소 GPU 주파수 하한 낮춤 |
+| `-igfxrc6fix` | RC6 설정 보고 (Debug 빌드에서만 동작) |
+| `-igfxbls`, `-igfxblr`, `-igfxblt` | 백라이트 부드럽게 / 레지스터 수정 / 대체 수정 |
+| `-igfxmlr`, `-igfxmpc`, `-igfxdvmt`, `-igfxcdc`, `-igfxdbeo`, `-igfxhdmidivs`, `-igfxlspcon` | 각 문제별 수정 패치 |
+| `igfxfw=2` | Apple GuC 펌웨어 강제 로드 |
+
+PSR, DC 상태, RC6는 이 브랜치에서 켤 수 없고 Apple 드라이버가 요청한 것을 낮추거나 보고만 하므로 기본값에 포함되지 않습니다.
+
 ## boot-arg
 
 | boot-arg | 동작 |
