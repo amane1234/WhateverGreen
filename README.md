@@ -28,25 +28,37 @@ Intel 내장 GPU의 **FBC(Frame Buffer Compression)** 와 **동적 FBC(Dynamic F
 
 ### 기본으로 꺼져 있음 (직접 켜야 함)
 
-| 옵션 | 내용 |
-| --- | --- |
-| `igfxfbc=1`, `igfxfbc=2` | FBC / 동적 FBC를 안전장치와 무관하게 강제. 기본 FBC와 달리 안전장치가 걸려도 끄지 않음 |
-| `-igfxdynfbc` | 동적 FBC 요청 (`igfxpwr=2`와 함께) |
-| `-igfxfbctimerguard` | FBC 타이머 보호 |
-| `-igfxpmlifecycle` | 전원 상태 추적과 FBC 검증 (24H232 CFL) |
-| `igfxpwr=4` | 동적 CDCLK 요청 |
-| `igfxpwr=8` | CPU의 HWP EPP를 부스트에 반영 |
-| `igfxpwr=16`, `32`, `64` | PSR 끔, DC 상태를 DC5로 제한, DC5/DC6 끔 |
-| `igfxpwr=128` | 강제 complete modeset 끔 |
-| `igfxpwr=512`, `2048`, `4096` | PSR/eDP 보고, SAGV 쓰기 로그, eDP 링크 로그 (아무것도 바꾸지 않음) |
-| `igfxpwr=16384` | 프레임버퍼가 SAGV 제어를 써도 계속 관리 |
-| `igfxpwr=1`, `256` | 관측/진단. Debug 빌드에서만 동작 |
-| `igfxrpsc=1`~`6` | RPS 제어(GPU 주파수 부스트/정책) |
-| `igfxgtfloor=MHz` | Apple GuC 사용 시 최소 GPU 주파수 하한 낮춤 |
-| `-igfxrc6fix` | RC6 설정 보고 (Debug 빌드에서만 동작) |
-| `-igfxbls`, `-igfxblr`, `-igfxblt` | 백라이트 부드럽게 / 레지스터 수정 / 대체 수정 |
-| `-igfxmlr`, `-igfxmpc`, `-igfxdvmt`, `-igfxcdc`, `-igfxdbeo`, `-igfxhdmidivs`, `-igfxlspcon` | 각 문제별 수정 패치 |
-| `igfxfw=2` | Apple GuC 펌웨어 강제 로드 |
+device property는 IGPU 디바이스에 넣습니다. 이름이 `enable-*`인 항목은 값과 상관없이 있기만 하면 켜집니다. 숫자를 받는 항목은 Number 또는 4바이트 Data(리틀 엔디언, 예: 2는 `<02000000>`)를 씁니다. boot-arg와 property가 둘 다 있으면 boot-arg가 우선합니다.
+
+| 옵션 | IGPU device property | 내용 |
+| --- | --- | --- |
+| `igfxfbc=1`, `igfxfbc=2` | `igfxfbc` (숫자 1 또는 2) | FBC / 동적 FBC를 안전장치와 무관하게 강제. 기본 FBC와 달리 안전장치가 걸려도 끄지 않음 |
+| `-igfxdynfbc` | `enable-dynamic-fbc` | 동적 FBC 요청 (`igfxpwr=2`와 함께) |
+| `-igfxfbctimerguard` | `enable-fbc-timer-guard` | FBC 타이머 보호 |
+| `-igfxpmlifecycle` | `enable-pm-lifecycle` | 전원 상태 추적과 FBC 검증 (24H232 CFL) |
+| `igfxpwr=4` | `igfxpwr` (비트 4) | 동적 CDCLK 요청 |
+| `igfxpwr=8` | `igfxpwr` (비트 8) | CPU의 HWP EPP를 부스트에 반영 |
+| `igfxpwr=16`, `32`, `64` | `igfxpwr` (비트 16, 32, 64) | PSR 끔, DC 상태를 DC5로 제한, DC5/DC6 끔 |
+| `igfxpwr=128` | `igfxpwr` (비트 128) | 강제 complete modeset 끔 |
+| `igfxpwr=512`, `2048`, `4096` | `igfxpwr` (비트 512, 2048, 4096) | PSR/eDP 보고, SAGV 쓰기 로그, eDP 링크 로그 (아무것도 바꾸지 않음) |
+| `igfxpwr=16384` | `igfxpwr` (비트 16384) | 프레임버퍼가 SAGV 제어를 써도 계속 관리 |
+| `igfxpwr=1`, `256` | `igfxpwr` (비트 1, 256) | 관측/진단. Debug 빌드에서만 동작 |
+| `igfxrpsc=1`~`6` | `rps-control` (숫자) | RPS 제어(GPU 주파수 부스트/정책) |
+| `igfxgtfloor=MHz` | `gt-floor-freq` (MHz 숫자) | Apple GuC 사용 시 최소 GPU 주파수 하한 낮춤 |
+| `-igfxrc6fix` | `enable-rc6-fix` | RC6 설정 보고 (Debug 빌드에서만 동작) |
+| `-igfxbls` | `enable-backlight-smoother` | 백라이트 부드럽게 |
+| `-igfxblr` | `enable-backlight-registers-fix` | 백라이트 레지스터 수정 |
+| `-igfxblt` | `enable-backlight-registers-alternative-fix` | 백라이트 대체 수정 |
+| `-igfxmlr` | `enable-dpcd-max-link-rate-fix` | DPCD 최대 링크 속도 수정 |
+| `-igfxmpc` | `enable-max-pixel-clock-override`, `max-pixel-clock-frequency` | 최대 픽셀 클럭 상향 |
+| `-igfxdvmt` | `enable-dvmt-calc-fix` | DVMT 계산 수정 (Ice Lake) |
+| `-igfxcdc` | `enable-cdclk-frequency-fix` | CDCLK 주파수 수정 (Ice Lake) |
+| `-igfxdbeo` | `enable-dbuf-early-optimizer` | DBUF 수정 (Ice Lake 이상) |
+| `-igfxhdmidivs` | `enable-hdmi-dividers-fix` | 고픽셀클럭 HDMI 연결 루프 수정 |
+| `-igfxlspcon` | `enable-lspcon-support` | LSPCON 지원 |
+| `igfxfw=2` | `igfxfw` (숫자 2) | Apple GuC 펌웨어 강제 로드 |
+
+`igfxpwr`는 여러 비트를 합친 값 하나를 줍니다. 예: 비트 16과 32를 함께 켜려면 `igfxpwr` = 48(`<30000000>`)입니다. 위 표의 property 이름 중 `enable-dynamic-fbc`, `enable-fbc-timer-guard`, `enable-pm-lifecycle`, `igfxfbc`, `igfxpwr`는 이 브랜치에서 추가했고, 나머지는 experimental 브랜치의 README에 있는 이름입니다.
 
 PSR, DC 상태, RC6는 이 브랜치에서 켤 수 없고 Apple 드라이버가 요청한 것을 낮추거나 보고만 하므로 기본값에 포함되지 않습니다.
 

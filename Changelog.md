@@ -5,6 +5,7 @@
 - Added `igfxpwr=8192`, on by default for Kaby, Coffee and Comet Lake: SAGV as in i915 (enabled while at most one non-interlaced pipe is active, through the pcode mailbox). Without Linux's watermark check; `-igfxnosagv` turns it off
 - Added `igfxpwr=2048` (log what the framebuffer writes to the SAGV control of the pcode mailbox; changes nothing) and `igfxpwr=4096` (log the eDP lanes, link rate, the share of the link the mode uses and the lowest link i915 would pick; changes nothing)
 - Added the `dpcd-max-lane-count` IGPU property (1, 2 or 4) to `-igfxmlr`: it lowers the lane count the panel reports, never raises it
+- `-igfxdynfbc`, `-igfxfbctimerguard` and `-igfxpmlifecycle` have the IGPU properties `enable-dynamic-fbc`, `enable-fbc-timer-guard` and `enable-pm-lifecycle`
 - `igfxpwr` and `igfxfbc` can also be set with IGPU device properties of the same name (the boot-arg wins); `disable-fbc`, `disable-power-gating` and `disable-sagv` are the property forms of `-igfxnofbc`, `-igfxnopg` and `-igfxnosagv`
 - FBC (`igfxpwr=2`), coarse power gating (`igfxpwr=1024`) and SAGV (`igfxpwr=8192`) are always on for Kaby, Coffee and Comet Lake, as in Linux i915, independent of `igfxpwr`; `-igfxnofbc`, `-igfxnopg` and `-igfxnosagv` turn them off (they win over `igfxpwr` and `igfxfbc`). PSR, DC states and RC6 stay untouched
 - Fixed `igfxpwr=1024` writing `GEN9_PG_ENABLE` at 0xA218 instead of 0xA210 and using an idle hysteresis of 25 instead of the 250 i915 uses on Gen9; it no longer skips GT3/GT4 (i915 skips only Skylake GT3/GT4)

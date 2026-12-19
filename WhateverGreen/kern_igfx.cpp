@@ -210,8 +210,8 @@ void IGFX::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 	if (info->videoBuiltin && !gPlatformGraphicsSupported) {
 		switchOffGraphics = switchOffFramebuffer = true;
 	} else if (info->videoBuiltin) {
-		lifecycle = checkKernelArgument("-igfxpmlifecycle");
-		guardFBCTimer = lifecycle || checkKernelArgument("-igfxfbctimerguard");
+		lifecycle = checkKernelArgument("-igfxpmlifecycle") || info->videoBuiltin->getProperty("enable-pm-lifecycle");
+		guardFBCTimer = lifecycle || checkKernelArgument("-igfxfbctimerguard") || info->videoBuiltin->getProperty("enable-fbc-timer-guard");
 		if (guardFBCTimer && !fbcGuardDevice) {
 			fbcGuardDevice = info->videoBuiltin;
 			fbcGuardDevice->retain();
@@ -295,7 +295,7 @@ void IGFX::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 				if (!framebufferPatchFlags.bits.FPFFlags || forceFBC) {
 					powerFlagMask |= 0x4; // FBFramebufferCompression
 					// Dynamic FBC rides on the same check and buffer; bit 256 stays observation only
-					if (forceDynamicFBC || checkKernelArgument("-igfxdynfbc"))
+					if (forceDynamicFBC || checkKernelArgument("-igfxdynfbc") || info->videoBuiltin->getProperty("enable-dynamic-fbc"))
 						powerFlagMask |= 0x10; // FBDynamicFBCEnable
 				}
 			}
