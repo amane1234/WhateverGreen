@@ -234,10 +234,12 @@ private:
 		// Manage SAGV even when the framebuffer writes the SAGV control itself (implies ManageSAGV)
 		ForceSAGV = 16384,
 		AllPowerOptions = 32767,
-		// What is on without igfxpwr, as in Linux i915: FBC (Gen9+ default) and coarse power gating
+		// Always on, as in Linux i915 (FBC is a Gen9+ default): FBC, coarse power gating and SAGV.
+		// -igfxnofbc, -igfxnopg and -igfxnosagv turn them off
 		DefaultPowerOptions = RequestFBC | PowerGating | ManageSAGV
 	};
-	bool powerDefaulted {false}; // igfxpwr was not given: DefaultPowerOptions apply
+	bool powerDefaulted {false}; // coarse power gating is on only because it is a default, not because igfxpwr asked
+	uint32_t powerDisabled {0}; // PowerOption bits switched off by -igfxnofbc, -igfxnopg, -igfxnosagv
 	/**
 	 *  Observation and measurement exist only in DEBUG builds: igfxpwr bits 1 and 256, igfxrpsc=3,
 	 *  -igfxfreqprofile, the -igfxrc6fix report and the lifecycle and FBC wake diagnostics. A Release

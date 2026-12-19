@@ -244,21 +244,28 @@ void IGFX::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 			 cpuGeneration == CPUInfo::CpuGeneration::CoffeeLake ||
 			 cpuGeneration == CPUInfo::CpuGeneration::CometLake);
 		if (powerCapable) {
-			if (!PE_parse_boot_argn("igfxpwr", &options, sizeof(options))) {
-				// Like Linux i915 (enable_fbc=-1 is on for Gen9, coarse power gating follows RC6): FBC and the
-				// coarse power gating are on unless igfxpwr is given. PSR, DC states and RC6 are not here:
-				// they cannot be turned on from this side. igfxpwr=0 turns everything off.
-				options = DefaultPowerOptions;
-				powerDefaulted = true;
-			} else if (options & ~AllPowerOptions) {
+			// igfxpwr only adds experimental options. The Linux i915 defaults (FBC, coarse power gating, SAGV)
+			// are always on and have their own off switches; PSR, DC states and RC6 are not among them.
+			// The boot-arg wins over the "igfxpwr" IGPU property
+			if (!PE_parse_boot_argn("igfxpwr", &options, sizeof(options)))
+				WIOKit::getOSDataValue(info->videoBuiltin, "igfxpwr", options);
+			if (options & ~AllPowerOptions) {
 				SYSLOG("igfx", "igfxpwr=0x%x has unknown bits (valid mask 0x%x), the option is ignored", options, AllPowerOptions);
 				options = 0;
 			}
+			if (checkKernelArgument("-igfxnofbc") || info->videoBuiltin->getProperty("disable-fbc")) powerDisabled |= RequestFBC;
+			if (checkKernelArgument("-igfxnopg") || info->videoBuiltin->getProperty("disable-power-gating")) powerDisabled |= PowerGating;
+			if (checkKernelArgument("-igfxnosagv") || info->videoBuiltin->getProperty("disable-sagv")) powerDisabled |= ManageSAGV | ForceSAGV;
+			powerDefaulted = !(options & PowerGating);
+			options |= DefaultPowerOptions;
 		}
 		// igfxfbc=1: force FBC, igfxfbc=2: force FBC and dynamic FBC
 		uint32_t forceLevel = 0;
-		if (PE_parse_boot_argn("igfxfbc", &forceLevel, sizeof(forceLevel))) {
-			if (!powerCapable) {
+		if (PE_parse_boot_argn("igfxfbc", &forceLevel, sizeof(forceLevel)) ||
+			WIOKit::getOSDataValue(info->videoBuiltin, "igfxfbc", forceLevel)) {
+			if (powerDisabled & RequestFBC) {
+				SYSLOG("igfx", "igfxfbc=%u is ignored: -igfxnofbc or disable-fbc is set", forceLevel);
+			} else if (!powerCapable) {
 				SYSLOG("igfx", "igfxfbc=%u is ignored: it needs a Kaby, Coffee or Comet Lake GPU with acceleration and a display framebuffer", forceLevel);
 			} else if (forceLevel == 1 || forceLevel == 2) {
 				forceFBC = true;
@@ -270,6 +277,7 @@ void IGFX::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 				SYSLOG("igfx", "igfxfbc=%u is not valid (1 forces FBC, 2 forces FBC and dynamic FBC), the option is ignored", forceLevel);
 			}
 		}
+		options &= ~powerDisabled; // -igfxnofbc, -igfxnopg and -igfxnosagv win over igfxpwr
 		if (powerCapable && options) {
 			// Release builds have no observation: bit 1 and bit 256 are ignored
 			if (!ObservationBuild)
