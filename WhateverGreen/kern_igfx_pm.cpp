@@ -44,6 +44,7 @@
 #include <kern/thread_call.h>
 
 #include "kern_igfx.hpp"
+#include <Headers/kern_file.hpp>
 #include "kern_igfx_kexts.hpp"
 
 namespace {
@@ -240,9 +241,27 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 		}
 	}
 	// igfxpwr=16/32/64 filter the framebuffer's own PSR and DC state writes, so they need the write hook
-	displayPolicy = (callbackIGFX->powerOptions & (DisablePSR | ReportPSR | LimitDC5 | DisableDC | ReportSAGV | ReportLink | ManageSAGV | ForceSAGV)) != 0;
+	displayPolicy = (callbackIGFX->powerOptions & (DisablePSR | ReportPSR | LimitDC5 | DisableDC | ReportSAGV | ReportLink | ManageSAGV | ForceSAGV)) != 0 || observe;
 	sagv = available && (callbackIGFX->powerOptions & (ManageSAGV | ForceSAGV)) != 0;
 	gating = available && (callbackIGFX->powerOptions & PowerGating) != 0 && callbackIGFX->fwLoadMode != FW_APPLE;
+	{
+		auto cpu = BaseDeviceInfo::get().cpuGeneration;
+		dmc = available && info->videoBuiltin && (cpu == CPUInfo::CpuGeneration::KabyLake || cpu == CPUInfo::CpuGeneration::CoffeeLake ||
+			cpu == CPUInfo::CpuGeneration::CometLake) && (checkKernelArgument("-igfxdmc") || propertyOn(info->videoBuiltin, "enable-dmc-load"));
+		if (dmc) {
+			strlcpy(dmcPath, "/Library/Application Support/WhateverGreen/kbl_dmc_ver1_04.bin", sizeof(dmcPath));
+			auto prop = info->videoBuiltin->getProperty("dmc-firmware-path");
+			if (auto str = OSDynamicCast(OSString, prop)) {
+				strlcpy(dmcPath, str->getCStringNoCopy(), sizeof(dmcPath));
+			} else if (auto data = OSDynamicCast(OSData, prop)) {
+				if (data->getLength() > 1 && data->getLength() < sizeof(dmcPath)) {
+					memcpy(dmcPath, data->getBytesNoCopy(), data->getLength());
+					dmcPath[data->getLength()] = '\0';
+				}
+			}
+			SYSLOG(log, "DMC firmware loading is on, the firmware file is %s", dmcPath);
+		}
+	}
 	if ((callbackIGFX->powerOptions & PowerGating) && !gating && !callbackIGFX->powerDefaulted)
 		SYSLOG(log, "igfxpwr=1024 is ignored: it needs the host driver (no Apple GuC, igfxfw=2) on a supported GPU");
 	if (rc6Fix || diagnostics) {
@@ -255,9 +274,9 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 	if (displayPolicy)
 		enabled = true;
 	// Only ever set here, as on master: without -igfxrc6fix or an igfxpwr display policy nothing changes
-	if (rc6Fix || displayPolicy || mode >= 3 || gating || sagv)
+	if (rc6Fix || displayPolicy || mode >= 3 || gating || sagv || dmc)
 		requiresMMIORegistersWriteAccess = true;
-	if (gating || sagv)
+	if (gating || sagv || dmc)
 		enabled = true;
 
 	// Submissions closer together than this mean the GPU is under sustained load
@@ -274,7 +293,7 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 	}
 
 	if (enabled) {
-		if ((mode >= 3 || gtFloorCap || rc6Fix || diagnostics || displayPolicy || gating || sagv) && info->videoBuiltin && !igpu) {
+		if ((mode >= 3 || gtFloorCap || rc6Fix || diagnostics || displayPolicy || gating || sagv || dmc) && info->videoBuiltin && !igpu) {
 			igpu = info->videoBuiltin;
 			igpu->retain();
 		}
@@ -331,6 +350,18 @@ void IGFX::RPSControlPatch::deinit() {
 	if (logLock) {
 		IOSimpleLockFree(logLock);
 		logLock = nullptr;
+	}
+	if (dmcCall) {
+		// The notification no longer runs (rc6Sampler is closed above is not enough: wait for the reader itself)
+		while (__atomic_load_n(&dmcFile, __ATOMIC_ACQUIRE) == 1)
+			IOSleep(1);
+		while (!thread_call_free(static_cast<thread_call_t>(dmcCall)))
+			IOSleep(1);
+		dmcCall = nullptr;
+	}
+	if (dmcImage) {
+		Buffer::deleter(dmcImage);
+		dmcImage = nullptr;
 	}
 	if (acNotifier) {
 		acNotifier->remove();
@@ -412,8 +443,15 @@ void IGFX::RPSControlPatch::processFramebufferKext(KernelPatcher &patcher, size_
 			rc6Fix = observe = frequencyProfile = diagnostics = false;
 		}
 	}
-	// The power gating report and the SAGV management ride on the same notification
-	if (mode != 0 || rc6Fix || diagnostics || gating || sagv) {
+	if (dmc && !dmcCall) {
+		dmcCall = thread_call_allocate(readDMC, this);
+		if (!dmcCall) {
+			SYSLOG(log, "DMC firmware: no worker for reading the file, the load is off");
+			dmc = false;
+		}
+	}
+	// The power gating report, the SAGV management and the DMC firmware load ride on the same notification
+	if (mode != 0 || rc6Fix || diagnostics || gating || sagv || dmc) {
 		KernelPatcher::RouteRequest routeRequest = {
 			"__ZL15pmNotifyWrapperjjPyPj",
 			wrapPmNotifyWrapper,
@@ -425,6 +463,7 @@ void IGFX::RPSControlPatch::processFramebufferKext(KernelPatcher &patcher, size_
 			patcher.clearError();
 			mode = 0;
 			sagv = false; // SAGV is managed from this notification
+			dmc = false;
 			if (rc6LogCall && !orgPmNotifyWrapper) {
 				thread_call_free(static_cast<thread_call_t>(rc6LogCall));
 				rc6LogCall = nullptr;
@@ -466,16 +505,17 @@ void IGFX::RPSControlPatch::processFramebufferKext(KernelPatcher &patcher, size_
 			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dPSR1);
 			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dPSR2);
 		}
-		if (callbackIGFX->powerOptions & (LimitDC5 | DisableDC))
+		// The filter passes every write through unless igfxpwr=32/64 is on; the Debug observation counts them
+		if ((callbackIGFX->powerOptions & (LimitDC5 | DisableDC)) || observe)
 			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dDCState);
-		if (callbackIGFX->powerOptions & (ReportSAGV | ManageSAGV | ForceSAGV)) {
+		if ((callbackIGFX->powerOptions & (ReportSAGV | ManageSAGV | ForceSAGV)) || observe) {
 			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dPcodeMailbox);
 			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dPcodeData);
 		}
 		if (callbackIGFX->powerOptions & ReportLink)
 			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dDDIBuffer);
 	}
-	if (mode < 3 && !gtFloorCap && !rc6Fix && !diagnostics && !displayPolicy && !gating && !sagv)
+	if (mode < 3 && !gtFloorCap && !rc6Fix && !diagnostics && !displayPolicy && !gating && !sagv && !dmc)
 		OSSafeReleaseNULL(igpu);
 }
 
@@ -564,6 +604,8 @@ int IGFX::RPSControlPatch::wrapPmNotifyWrapper(unsigned int a0, unsigned int a1,
 		self.reportPowerGating();
 	if (self.sagv)
 		self.manageSAGV();
+	if (self.dmc)
+		self.manageDMC();
 	if (self.mode == 0 || !freq || ret != 0)
 		return ret;
 	unsigned tier = 2;
@@ -1132,6 +1174,27 @@ void IGFX::RPSControlPatch::sampleTelemetry(void *controller) {
 	// of the advisory ACK snapshot and reject ambiguous zero / all-ones baselines.
 	if (!ticks)
 		ticks = UINT32_MAX;
+	// The same registers Linux prints in i915_dmc_info. A display register read can itself end DC6, so a count that
+	// rises once per sample may come from the sample and not from idling
+	static constexpr uint32_t dcRegisters[6] {0x45504, 0x80030, 0x8002C, 0x8F004, 0x8F074, 0x45520};
+	for (unsigned i = 0; i < 6; ++i)
+		__atomic_store_n(&dcSample[i], callbackIGFX->readRegister32(controller, dcRegisters[i]), __ATOMIC_RELAXED);
+	// Power wells (HSW_PWR_WELL_CTL1..4): DC5 and DC6 need the display's wells down, so which wells are still up while
+	// DC_STATE_EN allows a DC state tells what holds the DMC back
+	for (unsigned i = 0; i < 4; ++i)
+		__atomic_store_n(&pwSample[i], callbackIGFX->readRegister32(controller, 0x45400 + i * 4), __ATOMIC_RELAXED);
+	{
+		const uint32_t en = __atomic_load_n(&dcSample[0], __ATOMIC_RELAXED);
+		if (en != UINT32_MAX && (en & 3U) && pwSample[0] != UINT32_MAX) {
+			for (unsigned i = 0; i < 4; ++i)
+				__atomic_store_n(&pwAllowed[i], pwSample[i], __ATOMIC_RELAXED);
+			// A pipe, transcoder, DDI or plane that is still enabled keeps the display wells up, so DC6 cannot start
+			// UTIL_PIN_CTL: i915 assert_can_enable_dc6 warns when the utility pin is enabled in PWM mode (bit 31 and 27:24 = 1)
+			static constexpr uint32_t engineRegisters[6] {0x70008, 0x7F008, 0x6F400, 0x64000, 0x70180, 0x48400};
+			for (unsigned i = 0; i < 6; ++i)
+				__atomic_store_n(&enginesAllowed[i], callbackIGFX->readRegister32(controller, engineRegisters[i]), __ATOMIC_RELAXED);
+		}
+	}
 	const uint64_t now = mach_absolute_time();
 	trackCounter(ticks, now);
 	uint64_t uptime = 0, elapsed = 0;
@@ -1268,6 +1331,16 @@ void IGFX::RPSControlPatch::observePcode(void *controller, uint32_t address, uin
 	}
 	if (address == PcodeMailbox)
 		__atomic_store_n(&self.appleMailbox, mach_absolute_time(), __ATOMIC_RELAXED);
+	if (address == PcodeMailbox && (value & (1U << 31))) {
+		const uint32_t command = value & 0xFF;
+		if (command < 64)
+			__atomic_fetch_or(&self.pcodeSeen, 1ULL << command, __ATOMIC_RELAXED);
+		if (command == 0x22) {
+			const uint32_t data = __atomic_load_n(&self.pcodeData, __ATOMIC_RELAXED);
+			if (__atomic_fetch_add(&self.dc6Mailbox[data == 0 ? 0 : (data == 1 ? 1 : 2)], 1U, __ATOMIC_RELAXED) == 0)
+				SYSLOG(log, "the framebuffer writes pcode command 0x22 with data 0x%x", data);
+		}
+	}
 	if (address == PcodeData) {
 		__atomic_store_n(&self.pcodeData, value, __ATOMIC_RELAXED);
 	} else if ((value & (1U << 31)) && (value & 0xFF) == 0x21) { // GEN6_PCODE_READY | GEN9_PCODE_SAGV_CONTROL
@@ -1524,6 +1597,176 @@ void IGFX::RPSControlPatch::manageSAGV() {
 	__atomic_fetch_and(&sagvBusy, ~1U, __ATOMIC_RELEASE);
 }
 
+// i915 intel_dmc.c (parse_dmc_fw): the Kaby, Coffee and Comet Lake file is a 128 byte CSS header, a 256 byte package
+// header (16 bytes and 20 entries of 12 bytes), the DMC header v1 (128 bytes) and the payload. This takes the entry
+// for every stepping ('*' '*'), which is the only one of i915/kbl_dmc_ver1_04.bin. Returns an error text or nullptr.
+const char *IGFX::RPSControlPatch::parseDMC(const uint8_t *data, size_t size) {
+	constexpr size_t cssSize = 128, packageSize = 256, headerSize = 128, maxPayload = 0x3000;
+	auto word = [&](size_t offset) { uint32_t value; memcpy(&value, data + offset, sizeof(value)); return value; };
+	if (size < cssSize + packageSize + headerSize)
+		return "the file is too small";
+	if (word(0) != 9 || word(4) * 4ULL != cssSize)
+		return "not a DMC firmware file (CSS header)";
+	const uint8_t *package = data + cssSize;
+	if (package[1] != 1 || package[0] * 4U != packageSize)
+		return "unsupported package header";
+	const uint32_t entries = word(cssSize + 12);
+	if (!entries || entries > 20)
+		return "wrong number of firmware entries";
+	uint64_t offset = UINT64_MAX;
+	for (uint32_t i = 0; i < entries; ++i) {
+		const uint8_t *entry = package + 16 + i * 12;
+		if (entry[2] == '*' && entry[3] == '*') {
+			uint32_t dwords;
+			memcpy(&dwords, entry + 4, sizeof(dwords));
+			offset = cssSize + packageSize + dwords * 4ULL;
+			break;
+		}
+	}
+	if (offset == UINT64_MAX)
+		return "no firmware entry for every stepping";
+	if (offset > size || size - offset < headerSize)
+		return "the file is truncated";
+	const size_t header = static_cast<size_t>(offset);
+	if (word(header) != 0x40403E3E || data[header + 4] != headerSize || data[header + 5] != 1)
+		return "unsupported DMC header";
+	const uint32_t dwords = word(header + 12), count = word(header + 20);
+	if (!count || count > 8)
+		return "wrong number of MMIO writes";
+	if (!dwords || dwords > maxPayload / 4 || size - header - headerSize < dwords * 4ULL)
+		return "wrong payload size";
+	// intel_dmc.c dmc_mmio_addr_sanity_check: DMC_MMIO_START_RANGE to DMC_MMIO_END_RANGE
+	for (uint32_t i = 0; i < count; ++i) {
+		dmcMmioAddr[i] = word(header + 24 + i * 4);
+		dmcMmioData[i] = word(header + 56 + i * 4);
+		if (dmcMmioAddr[i] < 0x80000 || dmcMmioAddr[i] > 0x8FFFF)
+			return "the MMIO writes of the file are outside the DMC range";
+	}
+	dmcMmioCount = count;
+	dmcPayloadDwords = dwords;
+	dmcPayload = reinterpret_cast<const uint32_t *>(data + header + headerSize);
+	return nullptr;
+}
+
+void IGFX::RPSControlPatch::readDMC(void *param0, void *) {
+	auto &self = *static_cast<RPSControlPatch *>(param0);
+	size_t size = 0;
+	auto image = FileIO::readFileToBuffer(self.dmcPath, size);
+	const char *error = image ? self.parseDMC(image, size) : "the firmware file cannot be read";
+	if (error) {
+		SYSLOG(log, "DMC firmware: %s (%s)", error, self.dmcPath);
+		if (image)
+			Buffer::deleter(image);
+		uint64_t period;
+		// A missing file may only mean the volume is not mounted yet. A file that is wrong stays refused
+		nanoseconds_to_absolutetime(30ULL * 1000 * 1000 * 1000, &period);
+		__atomic_store_n(&self.dmcReadNext, mach_absolute_time() + period, __ATOMIC_RELAXED);
+		__atomic_store_n(&self.dmcFile, image ? 3U : 0U, __ATOMIC_RELEASE);
+		return;
+	}
+	self.dmcImage = image;
+	SYSLOG(log, "DMC firmware: read %zu bytes, %u dwords of program and %u register writes", size, self.dmcPayloadDwords, self.dmcMmioCount);
+	__atomic_store_n(&self.dmcFile, 2U, __ATOMIC_RELEASE);
+}
+
+// i915 dmc_load_program and gen9_set_dc_state_debugmask: the program goes to the DMC program storage, then the register
+// writes of the file (event handler and base pointers), then DC_STATE_DEBUG gets MASK_CORES | MASK_MEMORY_UP. i915 reads
+// the first program dword and every written register back (assert_dmc_loaded); the last dword is read here as well,
+// because a power well that is off drops the writes.
+const char *IGFX::RPSControlPatch::loadDMC(void *controller) {
+	auto &s = *callbackIGFX;
+	for (uint32_t i = 0; i < dmcPayloadDwords; ++i)
+		s.writeRegister32(controller, DMCProgram + i * 4, dmcPayload[i]);
+	for (uint32_t i = 0; i < dmcMmioCount; ++i)
+		s.writeRegister32(controller, dmcMmioAddr[i], dmcMmioData[i]);
+	const uint32_t debug = s.readRegister32(controller, DCStateDebug);
+	if (debug != UINT32_MAX)
+		s.writeRegister32(controller, DCStateDebug, debug | 3U);
+	if (s.readRegister32(controller, DMCProgram) != dmcPayload[0] ||
+		s.readRegister32(controller, DMCProgram + (dmcPayloadDwords - 1) * 4) != dmcPayload[dmcPayloadDwords - 1])
+		return "the program was not accepted (the display power well may be off)";
+	for (uint32_t i = 0; i < dmcMmioCount; ++i)
+		if (s.readRegister32(controller, dmcMmioAddr[i]) != dmcMmioData[i])
+			return "a register of the firmware did not read back";
+	return nullptr;
+}
+
+// Reads the DMC registers once a second from the notification. Loads only while DMC_SSP_BASE and DMC_HTP_SKL both read
+// zero (a firmware that is present, from the EFI or from a previous load, is left alone) and DC_STATE_EN is 0, as
+// i915 loads with the DC states off. Three attempts per power generation.
+void IGFX::RPSControlPatch::manageDMC() {
+	const uint64_t now = mach_absolute_time();
+	if (now < __atomic_load_n(&dmcNext, __ATOMIC_RELAXED))
+		return;
+	uint32_t idle = 0;
+	if (!__atomic_compare_exchange_n(&dmcBusy, &idle, 1U, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+		return;
+	uint64_t period;
+	nanoseconds_to_absolutetime(1000ULL * 1000 * 1000, &period);
+	__atomic_store_n(&dmcNext, now + period, __ATOMIC_RELAXED);
+	const char *status = nullptr;
+	const uint32_t file = __atomic_load_n(&dmcFile, __ATOMIC_ACQUIRE);
+	if (file == 0) {
+		uint32_t zero = 0;
+		if (now >= __atomic_load_n(&dmcReadNext, __ATOMIC_RELAXED) && dmcCall &&
+			__atomic_compare_exchange_n(&dmcFile, &zero, 1U, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
+			thread_call_enter(static_cast<thread_call_t>(dmcCall));
+		status = "waiting for the firmware file";
+	} else if (file == 1) {
+		status = "waiting for the firmware file";
+	} else if (file == 3) {
+		status = "off: the firmware file is refused";
+	} else {
+		auto controller = callbackIGFX->defaultController();
+		const auto epoch = callbackIGFX->token();
+		if (!controller || !callbackIGFX->beginAccess(controller, epoch)) {
+			status = "waiting: no access to the controller";
+		} else {
+			const uint64_t key = (epoch << 16) ^ currentGeneration();
+			if (key != dmcKey) {
+				dmcKey = key;
+				dmcAttempts = 0;
+			}
+			const uint32_t ssp = callbackIGFX->readRegister32(controller, DMCSspBase);
+			const uint32_t htp = callbackIGFX->readRegister32(controller, DMCHtp);
+			const uint32_t dc = callbackIGFX->readRegister32(controller, DCStateEnable);
+			if (ssp == UINT32_MAX || htp == UINT32_MAX || dc == UINT32_MAX)
+				status = "waiting: the DMC registers are unreadable";
+			else if (ssp || htp) {
+				status = dmcAttempts ? "loaded by WhateverGreen" : "present";
+				// i915 sets DC_STATE_DEBUG (MASK_CORES | MASK_MEMORY_UP) after every load of the firmware; one that
+				// the EFI loaded may have left it clear, which could keep the DMC out of DC5. Once per power generation
+				const uint32_t debug = callbackIGFX->readRegister32(controller, DCStateDebug);
+				if (!dc && debug != UINT32_MAX && (debug & 3U) != 3U && dmcDebugKey != key) {
+					dmcDebugKey = key;
+					callbackIGFX->writeRegister32(controller, DCStateDebug, debug | 3U);
+					SYSLOG(log, "DMC firmware: DC_STATE_DEBUG 0x%x -> 0x%x", debug, callbackIGFX->readRegister32(controller, DCStateDebug));
+				}
+			}
+			else if (dc)
+				status = "not loaded: DC states are enabled";
+			else if (dmcAttempts >= 3)
+				status = "gave up: the load did not read back three times";
+			else {
+				++dmcAttempts;
+				const char *error = loadDMC(controller);
+				if (error)
+					SYSLOG(log, "DMC firmware: attempt %u: %s", dmcAttempts, error);
+				else
+					SYSLOG(log, "DMC firmware: loaded (%u dwords)", dmcPayloadDwords);
+				status = error ? "load failed, retrying" : "loaded by WhateverGreen";
+			}
+			callbackIGFX->endAccess();
+		}
+	}
+	if (status != dmcLogged) {
+		dmcLogged = status;
+		SYSLOG(log, "DMC firmware: %s", status);
+		publish("weg-dmc-status", status);
+	}
+	__atomic_fetch_and(&dmcBusy, ~1U, __ATOMIC_RELEASE);
+}
+
 // igfxpwr=4096: the writes pass through first. When the DDI buffer of port A (the eDP panel) is enabled, the
 // transcoder's M/N and DPLL0 hold the link the mode was configured for; DATA_M1/DATA_N1 is the share of the
 // link capacity the mode needs. i915 (intel_dp_compute_link_config_wide) wants "max bpp, min clock, min
@@ -1577,7 +1820,11 @@ void IGFX::RPSControlPatch::observeLink(void *controller, uint32_t address, uint
 // 2 = DC6). Only lower what the driver asks for: 32 turns a DC6 request into DC5, 64 clears both. The
 // other bits (e.g. DC9) are left alone.
 void IGFX::RPSControlPatch::filterDCState(void *controller, uint32_t address, uint32_t value) {
+	auto &self = callbackIGFX->modRPSControlPatch;
 	const uint32_t requested = value & 3U;
+	if (__atomic_fetch_add(&self.dcApple[requested], 1U, __ATOMIC_RELAXED) == 0)
+		SYSLOG(log, "the framebuffer writes DC_STATE_EN 0x%x for the first time (request %u)", value, requested);
+	__atomic_store_n(&self.dcAppleLast, value, __ATOMIC_RELAXED);
 	uint32_t allowed = requested;
 	if (callbackIGFX->powerOptions & DisableDC)
 		allowed = 0;
@@ -1586,9 +1833,60 @@ void IGFX::RPSControlPatch::filterDCState(void *controller, uint32_t address, ui
 	if (allowed != requested)
 		value = (value & ~3U) | allowed;
 	callbackIGFX->writeRegister32(controller, address, value);
+	// The telemetry only samples on GPU notifications, which stop while the display sleeps: take the state of the
+	// wells, pipes and utility pin the moment the framebuffer allows a DC state
+	if (self.observe && (value & 3U))
+		self.snapshotDisplay(controller);
+}
+
+// Debug observation: the state weg-pwr-well-dc-allowed and weg-display-enabled-dc-allowed describe
+void IGFX::RPSControlPatch::snapshotDisplay([[maybe_unused]] void *controller) {
+#ifdef DEBUG
+	uint32_t wells[4], engines[6];
+	static constexpr uint32_t engineRegisters[6] {0x70008, 0x7F008, 0x6F400, 0x64000, 0x70180, 0x48400};
+	for (unsigned i = 0; i < 4; ++i)
+		wells[i] = callbackIGFX->readRegister32(controller, 0x45400 + i * 4);
+	for (unsigned i = 0; i < 6; ++i)
+		engines[i] = callbackIGFX->readRegister32(controller, engineRegisters[i]);
+	if (wells[0] == UINT32_MAX)
+		return;
+	for (unsigned i = 0; i < 4; ++i)
+		__atomic_store_n(&pwAllowed[i], wells[i], __ATOMIC_RELAXED);
+	for (unsigned i = 0; i < 6; ++i)
+		__atomic_store_n(&enginesAllowed[i], engines[i], __ATOMIC_RELAXED);
+#endif
 }
 
 namespace {
+// i915 intel_display_regs.h: HSW_PWR_WELL_CTL_REQ(idx) = 0x2 << (idx * 2), HSW_PWR_WELL_CTL_STATE(idx) = 0x1 << (idx * 2);
+// SKL indexes: MISC_IO 0, DDI_A_E 1, DDI_B 2, DDI_C 3, DDI_D 4, PW_1 14, PW_2 15. A well is on when REQ and STATE are
+// set (the registers are OR-ed, as i915 does). Letters after the name: S state on, then the requesters b(ios) d(river)
+// k(vmr) g(debug)
+[[maybe_unused]] void describeWells(const uint32_t regs[4], char *buf, size_t size) {
+	static constexpr struct { unsigned idx; const char *name; } wells[] {
+		{0, "MISC_IO"}, {1, "DDI_A_E"}, {2, "DDI_B"}, {3, "DDI_C"}, {4, "DDI_D"}, {14, "PW1"}, {15, "PW2"}
+	};
+	size_t len = 0;
+	buf[0] = '\0';
+	for (const auto &well : wells) {
+		bool state = false;
+		char who[5] = {}, *w = who;
+		static constexpr char letters[4] {'b', 'd', 'k', 'g'};
+		for (unsigned r = 0; r < 4; ++r) {
+			state |= (regs[r] & (0x1U << (well.idx * 2))) != 0;
+			if (regs[r] & (0x2U << (well.idx * 2)))
+				*w++ = letters[r];
+		}
+		if (!state && !who[0])
+			continue;
+		len += snprintf(buf + len, size - len, "%s%s[%s%s%s]", len ? " " : "", well.name, state ? "S" : "", who[0] ? " req:" : "", who);
+		if (len >= size)
+			return;
+	}
+	if (!len)
+		snprintf(buf, size, "all off");
+}
+
 // KBL/CFL eDP transcoder and display engine. Observe only Apple framebuffer reads.
 struct DisplayObservation { uint32_t address; const char *property; };
 [[maybe_unused]] constexpr DisplayObservation displayRegisters[] = {
@@ -1662,6 +1960,68 @@ void IGFX::RPSControlPatch::publishTelemetry(const Event &event) {
 		publish("weg-power-rc6-permille", event.v0);
 	publish("weg-power-window-ms", event.v1);
 	publish("weg-power-uptime-s", event.v2);
+	static constexpr const char *dcNames[6] {"weg-dc-state-en", "weg-dc3-dc5-count", "weg-dc5-dc6-count", "weg-dmc-htp", "weg-dmc-ssp-base", "weg-dc-state-debug"};
+	const bool dcHidden = dcHide != 0;
+	if (dcHide)
+		--dcHide;
+	for (unsigned i = 0; i < 6; ++i) {
+		const uint32_t value = __atomic_load_n(&dcSample[i], __ATOMIC_RELAXED);
+		if (dcHidden || value == UINT32_MAX)
+			unpublish(dcNames[i]);
+		else
+			publish(dcNames[i], value);
+	}
+	// What Apple's framebuffer asked for: a count per request in bits 1:0 of DC_STATE_EN (0 none, 1 DC5, 2 DC6)
+	char writes[80];
+	const uint32_t last = __atomic_load_n(&dcAppleLast, __ATOMIC_RELAXED);
+	snprintf(writes, sizeof(writes), "none:%u dc5:%u dc6:%u other:%u last 0x%x",
+		__atomic_load_n(&dcApple[0], __ATOMIC_RELAXED), __atomic_load_n(&dcApple[1], __ATOMIC_RELAXED),
+		__atomic_load_n(&dcApple[2], __ATOMIC_RELAXED), __atomic_load_n(&dcApple[3], __ATOMIC_RELAXED), last == UINT32_MAX ? 0U : last);
+	publish("weg-dc-apple-writes", writes);
+	char wells[200];
+	uint32_t now4[4], allowed4[4];
+	for (unsigned i = 0; i < 4; ++i) {
+		now4[i] = __atomic_load_n(&pwSample[i], __ATOMIC_RELAXED);
+		allowed4[i] = __atomic_load_n(&pwAllowed[i], __ATOMIC_RELAXED);
+	}
+	if (dcHidden || now4[0] == UINT32_MAX) {
+		unpublish("weg-pwr-well");
+	} else {
+		describeWells(now4, wells, sizeof(wells));
+		publish("weg-pwr-well", wells);
+		snprintf(wells, sizeof(wells), "0x%x 0x%x 0x%x 0x%x", now4[0], now4[1], now4[2], now4[3]);
+		publish("weg-pwr-well-raw", wells);
+	}
+	{
+		static constexpr const char *engineNames[6] {"PIPE_A", "PIPE_EDP", "TRANS_DDI_EDP", "DDI_BUF_A", "PLANE1_A", "UTIL_PIN_PWM"};
+		uint32_t engines[6];
+		for (unsigned i = 0; i < 6; ++i)
+			engines[i] = __atomic_load_n(&enginesAllowed[i], __ATOMIC_RELAXED);
+		if (engines[0] == UINT32_MAX) {
+			unpublish("weg-display-enabled-dc-allowed");
+		} else {
+			size_t len = 0;
+			for (unsigned i = 0; i < 6 && len < sizeof(wells); ++i) {
+				// the utility pin blocks DC6 only when enabled in PWM mode; the others when their bit 31 is set
+				const bool on = i == 5 ? (engines[i] & 0x8F000000U) == 0x81000000U : (engines[i] >> 31) != 0;
+				len += snprintf(wells + len, sizeof(wells) - len, "%s%s:%s(0x%x)", i ? " " : "", engineNames[i],
+					engines[i] == UINT32_MAX ? "?" : (on ? "on" : "off"), engines[i]);
+			}
+			publish("weg-display-enabled-dc-allowed", wells);
+		}
+	}
+	if (allowed4[0] == UINT32_MAX) {
+		unpublish("weg-pwr-well-dc-allowed");
+	} else {
+		describeWells(allowed4, wells, sizeof(wells));
+		publish("weg-pwr-well-dc-allowed", wells);
+	}
+	char mailbox[96];
+	snprintf(mailbox, sizeof(mailbox), "off:%u on:%u other:%u", __atomic_load_n(&dc6Mailbox[0], __ATOMIC_RELAXED),
+		__atomic_load_n(&dc6Mailbox[1], __ATOMIC_RELAXED), __atomic_load_n(&dc6Mailbox[2], __ATOMIC_RELAXED));
+	publish("weg-dc6-mailbox-writes", mailbox);
+	snprintf(mailbox, sizeof(mailbox), "0x%llx", __atomic_load_n(&pcodeSeen, __ATOMIC_RELAXED));
+	publish("weg-pcode-commands", mailbox);
 	if (callbackIGFX->lifecycle) {
 		publish("weg-gpu-ready-generation", static_cast<uint32_t>(callbackIGFX->token() >> 3));
 		publish("weg-fbc-surface-valid", static_cast<uint32_t>(__atomic_load_n(&callbackIGFX->surfaceToken, __ATOMIC_ACQUIRE) == callbackIGFX->token() &&
@@ -1672,6 +2032,11 @@ void IGFX::RPSControlPatch::publishTelemetry(const Event &event) {
 	if (wake != publishedEpoch) {
 		publishedEpoch = wake;
 		lastClock = UINT32_MAX;
+		dcHide = 3;
+		for (auto &value : pwAllowed)
+			value = UINT32_MAX;
+		for (auto &value : enginesAllowed)
+			value = UINT32_MAX;
 		for (const auto &reg : displayRegisters)
 			unpublish(reg.property);
 		unpublish("weg-power-fbc-enabled");

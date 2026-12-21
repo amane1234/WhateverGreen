@@ -1638,6 +1638,15 @@ private:
 		enum { DisplayRegisterCount = 8 };
 		[[maybe_unused]] uint64_t displayValues[DisplayRegisterCount] {};
 		uint32_t seenDisplay {0};
+		// DC_STATE_EN, the DMC DC3->DC5 / DC5->DC6 counters, DMC_HTP_SKL and DMC_SSP_BASE, read by WhateverGreen itself (Apple's driver does not read them)
+		[[maybe_unused]] uint32_t dcSample[6] {UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX};
+		// HSW_PWR_WELL_CTL1..4 (BIOS, driver, KVMR, debug) now and the last time DC_STATE_EN allowed DC5/DC6
+		[[maybe_unused]] uint32_t pwSample[4] {UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX};
+		[[maybe_unused]] uint32_t pwAllowed[4] {UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX};
+		// PIPECONF_A, PIPECONF_EDP, TRANS_DDI_FUNC_CTL_EDP, DDI_BUF_CTL_A and PLANE_CTL_1_A (bit 31 = enabled) the last time DC_STATE_EN allowed DC5/DC6
+		[[maybe_unused]] uint32_t enginesAllowed[6] {UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX};
+		// samples still to hide after a wake: the DMC firmware is reloading and these registers return junk
+		[[maybe_unused]] uint32_t dcHide {0};
 		const uint64_t *lastWake {nullptr};
 		uint64_t telemetryEpoch {0}, eppEpoch {0};
 		[[maybe_unused]] uint64_t publishedEpoch {0};
@@ -1659,11 +1668,34 @@ private:
 		// GEN9_PCODE_SAGV_CONTROL 0x21 with GEN9_SAGV_ENABLE 3 / GEN9_SAGV_DISABLE 0
 		static constexpr uint32_t PcodeMailbox = 0x138124, PcodeData = 0x138128;
 		uint32_t pcodeData {UINT32_MAX}, sagvSeen {0};
+		// Debug observation (igfxpwr=1): the pcode mailbox commands the framebuffer used (bit n = command n < 64) and the
+		// writes of command 0x22 by data (0, 1, other): Apple's DC6 control with dc6config 2 and 3 goes through it
+		uint64_t pcodeSeen {0};
+		uint32_t dc6Mailbox[3] {};
 		static void observePcode(void *controller, uint32_t address, uint32_t value);
 		// igfxpwr=8192 (on by default): SAGV as in i915 skl_sagv_enable/skl_sagv_disable. Enabled while at most one pipe
 		// is active and not interlaced, disabled otherwise. The framebuffer's own SAGV control writes make WhateverGreen
 		// leave SAGV alone. GEN6_PCODE_DATA1 0x13812C; the mailbox error code is in bits 7:0 after the pcode answers.
 		static constexpr uint32_t PcodeData1 = 0x13812C;
+		// -igfxdmc / enable-dmc-load: i915 intel_dmc.c for the display engine that lost its DMC firmware (DC5/DC6 need it).
+		// Kaby, Coffee and Comet Lake use i915/kbl_dmc_ver1_04.bin (CSS header, package header, DMC header v1, payload),
+		// read from a file once the root volume is up. The load happens only while the DMC shows no sign of life
+		// (DMC_SSP_BASE and DMC_HTP_SKL both read zero) and DC_STATE_EN is 0
+		bool dmc {false};
+		uint32_t dmcFile {0}, dmcBusy {0}, dmcAttempts {0}; // file: 0 not read, 1 reading, 2 ready, 3 refused
+		uint64_t dmcKey {UINT64_MAX}, dmcNext {0}, dmcReadNext {0};
+		void *dmcCall {nullptr};
+		uint8_t *dmcImage {nullptr};
+		const uint32_t *dmcPayload {nullptr};
+		uint32_t dmcPayloadDwords {0}, dmcMmioCount {0}, dmcMmioAddr[8] {}, dmcMmioData[8] {};
+		char dmcPath[256] {};
+		const char *dmcLogged {nullptr};
+		uint64_t dmcDebugKey {UINT64_MAX}; // power generation in which DC_STATE_DEBUG was last set
+		static constexpr uint32_t DMCProgram = 0x80000, DMCSspBase = 0x8F074, DMCHtp = 0x8F004, DCStateDebug = 0x45520;
+		static void readDMC(thread_call_param_t param0, thread_call_param_t);
+		const char *parseDMC(const uint8_t *data, size_t size);
+		const char *loadDMC(void *controller);
+		void manageDMC();
 		bool sagv {false};
 		uint32_t sagvStandDown {0}, sagvBusy {0}, sagvOwn {0}, sagvState {0}; // state: 0 unknown, 1 enabled, 2 disabled
 		uint64_t sagvKey {UINT64_MAX}, sagvNext {0}, appleMailbox {0};
@@ -1700,6 +1732,9 @@ private:
 		void tryPowerGating();
 		void reportPowerGating();
 		static void filterPSR(void *controller, uint32_t address, uint32_t value);
+		// Debug observation (igfxpwr=1): how often the framebuffer wrote each DC_STATE_EN request (bits 1:0) and the last full value
+		uint32_t dcApple[4] {}, dcAppleLast {UINT32_MAX};
+		void snapshotDisplay(void *controller);
 		static void filterDCState(void *controller, uint32_t address, uint32_t value);
 		MMIOWriteInjectionDescriptor dPSR1 {PSR1Control, filterPSR};
 		MMIOWriteInjectionDescriptor dPSR2 {PSR2Control, filterPSR};

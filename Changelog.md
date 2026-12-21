@@ -1,6 +1,13 @@
  WhateverGreen Changelog
 =======================
 #### v1.7.1
+- Documented that DC6 needs a deep package C-state: an unused PCIe device (Realtek RTS525A card reader on a MacBookPro16,3) kept the package in C3 and DC5 never became DC6
+- Debug builds with `igfxpwr=1` publish the display power well registers (`weg-pwr-well`, `weg-pwr-well-raw`, `weg-pwr-well-dc-allowed`)
+- `-igfxdmc` also sets DC_STATE_DEBUG (MASK_CORES | MASK_MEMORY_UP) once per wake when the DMC firmware is already there; Debug builds publish it as `weg-dc-state-debug`
+- Debug builds with `igfxpwr=1` publish `weg-dc6-mailbox-writes` and `weg-pcode-commands`: the pcode mailbox commands the framebuffer writes (nothing is changed)
+- Debug builds with `igfxpwr=1` publish `weg-dc-apple-writes`: how often the framebuffer wrote each DC_STATE_EN request (nothing is changed)
+- Added `-igfxdmc` / `enable-dmc-load` (off by default, Kaby, Coffee and Comet Lake): load the DMC firmware (`kbl_dmc_ver1_04.bin`, from a file, `dmc-firmware-path` to change it) when the display engine shows none, as i915 intel_dmc.c does
+- Debug builds with `igfxpwr=1` read DC_STATE_EN, the DMC DC3->DC5 / DC5->DC6 counters, DMC_HTP_SKL and DMC_SSP_BASE themselves and publish `weg-dc-state-en`, `weg-dc3-dc5-count`, `weg-dc5-dc6-count`, `weg-dmc-htp` and `weg-dmc-ssp-base`; the first three samples after a wake are hidden
 - Added `igfxpwr=16384` to keep managing SAGV even when the framebuffer writes the SAGV control itself (off by default)
 - Added `igfxpwr=8192`, on by default for Kaby, Coffee and Comet Lake: SAGV as in i915 (enabled while at most one non-interlaced pipe is active and the watermark levels Apple's driver programmed tolerate the 30 us SAGV block time, through the pcode mailbox); `-igfxnosagv` turns it off
 - Added `igfxpwr=2048` (log what the framebuffer writes to the SAGV control of the pcode mailbox; changes nothing) and `igfxpwr=4096` (log the eDP lanes, link rate, the share of the link the mode uses and the lowest link i915 would pick; changes nothing)
