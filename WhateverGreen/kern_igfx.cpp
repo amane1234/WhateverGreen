@@ -320,6 +320,15 @@ void IGFX::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 			}
 		}
 
+		// dc6config of the Apple framebuffer as an IGPU property: the kernel call that reads the boot-arg is answered
+		if (WIOKit::getOSDataValue(info->videoBuiltin, "dc6config", dc6config)) {
+			KernelPatcher::RouteRequest request("_PE_parse_boot_argn", wrapParseBootArgn, orgParseBootArgn);
+			if (!patcher.routeMultiple(KernelPatcher::KernelID, &request, 1)) {
+				SYSLOG("igfx", "failed to route PE_parse_boot_argn, the dc6config property is ignored");
+				patcher.clearError();
+			}
+		}
+
 		int gl = propertyOn(info->videoBuiltin, "disable-metal");
 		PE_parse_boot_argn("igfxgl", &gl, sizeof(gl));
 		forceOpenGL = gl == 1;
@@ -403,6 +412,15 @@ void IGFX::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 		KernelPatcher::RouteRequest request("__ZN9IOService20copyExistingServicesEP12OSDictionaryjj", wrapCopyExistingServices, orgCopyExistingServices);
 		patcher.routeMultiple(KernelPatcher::KernelID, &request, 1);
 	}
+}
+
+int IGFX::wrapParseBootArgn(const char *arg, void *value, int length) {
+	int result = FunctionCast(wrapParseBootArgn, callbackIGFX->orgParseBootArgn)(arg, value, length);
+	if (!result && arg && value && length == sizeof(uint32_t) && !strcmp(arg, "dc6config")) {
+		*static_cast<uint32_t *>(value) = callbackIGFX->dc6config;
+		result = 1;
+	}
+	return result;
 }
 
 // The two object offsets below are private to the CFL driver in build 24H232.

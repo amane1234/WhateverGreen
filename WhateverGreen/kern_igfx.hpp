@@ -3077,6 +3077,14 @@ private:
 	static OSObject *wrapCopyExistingServices(OSDictionary *matching, IOOptionBits inState, IOOptionBits options);
 
 	/**
+	 *  The Intel framebuffer reads dc6config (0 to 3, default 3) with PE_parse_boot_argn. The "dc6config" IGPU property
+	 *  (4 bytes of Data) answers that call when no boot-arg of that name exists, so the boot-arg wins.
+	 */
+	mach_vm_address_t orgParseBootArgn {};
+	uint32_t dc6config {0};
+	static int wrapParseBootArgn(const char *arg, void *value, int length);
+
+	/**
 	 * Apply patches under dict Development
 	 */
 	static bool applyDevelopmentPatches(IOService *that);

@@ -57,6 +57,7 @@ device property는 IGPU 디바이스에 넣습니다. 켜고 끄는 항목(`enab
 | `-igfxhdmidivs` | `enable-hdmi-dividers-fix` | 고픽셀클럭 HDMI 연결 루프 수정 |
 | `-igfxlspcon` | `enable-lspcon-support` | LSPCON 지원 |
 | `igfxfw=2` | `igfxfw` (숫자 2) | Apple GuC 펌웨어 강제 로드 |
+| `dc6config=0`~`3` (Apple의 boot-arg) | `dc6config` (4바이트 Data, 예: `<00000000>`) | Apple 프레임버퍼가 읽는 DC6 설정. 기본값이 3이라 `3`을 주면 달라지는 것이 없습니다. boot-arg가 있으면 boot-arg가 우선하고, 3보다 큰 값은 Apple 코드가 3으로 바꿉니다. 값별 동작은 `Manual/IntelPowerExperiments.md`의 dc6config 항목에 있습니다(macOS 15.8.2의 KBL 프레임버퍼를 읽어 추정한 것). |
 
 `igfxpwr` 숫자 property(비트마스크)도 계속 쓸 수 있고, 위의 이름 property와 합쳐집니다. 이름 property는 값이 0이 아니면 켜지고 0이면 꺼집니다. `disable-psr`, `disable-dc-states`, `disable-forced-complete-modeset`은 PSR, DC 상태, 강제 complete modeset을 끄는 옵션이고, FBC, 파워 게이팅, SAGV를 끄는 것은 `disable-fbc`, `disable-power-gating`, `disable-sagv`입니다. 이 브랜치에서 새로 추가한 property는 `igfxpwr` 비트별 이름, `enable-dynamic-fbc`, `enable-fbc-timer-guard`, `enable-pm-lifecycle`, `igfxfbc`, `igfxpwr`이고, 나머지는 experimental README의 기존 이름입니다.
 
