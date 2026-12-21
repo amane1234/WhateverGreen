@@ -218,7 +218,7 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 	// The RC6 monitor runs in the same pmNotifyWrapper hook, with or without RPS control
 	// -igfxrc6fix only reports what Apple's driver read, so it is part of the DEBUG observation
 	rc6Fix = ObservationBuild && available && (checkKernelArgument("-igfxrc6fix") ||
-		(info->videoBuiltin && info->videoBuiltin->getProperty("enable-rc6-fix") != nullptr));
+		(info->videoBuiltin && propertyOn(info->videoBuiltin, "enable-rc6-fix")));
 	observe = ObservationBuild && (callbackIGFX->powerOptions & (Diagnose | RequestDynamicFBC)) != 0;
 	frequencyProfile = observe && checkKernelArgument("-igfxfreqprofile");
 	diagnostics = observe || (callbackIGFX->powerOptions & RespectEPP);
@@ -1353,10 +1353,83 @@ const char *IGFX::RPSControlPatch::pcodeSAGV(void *controller, bool enable) {
 	return result;
 }
 
-// i915 enables SAGV while the watermarks tolerate its block time: at most one pipe, no interlace (the rest is
-// the watermark check of skl_watermark.c, which WhateverGreen cannot do for Apple's driver: if the display
-// underruns or the screen flickers with SAGV, turn it off with igfxpwr without bit 8192). Runs from the PM
-// notification, not from the ForceWake path, at most once per second and once per power generation or GT reset.
+// i915 snb_pcode_read(): the input goes to DATA0 and the answer comes back there. Same mailbox rules as pcodeSAGV.
+const char *IGFX::RPSControlPatch::pcodeRead(void *controller, uint32_t command, uint32_t &data) {
+	auto &s = *callbackIGFX;
+	uint64_t quiet;
+	nanoseconds_to_absolutetime(20ULL * 1000 * 1000, &quiet);
+	if (mach_absolute_time() - __atomic_load_n(&appleMailbox, __ATOMIC_RELAXED) < quiet)
+		return "busy";
+	const uint32_t idleMailbox = s.readRegister32(controller, PcodeMailbox);
+	if (idleMailbox == UINT32_MAX || (idleMailbox & (1U << 31)))
+		return "busy";
+	const char *result = "timeout";
+	__atomic_store_n(&sagvOwn, 1U, __ATOMIC_RELEASE);
+	s.writeRegister32(controller, PcodeData, data);
+	s.writeRegister32(controller, PcodeData1, 0);
+	s.writeRegister32(controller, PcodeMailbox, (1U << 31) | command);
+	for (unsigned i = 0; i < 200; ++i) {
+		const uint32_t mailbox = s.readRegister32(controller, PcodeMailbox);
+		if (mailbox != UINT32_MAX && !(mailbox & (1U << 31))) {
+			if (mailbox & 0xFF) {
+				result = "rejected";
+			} else {
+				data = s.readRegister32(controller, PcodeData);
+				result = "ok";
+			}
+			break;
+		}
+		IODelay(10);
+	}
+	__atomic_store_n(&sagvOwn, 0U, __ATOMIC_RELEASE);
+	return result;
+}
+
+// i915 skl_crtc_can_enable_sagv() for Gen9: take the highest watermark level that every enabled plane of the pipe
+// (three planes and the cursor) has enabled; SAGV is possible only if the memory latency of that level is at least
+// the SAGV block time (30 us). The levels are the ones Apple's driver programmed (PLANE_WM, CUR_WM bit 31), the
+// latencies come from the pcode (GEN9_PCODE_READ_MEM_LATENCY, 1 us units). i915's latency adjustments only raise
+// the values, so leaving them out can only refuse SAGV, never allow it wrongly.
+IGFX::RPSControlPatch::WmCheck IGFX::RPSControlPatch::sagvWatermarks(void *controller, unsigned pipe, unsigned &level, unsigned &latency) {
+	if (!wmLatencyValid) {
+		for (uint32_t set = 0; set < 2; ++set) {
+			uint32_t val = set; // data0: 0 for levels 0-3, 1 for levels 4-7
+			if (pcodeRead(controller, PcodeReadMemLatency, val)[0] != 'o')
+				return WmUnknown;
+			for (unsigned i = 0; i < 4; ++i)
+				wmLatency[set * 4 + i] = (val >> (8 * i)) & 0xFF;
+		}
+		wmLatencyValid = true;
+	}
+	// PLANE_WM(pipe, plane, level) 0x70240 + 0x1000 * pipe + 0x100 * plane + 4 * level, CUR_WM(pipe, level) 0x70140 + ...
+	static const uint32_t base[] {0x70240, 0x70340, 0x70440, 0x70140};
+	unsigned common = UINT_MAX;
+	for (auto b : base) {
+		unsigned top = 0;
+		bool enabled = false;
+		for (unsigned l = 0; l < 8; ++l) {
+			const uint32_t wm = callbackIGFX->readRegister32(controller, b + 0x1000 * pipe + 4 * l);
+			if (wm == UINT32_MAX)
+				return WmUnknown;
+			if (wm & (1U << 31)) {
+				if (l == 0)
+					enabled = true;
+				top = l;
+			}
+		}
+		if (enabled && top < common)
+			common = top;
+	}
+	if (common == UINT_MAX) // no enabled plane: nothing to judge by
+		return WmUnknown;
+	level = common;
+	latency = wmLatency[common];
+	return latency >= SagvBlockTimeUs ? WmAllow : WmDeny;
+}
+
+// i915 enables SAGV while the watermarks tolerate its block time: at most one pipe, no interlace and the watermark
+// check of sagvWatermarks(). Runs from the PM notification, not from the ForceWake path, at most once per second
+// and once per power generation or GT reset.
 void IGFX::RPSControlPatch::manageSAGV() {
 	if (__atomic_load_n(&sagvStandDown, __ATOMIC_ACQUIRE))
 		return;
@@ -1378,27 +1451,50 @@ void IGFX::RPSControlPatch::manageSAGV() {
 		if (key != sagvKey) {
 			sagvKey = key;
 			__atomic_store_n(&sagvState, 0U, __ATOMIC_RELEASE); // the pcode forgets the setting over sleep and GT resets
+			wmLatencyValid = false;
 		}
 		// PIPECONF of pipes A, B, C and the eDP transcoder: bit 31 enable, bits 22:21 interlace
 		static const uint32_t pipeConf[] = {0x70008, 0x71008, 0x72008, 0x7F008};
-		unsigned active = 0;
+		unsigned active = 0, activeIndex = 0;
 		bool interlaced = false, unknown = false;
-		for (auto reg : pipeConf) {
-			const uint32_t conf = callbackIGFX->readRegister32(controller, reg);
+		for (unsigned idx = 0; idx < 4; ++idx) {
+			const uint32_t conf = callbackIGFX->readRegister32(controller, pipeConf[idx]);
 			if (conf == UINT32_MAX) {
 				unknown = true;
 				break;
 			}
 			if (conf & (1U << 31)) {
 				++active;
+				activeIndex = idx;
 				if ((conf >> 21) & 3)
 					interlaced = true;
 			}
 		}
+		// The watermark check needs the pipe: transcoders A, B, C sit on their own pipe, the eDP transcoder's input
+		// is selected in TRANS_DDI_FUNC_CTL_EDP (0x6F400) bits 14:12 (0 and 4 pipe A, 5 pipe B, 6 pipe C)
+		bool wmAllow = true, wmUnknown = false;
+		if (!unknown && active == 1 && !interlaced) {
+			unsigned pipe = activeIndex, level = 0, latency = 0;
+			if (activeIndex == 3) {
+				const uint32_t func = callbackIGFX->readRegister32(controller, 0x6F400), sel = (func >> 12) & 7;
+				pipe = func == UINT32_MAX ? 3 : (sel == 0 || sel == 4 ? 0 : (sel == 5 ? 1 : (sel == 6 ? 2 : 3)));
+			}
+			const WmCheck check = pipe > 2 ? WmUnknown : sagvWatermarks(controller, pipe, level, latency);
+			wmUnknown = check == WmUnknown;
+			wmAllow = check == WmAllow;
+			const uint32_t summary = (static_cast<uint32_t>(check) << 16) | (level << 8) | latency;
+			if (!wmUnknown && summary != wmLast) {
+				wmLast = summary;
+				SYSLOG(log, "SAGV: pipe %c, highest common watermark level %u has %u us of latency, the SAGV block time is %u us: %s",
+					'A' + pipe, level, latency, SagvBlockTimeUs, wmAllow ? "allowed" : "not allowed");
+			}
+		}
 		if (unknown)
 			setSAGVStatus("waiting: PIPECONF unreadable");
+		else if (wmUnknown)
+			setSAGVStatus("waiting: the watermarks or the memory latency are unreadable");
 		else {
-			const bool want = active <= 1 && !interlaced;
+			const bool want = active <= 1 && !interlaced && wmAllow;
 			const uint32_t wantState = want ? 1U : 2U;
 			if (__atomic_load_n(&sagvState, __ATOMIC_ACQUIRE) == wantState)
 				setSAGVStatus(want ? "enabled by WhateverGreen" : "disabled by WhateverGreen");
@@ -1847,7 +1943,7 @@ bool IGFX::HibernateDisplayCycle::wakingFromHibernate() const {
 void IGFX::HibernateDisplayCycle::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 	// Requested explicitly, or on by default on Skylake and newer (Gen9+ framebuffer drivers) unless -igfxnos4fix is given
 	const bool requested = checkKernelArgument("-igfxs4cycle") ||
-		(info->videoBuiltin && info->videoBuiltin->getProperty("enable-hibernate-display-cycle") != nullptr);
+		(info->videoBuiltin && propertyOn(info->videoBuiltin, "enable-hibernate-display-cycle"));
 	const bool byDefault = !checkKernelArgument("-igfxnos4fix") &&
 		BaseDeviceInfo::get().cpuGeneration >= CPUInfo::CpuGeneration::Skylake;
 	enabled = requested || byDefault;

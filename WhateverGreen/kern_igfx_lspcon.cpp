@@ -161,7 +161,7 @@ void IGFX::LSPCONDriverSupport::processKernel(KernelPatcher &patcher, DeviceInfo
 	enabled = checkKernelArgument("-igfxlspcon");
 	// Or if "enable-lspcon-support" is set in IGPU property
 	if (!enabled)
-		enabled = info->videoBuiltin->getProperty("enable-lspcon-support") != nullptr;
+		enabled = propertyOn(info->videoBuiltin, "enable-lspcon-support");
 	
 	// Read the user-defined IGPU properties to know whether a connector has an onboard LSPCON chip
 	if (enabled) {

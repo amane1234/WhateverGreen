@@ -29,7 +29,7 @@ void IGFX::DVMTCalcFix::processKernel(KernelPatcher &patcher, DeviceInfo *info) 
 	// Enable the fix if designated boot argument or device property is found
 	enabled = checkKernelArgument("-igfxdvmt");
 	if (!enabled)
-		enabled = info->videoBuiltin->getProperty("enable-dvmt-calc-fix") != nullptr;
+		enabled = propertyOn(info->videoBuiltin, "enable-dvmt-calc-fix");
 	if (!enabled)
 		return;
 	
@@ -316,7 +316,7 @@ void IGFX::DisplayDataBufferEarlyOptimizer::processKernel(KernelPatcher &patcher
 	enabled = checkKernelArgument("-igfxdbeo");
 	// Of if "enable-dbuf-early-optimizer" is set in IGPU property
 	if (!enabled)
-		enabled = info->videoBuiltin->getProperty("enable-dbuf-early-optimizer") != nullptr;
+		enabled = propertyOn(info->videoBuiltin, "enable-dbuf-early-optimizer");
 	if (!enabled)
 		return;
 	

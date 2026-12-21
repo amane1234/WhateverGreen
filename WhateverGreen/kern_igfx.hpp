@@ -35,6 +35,30 @@ static inline void diagProperty([[maybe_unused]] IORegistryEntry *entry, [[maybe
 #endif
 }
 
+/**
+ *  Read an on/off IGPU property: absent or zero is off, any non-zero value is on
+ *
+ *  @note Data of any length (any non-zero byte), a Number and a Boolean carry a value; an empty Data or any other
+ *        type counts as on, as the presence-only properties did before.
+ */
+static inline bool propertyOn(const IORegistryEntry *entry, const char *name) {
+	const OSObject *obj = entry ? entry->getProperty(name) : nullptr;
+	if (!obj)
+		return false;
+	if (auto data = OSDynamicCast(OSData, obj)) {
+		auto bytes = static_cast<const uint8_t *>(data->getBytesNoCopy());
+		for (unsigned i = 0; i < data->getLength(); ++i)
+			if (bytes[i])
+				return true;
+		return data->getLength() == 0;
+	}
+	if (auto number = OSDynamicCast(OSNumber, obj))
+		return number->unsigned64BitValue() != 0;
+	if (auto flag = OSDynamicCast(OSBoolean, obj))
+		return flag->isTrue();
+	return true;
+}
+
 class IOFramebuffer;
 struct IOPixelInformation;
 
@@ -1647,6 +1671,14 @@ private:
 		void setSAGVStatus(const char *status);
 		void manageSAGV();
 		const char *pcodeSAGV(void *controller, bool enable);
+		// i915 skl_crtc_can_enable_sagv(): the watermark levels the framebuffer enabled must tolerate the SAGV block time
+		static constexpr uint32_t PcodeReadMemLatency = 0x6, SagvBlockTimeUs = 30; // Gen9 except Geminilake
+		uint8_t wmLatency[8] {}; // memory latency of the watermark levels in microseconds (pcode)
+		bool wmLatencyValid {false};
+		uint32_t wmLast {UINT32_MAX};
+		const char *pcodeRead(void *controller, uint32_t command, uint32_t &data);
+		enum WmCheck { WmAllow, WmDeny, WmUnknown };
+		WmCheck sagvWatermarks(void *controller, unsigned pipe, unsigned &level, unsigned &latency);
 		// igfxpwr=4096: the eDP link the framebuffer trains (DDI_BUF_CTL_A port width, DPLL_CTRL1 link rate of DPLL0,
 		// the eDP transcoder's DATA_M1/N1 = share of the link the mode uses) and the lowest link that would carry it
 		static constexpr uint32_t DDIBufferA = 0x64000, DPLLControl1 = 0x6C058;

@@ -37,7 +37,7 @@ void IGFX::BacklightRegistersFix::init() {
 void IGFX::BacklightRegistersFix::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 	enabled = checkKernelArgument("-igfxblr");
 	if (!enabled)
-		enabled = info->videoBuiltin->getProperty("enable-backlight-registers-fix") != nullptr;
+		enabled = propertyOn(info->videoBuiltin, "enable-backlight-registers-fix");
 	if (!enabled)
 		return;
 	
@@ -251,7 +251,7 @@ void IGFX::BacklightRegistersAltFix::init() {
 void IGFX::BacklightRegistersAltFix::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 	enabled = checkKernelArgument("-igfxblt");
 	if (!enabled)
-		enabled = info->videoBuiltin->getProperty("enable-backlight-registers-alternative-fix") != nullptr;
+		enabled = propertyOn(info->videoBuiltin, "enable-backlight-registers-alternative-fix");
 }
 
 void IGFX::BacklightRegistersAltFix::processFramebufferKext(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) {
@@ -1393,7 +1393,7 @@ void IGFX::BacklightSmoother::processKernel(KernelPatcher &patcher, DeviceInfo *
 	// Check the boot argument and the device property
 	enabled = checkKernelArgument("-igfxbls");
 	if (!enabled)
-		enabled = info->videoBuiltin->getProperty("enable-backlight-smoother") != nullptr;
+		enabled = propertyOn(info->videoBuiltin, "enable-backlight-smoother");
 	if (!enabled)
 		return;
 	

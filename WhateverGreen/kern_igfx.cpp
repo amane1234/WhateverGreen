@@ -210,8 +210,8 @@ void IGFX::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 	if (info->videoBuiltin && !gPlatformGraphicsSupported) {
 		switchOffGraphics = switchOffFramebuffer = true;
 	} else if (info->videoBuiltin) {
-		lifecycle = checkKernelArgument("-igfxpmlifecycle") || info->videoBuiltin->getProperty("enable-pm-lifecycle");
-		guardFBCTimer = lifecycle || checkKernelArgument("-igfxfbctimerguard") || info->videoBuiltin->getProperty("enable-fbc-timer-guard");
+		lifecycle = checkKernelArgument("-igfxpmlifecycle") || propertyOn(info->videoBuiltin, "enable-pm-lifecycle");
+		guardFBCTimer = lifecycle || checkKernelArgument("-igfxfbctimerguard") || propertyOn(info->videoBuiltin, "enable-fbc-timer-guard");
 		if (guardFBCTimer && !fbcGuardDevice) {
 			fbcGuardDevice = info->videoBuiltin;
 			fbcGuardDevice->retain();
@@ -235,7 +235,7 @@ void IGFX::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 		
 		disableAccel = checkKernelArgument("-igfxvesa");
 
-		disableIGTelemetry = info->videoBuiltin->getProperty("disable-telemetry-load") != nullptr || checkKernelArgument("-igfxnotelemetryload");
+		disableIGTelemetry = propertyOn(info->videoBuiltin, "disable-telemetry-load") || checkKernelArgument("-igfxnotelemetryload");
 
 		bool connectorLessFrame = info->reportedFramebufferIsConnectorLess;
 		uint32_t options = 0;
@@ -264,11 +264,11 @@ void IGFX::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 				{"force-sagv-management", ForceSAGV}
 			};
 			for (auto &p : powerProperties)
-				if (info->videoBuiltin->getProperty(p.name))
+				if (propertyOn(info->videoBuiltin, p.name))
 					options |= p.bit;
-			if (checkKernelArgument("-igfxnofbc") || info->videoBuiltin->getProperty("disable-fbc")) powerDisabled |= RequestFBC;
-			if (checkKernelArgument("-igfxnopg") || info->videoBuiltin->getProperty("disable-power-gating")) powerDisabled |= PowerGating;
-			if (checkKernelArgument("-igfxnosagv") || info->videoBuiltin->getProperty("disable-sagv")) powerDisabled |= ManageSAGV | ForceSAGV;
+			if (checkKernelArgument("-igfxnofbc") || propertyOn(info->videoBuiltin, "disable-fbc")) powerDisabled |= RequestFBC;
+			if (checkKernelArgument("-igfxnopg") || propertyOn(info->videoBuiltin, "disable-power-gating")) powerDisabled |= PowerGating;
+			if (checkKernelArgument("-igfxnosagv") || propertyOn(info->videoBuiltin, "disable-sagv")) powerDisabled |= ManageSAGV | ForceSAGV;
 			powerDefaulted = !(options & PowerGating);
 			options |= DefaultPowerOptions;
 		}
@@ -308,7 +308,7 @@ void IGFX::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 				if (!framebufferPatchFlags.bits.FPFFlags || forceFBC) {
 					powerFlagMask |= 0x4; // FBFramebufferCompression
 					// Dynamic FBC rides on the same check and buffer; bit 256 stays observation only
-					if (forceDynamicFBC || checkKernelArgument("-igfxdynfbc") || info->videoBuiltin->getProperty("enable-dynamic-fbc"))
+					if (forceDynamicFBC || checkKernelArgument("-igfxdynfbc") || propertyOn(info->videoBuiltin, "enable-dynamic-fbc"))
 						powerFlagMask |= 0x10; // FBDynamicFBCEnable
 				}
 			}
@@ -320,16 +320,16 @@ void IGFX::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 			}
 		}
 
-		int gl = info->videoBuiltin->getProperty("disable-metal") != nullptr;
+		int gl = propertyOn(info->videoBuiltin, "disable-metal");
 		PE_parse_boot_argn("igfxgl", &gl, sizeof(gl));
 		forceOpenGL = gl == 1;
 
-		int metal = info->videoBuiltin->getProperty("enable-metal") != nullptr;
+		int metal = propertyOn(info->videoBuiltin, "enable-metal");
 		PE_parse_boot_argn("igfxmetal", &metal, sizeof(metal));
 		forceMetal = metal == 1;
 
 		// Automatically enable HDMI -> DP patches
-		bool nohdmi = info->videoBuiltin->getProperty("disable-hdmi-patches") != nullptr;
+		bool nohdmi = propertyOn(info->videoBuiltin, "disable-hdmi-patches");
 		hdmiAutopatch = !applyFramebufferPatch && !connectorLessFrame && getKernelVersion() >= Yosemite &&
 			cpuGeneration >= CPUInfo::CpuGeneration::SandyBridge && !checkKernelArgument("-igfxnohdmi") && !nohdmi;
 		
@@ -1697,7 +1697,7 @@ void IGFX::AGDCDisabler::init() {
 }
 
 void IGFX::AGDCDisabler::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
-	int agdc = info->videoBuiltin->getProperty("disable-agdc") != nullptr ? 0 : 1;
+	int agdc = propertyOn(info->videoBuiltin, "disable-agdc") ? 0 : 1;
 	PE_parse_boot_argn("igfxagdc", &agdc, sizeof(agdc));
 	enabled = agdc == 0;
 }

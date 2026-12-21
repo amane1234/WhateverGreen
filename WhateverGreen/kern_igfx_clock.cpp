@@ -108,7 +108,7 @@ void IGFX::DPCDMaxLinkRateFix::processKernel(KernelPatcher &patcher, DeviceInfo 
 	patchLinkRate = checkKernelArgument("-igfxmlr");
 	// Or if "enable-dpcd-max-link-rate-fix" is set in IGPU property
 	if (!patchLinkRate)
-		patchLinkRate = info->videoBuiltin->getProperty("enable-dpcd-max-link-rate-fix") != nullptr;
+		patchLinkRate = propertyOn(info->videoBuiltin, "enable-dpcd-max-link-rate-fix");
 	// igfxpwr=512 reads the PSR support of the panel through the same hook
 	reportPSR = (callbackIGFX->powerOptions & ReportPSR) != 0;
 	enabled = patchLinkRate || reportPSR;
@@ -541,7 +541,7 @@ void IGFX::CoreDisplayClockFix::processKernel(KernelPatcher &patcher, DeviceInfo
 	enabled = checkKernelArgument("-igfxcdc");
 	// Or if `enable-cdclk-frequency-fix` is set in IGPU property
 	if (!enabled)
-		enabled = info->videoBuiltin->getProperty("enable-cdclk-frequency-fix") != nullptr;
+		enabled = propertyOn(info->videoBuiltin, "enable-cdclk-frequency-fix");
 }
 
 void IGFX::CoreDisplayClockFix::processFramebufferKext(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) {
@@ -745,7 +745,7 @@ void IGFX::HDMIDividersCalcFix::processKernel(KernelPatcher &patcher, DeviceInfo
 	enabled = checkKernelArgument("-igfxhdmidivs");
 	// Of if "enable-hdmi-dividers-fix" is set in IGPU property
 	if (!enabled)
-		enabled = info->videoBuiltin->getProperty("enable-hdmi-dividers-fix") != nullptr;
+		enabled = propertyOn(info->videoBuiltin, "enable-hdmi-dividers-fix");
 }
 
 void IGFX::HDMIDividersCalcFix::processFramebufferKext(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) {
@@ -963,7 +963,7 @@ void IGFX::MaxPixelClockOverride::processKernel(KernelPatcher &patcher, DeviceIn
 	enabled = checkKernelArgument("-igfxmpc");
 	// Or if `enable-max-pixel-clock-override` is set in IGPU property
 	if (!enabled)
-		enabled = info->videoBuiltin->getProperty("enable-max-pixel-clock-override") != nullptr;
+		enabled = propertyOn(info->videoBuiltin, "enable-max-pixel-clock-override");
 
 	// Read the custom max pixel clock frequency set by the user if present
 	if (enabled)

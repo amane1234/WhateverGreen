@@ -2,9 +2,10 @@
 =======================
 #### v1.7.1
 - Added `igfxpwr=16384` to keep managing SAGV even when the framebuffer writes the SAGV control itself (off by default)
-- Added `igfxpwr=8192`, on by default for Kaby, Coffee and Comet Lake: SAGV as in i915 (enabled while at most one non-interlaced pipe is active, through the pcode mailbox). Without Linux's watermark check; `-igfxnosagv` turns it off
+- Added `igfxpwr=8192`, on by default for Kaby, Coffee and Comet Lake: SAGV as in i915 (enabled while at most one non-interlaced pipe is active and the watermark levels Apple's driver programmed tolerate the 30 us SAGV block time, through the pcode mailbox); `-igfxnosagv` turns it off
 - Added `igfxpwr=2048` (log what the framebuffer writes to the SAGV control of the pcode mailbox; changes nothing) and `igfxpwr=4096` (log the eDP lanes, link rate, the share of the link the mode uses and the lowest link i915 would pick; changes nothing)
 - Added the `dpcd-max-lane-count` IGPU property (1, 2 or 4) to `-igfxmlr`: it lowers the lane count the panel reports, never raises it
+- On/off IGPU properties of igfx (`enable-*`, `disable-*` and the new named ones) are now read as a value: 0 is off and any non-zero value is on (an empty Data still counts as on). Numeric ones (`igfxpwr`, `igfxfbc`) need Data of exactly 4 bytes
 - `-igfxdynfbc`, `-igfxfbctimerguard` and `-igfxpmlifecycle` have the IGPU properties `enable-dynamic-fbc`, `enable-fbc-timer-guard` and `enable-pm-lifecycle`
 - Every `igfxpwr` bit that is off by default has a named IGPU property (`enable-dynamic-cdclk`, `enable-epp-boost`, `disable-psr`, `limit-dc5`, `disable-dc-states`, `disable-forced-complete-modeset`, `report-psr`, `report-sagv`, `report-edp-link`, `force-sagv-management`, and the Debug-only `enable-power-diagnose` and `enable-dynamic-fbc-observation`)
 - `igfxpwr` and `igfxfbc` can also be set with IGPU device properties of the same name (the boot-arg wins); `disable-fbc`, `disable-power-gating` and `disable-sagv` are the property forms of `-igfxnofbc`, `-igfxnopg` and `-igfxnosagv`
