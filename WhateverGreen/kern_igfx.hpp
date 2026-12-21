@@ -13,6 +13,7 @@
 #include "kern_igfx_backlight.hpp"
 #include "kern_igfx_rpsgov.hpp"
 #include "kern_igfx_regbit.hpp"
+#include "kern_igfx_pcode.hpp"
 
 #include <Headers/kern_patcher.hpp>
 #include <Headers/kern_devinfo.hpp>
@@ -380,8 +381,12 @@ private:
 	void *fbcRefreshCall {nullptr};
 	void *fbcRefreshController {nullptr};
 	uint64_t fbcRefreshEpoch {UINT64_MAX}, fbcRefreshes {0};
-	uint32_t fbcRefreshStep {0};
-	bool fbcRefreshSeen {false}, fbcRestartPending {false};
+	uint32_t fbcRefreshStep {0}, fbcRefreshSerial {0};
+	// The power generation whose checks also restart compression; a modeset does not cancel it
+	uint64_t fbcRestartEpoch {UINT64_MAX};
+	// fbcRestarted: a wake was seen, so the current GTT is no longer the one the driver built at boot
+	bool fbcRefreshSeen {false}, fbcRestarted {false};
+	void enterFBCRefresh(uint32_t seconds);
 	void scheduleFBCRefresh(void *controller, uint64_t epoch, bool restart);
 	static void refreshFBC(void *, void *);
 
@@ -1670,6 +1675,7 @@ private:
 		// i915 skl_watermark.c: GEN6_PCODE_MAILBOX 0x138124 (bit 31 ready, bits 7:0 command), GEN6_PCODE_DATA 0x138128,
 		// GEN9_PCODE_SAGV_CONTROL 0x21 with GEN9_SAGV_ENABLE 3 / GEN9_SAGV_DISABLE 0
 		static constexpr uint32_t PcodeMailbox = 0x138124, PcodeData = 0x138128;
+		PcodeArbiter pcode;
 		uint32_t pcodeData {UINT32_MAX}, sagvSeen {0};
 		// Debug observation (igfxpwr=1): the pcode mailbox commands the framebuffer used (bit n = command n < 64) and the
 		// writes of command 0x22 by data (0, 1, other): Apple's DC6 control with dc6config 2 and 3 goes through it
@@ -1686,6 +1692,9 @@ private:
 		// (DMC_SSP_BASE and DMC_HTP_SKL both read zero) and DC_STATE_EN is 0
 		bool dmc {false};
 		uint32_t dmcFile {0}, dmcBusy {0}, dmcAttempts {0}; // file: 0 not read, 1 reading, 2 ready, 3 refused
+		// attempts: loads in a row after which the firmware was not seen running. ours: WhateverGreen loaded what runs now
+		bool dmcOurs {false};
+		uint32_t dmcLoadsLogged {0};
 		uint64_t dmcKey {UINT64_MAX}, dmcNext {0}, dmcReadNext {0};
 		void *dmcCall {nullptr};
 		uint8_t *dmcImage {nullptr};
@@ -1693,25 +1702,32 @@ private:
 		uint32_t dmcPayloadDwords {0}, dmcMmioCount {0}, dmcMmioAddr[8] {}, dmcMmioData[8] {};
 		char dmcPath[256] {};
 		const char *dmcLogged {nullptr};
-		uint64_t dmcDebugKey {UINT64_MAX}; // power generation in which DC_STATE_DEBUG was last set
+		uint64_t dmcDebugKey {UINT64_MAX}; // powerKey() under which DC_STATE_DEBUG was last set
 		static constexpr uint32_t DMCProgram = 0x80000, DMCSspBase = 0x8F074, DMCHtp = 0x8F004, DCStateDebug = 0x45520;
 		static void readDMC(thread_call_param_t param0, thread_call_param_t);
 		const char *parseDMC(const uint8_t *data, size_t size);
 		const char *loadDMC(void *controller);
 		void manageDMC();
 		bool sagv {false};
-		uint32_t sagvStandDown {0}, sagvBusy {0}, sagvOwn {0}, sagvState {0}; // state: 0 unknown, 1 enabled, 2 disabled
-		uint64_t sagvKey {UINT64_MAX}, sagvNext {0}, appleMailbox {0};
+		uint32_t sagvStandDown {0}, sagvBusy {0}, sagvState {0}; // state: 0 unknown, 1 enabled, 2 disabled
+		// hold: not enabled before this time, because the framebuffer is turning a pipe on
+		uint64_t sagvKey {UINT64_MAX}, sagvNext {0}, sagvHold {0};
 		const char *sagvLogged {nullptr}, *sagvPublished {nullptr};
 		void setSAGVStatus(const char *status);
 		void manageSAGV();
-		const char *pcodeSAGV(void *controller, bool enable);
+		void checkSAGVKey(uint64_t key);
+		// native: called inside Apple's own register write, see nativeReadRegister32
+		const char *pcodeRequest(void *controller, uint32_t command, uint32_t &data, bool native = false);
+		const char *pcodeSAGV(void *controller, bool enable, bool native = false);
+		// i915 turns SAGV off before it enables a pipe; the poll in manageSAGV() would only follow up to a second later
+		static constexpr uint32_t PipeConfA = 0x70008, PipeConfB = 0x71008, PipeConfC = 0x72008, PipeConfEDP = 0x7F008;
+		static void filterPipeConf(void *controller, uint32_t address, uint32_t value);
+		void prepareSAGV(void *controller);
 		// i915 skl_crtc_can_enable_sagv(): the watermark levels the framebuffer enabled must tolerate the SAGV block time
 		static constexpr uint32_t PcodeReadMemLatency = 0x6, SagvBlockTimeUs = 30; // Gen9 except Geminilake
 		uint8_t wmLatency[8] {}; // memory latency of the watermark levels in microseconds (pcode)
 		bool wmLatencyValid {false};
 		uint32_t wmLast {UINT32_MAX};
-		const char *pcodeRead(void *controller, uint32_t command, uint32_t &data);
 		enum WmCheck { WmAllow, WmDeny, WmUnknown };
 		WmCheck sagvWatermarks(void *controller, unsigned pipe, unsigned &level, unsigned &latency);
 		// igfxpwr=4096: the eDP link the framebuffer trains (DDI_BUF_CTL_A port width, DPLL_CTRL1 link rate of DPLL0,
@@ -1722,6 +1738,11 @@ private:
 		static void observeLink(void *controller, uint32_t address, uint32_t value);
 		MMIOWriteInjectionDescriptor dPcodeMailbox {PcodeMailbox, observePcode};
 		MMIOWriteInjectionDescriptor dPcodeData {PcodeData, observePcode};
+		MMIOWriteInjectionDescriptor dPcodeData1 {PcodeData1, observePcode};
+		MMIOWriteInjectionDescriptor dPipeConfA {PipeConfA, filterPipeConf};
+		MMIOWriteInjectionDescriptor dPipeConfB {PipeConfB, filterPipeConf};
+		MMIOWriteInjectionDescriptor dPipeConfC {PipeConfC, filterPipeConf};
+		MMIOWriteInjectionDescriptor dPipeConfEDP {PipeConfEDP, filterPipeConf};
 		MMIOWriteInjectionDescriptor dDDIBuffer {DDIBufferA, observeLink};
 		// igfxpwr=512: which PSR enables the Apple framebuffer wrote (bit 0 PSR1, bit 1 PSR2)
 		uint32_t psrSeen {0};
@@ -1810,6 +1831,14 @@ private:
 		bool available {false};
 		void observeDisplayRead(uint32_t address, uint32_t value, uint64_t epoch);
 		uint32_t currentGeneration() const { return __atomic_load_n(&resetGeneration, __ATOMIC_ACQUIRE); }
+		/**
+		 *  Changes whenever the GPU may have lost what WhateverGreen programmed: with the power generation, at a GT
+		 *  reset and with the kernel's wake time. Without -igfxpmlifecycle the first two need not change over a sleep.
+		 */
+		uint64_t powerKey(uint64_t epoch) const {
+			const uint64_t wake = lastWake ? __atomic_load_n(lastWake, __ATOMIC_RELAXED) : 0;
+			return (epoch << 16) ^ currentGeneration() ^ (wake * 0x9E3779B97F4A7C15ULL);
+		}
 		void invalidatePower();
 		void observedReset() {
 			__atomic_fetch_add(&resetRequests, 1U, __ATOMIC_RELAXED);

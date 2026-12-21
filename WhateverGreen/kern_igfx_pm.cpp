@@ -232,11 +232,6 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 		nanoseconds_to_absolutetime(500ULL * 1000 * 1000, &workaroundRetry);
 		nanoseconds_to_absolutetime(10000ULL * 1000 * 1000, &workaroundRecheck);
 	}
-	if (rc6Fix || diagnostics || mode >= 3 || workarounds) {
-		lastWake = reinterpret_cast<const uint64_t *>(patcher.solveSymbol(KernelPatcher::KernelID, "_gIOLastWakeAbsTime"));
-		if (!lastWake)
-			patcher.clearError();
-	}
 	if (diagnostics) {
 		nanoseconds_to_absolutetime(5000000000ULL, &telemetryInterval);
 		if (callbackIGFX->powerOptions & RespectEPP) {
@@ -270,6 +265,11 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 			}
 			SYSLOG(log, "DMC firmware loading is on, the firmware file is %s", dmcPath);
 		}
+	}
+	if (rc6Fix || diagnostics || mode >= 3 || workarounds || gating || sagv || dmc) {
+		lastWake = reinterpret_cast<const uint64_t *>(patcher.solveSymbol(KernelPatcher::KernelID, "_gIOLastWakeAbsTime"));
+		if (!lastWake)
+			patcher.clearError();
 	}
 	if ((callbackIGFX->powerOptions & PowerGating) && !gating && !callbackIGFX->powerDefaulted)
 		SYSLOG(log, "igfxpwr=1024 is ignored: it needs the host driver (no Apple GuC, igfxfw=2) on a supported GPU");
@@ -521,6 +521,13 @@ void IGFX::RPSControlPatch::processFramebufferKext(KernelPatcher &patcher, size_
 		if ((callbackIGFX->powerOptions & (ReportSAGV | ManageSAGV | ForceSAGV)) || observe) {
 			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dPcodeMailbox);
 			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dPcodeData);
+			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dPcodeData1);
+		}
+		if (sagv) {
+			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dPipeConfA);
+			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dPipeConfB);
+			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dPipeConfC);
+			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dPipeConfEDP);
 		}
 		if (callbackIGFX->powerOptions & ReportLink)
 			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dDDIBuffer);
@@ -980,6 +987,10 @@ int IGFX::RPSControlPatch::externalPower(uint64_t now) {
 		OSSafeReleaseNULL(property);
 	}
 	OSSafeReleaseNULL(iter);
+	// A desktop has no battery and usually no IOPMPowerSource at all: it runs on external power. On a laptop a missing
+	// power source stays unknown (its battery driver may be absent or not started yet)
+	if (acState < 0 && BaseDeviceInfo::get().modelType == WIOKit::ComputerModel::ComputerDesktop)
+		acState = 1;
 	if (previousState != acState) {
 		// A real change of the power source: the previous policy no longer applies
 		uint32_t expected = change;
@@ -1284,9 +1295,9 @@ const char *IGFX::RPSControlPatch::programPowerGating(void *controller) {
 }
 
 void IGFX::RPSControlPatch::tryPowerGating() {
-	// Once per power generation and GT reset; a failed or unready attempt is retried at most every 500 ms
+	// Once per power generation, wake and GT reset; a failed or unready attempt is retried at most every 500 ms
 	const uint64_t now = mach_absolute_time();
-	const uint64_t key = (callbackIGFX->token() << 16) ^ currentGeneration();
+	const uint64_t key = powerKey(callbackIGFX->token());
 	if (key == __atomic_load_n(&gatingKey, __ATOMIC_ACQUIRE) || now < __atomic_load_n(&gatingNext, __ATOMIC_RELAXED))
 		return;
 	uint32_t idle = 0;
@@ -1320,14 +1331,12 @@ void IGFX::RPSControlPatch::reportPowerGating() {
 }
 
 // igfxpwr=32768 and 65536: i915 intel_display_gen9_init_clock_gating() and cfl_init_clock_gating() set these bits once at
-// every boot and resume. The key changes with the power generation, a GT reset and the kernel's wake time: without
-// -igfxpmlifecycle the generation alone need not change over a sleep. The display can also lose its registers while it
-// is off and the system stays awake, hence the check every 10 s. No logging here: this also runs in the ForceWake path.
+// every boot and resume (see powerKey). The display can also lose its registers while it is off and the system stays
+// awake, hence the check every 10 s. No logging here: this also runs in the ForceWake path.
 void IGFX::RPSControlPatch::checkWorkaround(Workaround &wa) {
 	const uint64_t now = mach_absolute_time();
-	const uint64_t wake = lastWake ? __atomic_load_n(lastWake, __ATOMIC_RELAXED) : 0;
 	const auto epoch = callbackIGFX->token();
-	const uint64_t key = (epoch << 16) ^ currentGeneration() ^ (wake * 0x9E3779B97F4A7C15ULL);
+	const uint64_t key = powerKey(epoch);
 	if (!wa.value.due(now, key))
 		return;
 	uint32_t idle = 0;
@@ -1401,13 +1410,7 @@ void IGFX::RPSControlPatch::filterPSR(void *controller, uint32_t address, uint32
 // reports what the framebuffer asks the pcode for and passes every write through unchanged.
 void IGFX::RPSControlPatch::observePcode(void *controller, uint32_t address, uint32_t value) {
 	auto &self = callbackIGFX->modRPSControlPatch;
-	// WhateverGreen's own SAGV transaction
-	if (__atomic_load_n(&self.sagvOwn, __ATOMIC_ACQUIRE)) {
-		callbackIGFX->writeRegister32(controller, address, value);
-		return;
-	}
-	if (address == PcodeMailbox)
-		__atomic_store_n(&self.appleMailbox, mach_absolute_time(), __ATOMIC_RELAXED);
+	// WhateverGreen's own requests do not come through here
 	if (address == PcodeMailbox && (value & (1U << 31))) {
 		const uint32_t command = value & 0xFF;
 		if (command < 64)
@@ -1420,7 +1423,7 @@ void IGFX::RPSControlPatch::observePcode(void *controller, uint32_t address, uin
 	}
 	if (address == PcodeData) {
 		__atomic_store_n(&self.pcodeData, value, __ATOMIC_RELAXED);
-	} else if ((value & (1U << 31)) && (value & 0xFF) == 0x21) { // GEN6_PCODE_READY | GEN9_PCODE_SAGV_CONTROL
+	} else if (address == PcodeMailbox && (value & (1U << 31)) && (value & 0xFF) == 0x21) { // GEN6_PCODE_READY | GEN9_PCODE_SAGV_CONTROL
 		const uint32_t data = __atomic_load_n(&self.pcodeData, __ATOMIC_RELAXED);
 		// The framebuffer controls SAGV itself (it knows its watermarks): leave it alone from now on
 		if (self.sagv && (callbackIGFX->powerOptions & ForceSAGV)) {
@@ -1442,7 +1445,11 @@ void IGFX::RPSControlPatch::observePcode(void *controller, uint32_t address, uin
 			self.publish("weg-sagv-report", what);
 		}
 	}
-	callbackIGFX->writeRegister32(controller, address, value);
+	// A request of WhateverGreen that is running takes some 10 us, at most 2 ms unless its thread is interrupted
+	unsigned waits = 0;
+	self.pcode.apple(address == PcodeMailbox, [] { return mach_absolute_time(); },
+		[&] { IODelay(10); return ++waits < 2000; },
+		[&] { callbackIGFX->writeRegister32(controller, address, value); });
 }
 
 // Only changes are published; the string literals make the pointer comparison enough
@@ -1453,86 +1460,123 @@ void IGFX::RPSControlPatch::setSAGVStatus(const char *status) {
 	}
 }
 
-// i915 skl_sagv_enable(): pcode write 0x21 = 3, no wait for the effect. skl_sagv_disable(): the same command
-// with 0, repeated for at least 1 ms until the answer has GEN9_SAGV_IS_DISABLED (bit 0) set. The mailbox must be
-// idle (bit 31 clear) before and answers by clearing bit 31 and putting the error code into bits 7:0.
-const char *IGFX::RPSControlPatch::pcodeSAGV(void *controller, bool enable) {
+// One pcode request, as i915 snb_pcode_read() and snb_pcode_write(): the input goes to DATA0 and the answer comes back
+// there. The mailbox must be idle (bit 31 clear) before and answers by clearing bit 31 and putting the error code into
+// bits 7:0. Returns "busy" (nothing was sent), "timeout", "unsupported", "rejected" or "ok".
+const char *IGFX::RPSControlPatch::pcodeRequest(void *controller, uint32_t command, uint32_t &data, bool native) {
 	auto &s = *callbackIGFX;
-	uint64_t quiet;
-	nanoseconds_to_absolutetime(20ULL * 1000 * 1000, &quiet);
-	// The framebuffer used the mailbox a moment ago (CDCLK changes use it): try again later
-	if (mach_absolute_time() - __atomic_load_n(&appleMailbox, __ATOMIC_RELAXED) < quiet)
+	auto read = [&](uint32_t reg) { return native ? s.nativeReadRegister32(controller, reg) : s.readRegister32(controller, reg); };
+	// The framebuffer used the mailbox a moment ago (CDCLK changes use it): try again later. In the middle of its modeset
+	// (native) the request cannot wait that long, and its earlier requests on this thread are complete
+	uint64_t quiet, stale;
+	nanoseconds_to_absolutetime((native ? 1ULL : 20ULL) * 1000 * 1000, &quiet);
+	nanoseconds_to_absolutetime(1000ULL * 1000 * 1000, &stale);
+	if (!pcode.begin([] { return mach_absolute_time(); }, quiet, stale))
 		return "busy";
-	const uint32_t idleMailbox = s.readRegister32(controller, PcodeMailbox);
-	if (idleMailbox == UINT32_MAX || (idleMailbox & (1U << 31)))
-		return "busy";
-	const uint32_t data = enable ? 3U : 0U;
-	const char *result = "timeout";
-	__atomic_store_n(&sagvOwn, 1U, __ATOMIC_RELEASE);
-	for (unsigned attempt = 0; attempt < (enable ? 1U : 8U); ++attempt) {
+	const char *result = "busy";
+	const uint32_t idleMailbox = read(PcodeMailbox);
+	if (idleMailbox != UINT32_MAX && !(idleMailbox & (1U << 31))) {
+		result = "timeout";
 		s.writeRegister32(controller, PcodeData, data);
 		s.writeRegister32(controller, PcodeData1, 0);
-		s.writeRegister32(controller, PcodeMailbox, (1U << 31) | 0x21);
-		uint32_t mailbox = UINT32_MAX;
+		s.writeRegister32(controller, PcodeMailbox, (1U << 31) | command);
 		for (unsigned i = 0; i < 200; ++i) {
-			mailbox = s.readRegister32(controller, PcodeMailbox);
-			if (mailbox != UINT32_MAX && !(mailbox & (1U << 31)))
+			const uint32_t mailbox = read(PcodeMailbox);
+			if (mailbox != UINT32_MAX && !(mailbox & (1U << 31))) {
+				const uint32_t error = mailbox & 0xFF;
+				// GEN6_PCODE_ILLEGAL_CMD: i915 maps only this one to -ENXIO, "no SAGV found on system"; the others
+				// (timeout, illegal data, locked, ...) say something about this request, not about the pcode
+				result = !error ? "ok" : (error == 1 ? "unsupported" : "rejected");
+				if (!error)
+					data = read(PcodeData);
 				break;
+			}
 			IODelay(10);
 		}
-		if (mailbox == UINT32_MAX || (mailbox & (1U << 31))) {
-			result = "timeout";
-			break;
-		}
-		if (mailbox & 0xFF) {
-			result = "rejected";
-			break;
-		}
-		if (enable) {
-			result = "ok";
-			break;
-		}
-		if (s.readRegister32(controller, PcodeData) & 1) { // GEN9_SAGV_IS_DISABLED
-			result = "ok";
-			break;
-		}
-		result = "not disabled";
-		IODelay(150);
 	}
-	__atomic_store_n(&sagvOwn, 0U, __ATOMIC_RELEASE);
+	pcode.end();
 	return result;
 }
 
-// i915 snb_pcode_read(): the input goes to DATA0 and the answer comes back there. Same mailbox rules as pcodeSAGV.
-const char *IGFX::RPSControlPatch::pcodeRead(void *controller, uint32_t command, uint32_t &data) {
-	auto &s = *callbackIGFX;
-	uint64_t quiet;
-	nanoseconds_to_absolutetime(20ULL * 1000 * 1000, &quiet);
-	if (mach_absolute_time() - __atomic_load_n(&appleMailbox, __ATOMIC_RELAXED) < quiet)
-		return "busy";
-	const uint32_t idleMailbox = s.readRegister32(controller, PcodeMailbox);
-	if (idleMailbox == UINT32_MAX || (idleMailbox & (1U << 31)))
-		return "busy";
-	const char *result = "timeout";
-	__atomic_store_n(&sagvOwn, 1U, __ATOMIC_RELEASE);
-	s.writeRegister32(controller, PcodeData, data);
-	s.writeRegister32(controller, PcodeData1, 0);
-	s.writeRegister32(controller, PcodeMailbox, (1U << 31) | command);
-	for (unsigned i = 0; i < 200; ++i) {
-		const uint32_t mailbox = s.readRegister32(controller, PcodeMailbox);
-		if (mailbox != UINT32_MAX && !(mailbox & (1U << 31))) {
-			if (mailbox & 0xFF) {
-				result = "rejected";
-			} else {
-				data = s.readRegister32(controller, PcodeData);
-				result = "ok";
-			}
-			break;
+// i915 skl_sagv_enable(): pcode write 0x21 = 3, no wait for the effect. skl_sagv_disable(): the same command
+// with 0, repeated for at least 1 ms until the answer has GEN9_SAGV_IS_DISABLED (bit 0) set.
+const char *IGFX::RPSControlPatch::pcodeSAGV(void *controller, bool enable, bool native) {
+	const char *result = "busy";
+	// Inside Apple's modeset there is no later attempt: wait up to 10 ms for the mailbox
+	unsigned waits = native ? 100 : 0;
+	for (unsigned attempt = 0; attempt < (enable ? 1U : 8U);) {
+		uint32_t data = enable ? 3U : 0U;
+		result = pcodeRequest(controller, 0x21, data, native);
+		if (result[0] == 'b' && waits) {
+			--waits;
+			IODelay(100);
+			continue;
+		}
+		if (result[0] != 'o' || enable || (data & 1)) // GEN9_SAGV_IS_DISABLED
+			return result;
+		result = "not disabled";
+		++attempt;
+		IODelay(150);
+	}
+	return result;
+}
+
+// Called with sagvBusy held
+void IGFX::RPSControlPatch::checkSAGVKey(uint64_t key) {
+	if (key == sagvKey)
+		return;
+	__atomic_store_n(&sagvState, 0U, __ATOMIC_RELEASE); // the pcode forgets the setting over sleep and GT resets
+	wmLatencyValid = false;
+	__atomic_store_n(&sagvKey, key, __ATOMIC_RELEASE);
+}
+
+// i915 intel_sagv_pre_plane_update(): SAGV goes off before the display needs it off. The framebuffer enables a pipe with
+// bit 31 of PIPECONF (bits 22:21 interlace); the write goes out once SAGV is off. manageSAGV() turns SAGV on again when
+// the new configuration allows it.
+void IGFX::RPSControlPatch::filterPipeConf(void *controller, uint32_t address, uint32_t value) {
+	auto &self = callbackIGFX->modRPSControlPatch;
+	if (self.sagv && (value & (1U << 31))) {
+		const uint32_t current = callbackIGFX->nativeReadRegister32(controller, address);
+		if (current == UINT32_MAX || !(current & (1U << 31)) || ((value & ~current) & (3U << 21)))
+			self.prepareSAGV(controller);
+	}
+	callbackIGFX->writeRegister32(controller, address, value);
+}
+
+void IGFX::RPSControlPatch::prepareSAGV(void *controller) {
+	if (__atomic_load_n(&sagvStandDown, __ATOMIC_ACQUIRE))
+		return;
+	// Planes and watermarks follow the pipe: no enable for the next second. Set before the lock is taken, so a
+	// manageSAGV() that is running either sees it or is waited for here
+	uint64_t settle;
+	nanoseconds_to_absolutetime(1000ULL * 1000 * 1000, &settle);
+	__atomic_store_n(&sagvHold, mach_absolute_time() + settle, __ATOMIC_SEQ_CST);
+	uint32_t idle = 0;
+	for (unsigned waits = 0; !__atomic_compare_exchange_n(&sagvBusy, &idle, 1U, false, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED); idle = 0) {
+		if (++waits > 2000) {
+			__atomic_store_n(&sagvNext, 0ULL, __ATOMIC_RELAXED);
+			SYSLOG(log, "SAGV: not turned off before a pipe is enabled (busy), will retry");
+			return;
 		}
 		IODelay(10);
 	}
-	__atomic_store_n(&sagvOwn, 0U, __ATOMIC_RELEASE);
-	return result;
+	checkSAGVKey(powerKey(callbackIGFX->token()));
+	if (__atomic_load_n(&sagvState, __ATOMIC_ACQUIRE) != 2) {
+		const char *result = pcodeSAGV(controller, false, true);
+		if (result[0] == 'o') {
+			__atomic_store_n(&sagvState, 2U, __ATOMIC_RELEASE);
+			setSAGVStatus("disabled while the display is being configured");
+		} else if (result[0] == 'u') {
+			__atomic_store_n(&sagvStandDown, 1U, __ATOMIC_RELEASE);
+			SYSLOG(log, "SAGV: the pcode has no SAGV control, WhateverGreen leaves it alone");
+			setSAGVStatus("not controllable: the pcode has no SAGV control");
+		} else {
+			__atomic_store_n(&sagvState, 0U, __ATOMIC_RELEASE);
+			SYSLOG(log, "SAGV: not turned off before a pipe is enabled (%s), will retry", result);
+		}
+	}
+	__atomic_store_n(&sagvNext, 0ULL, __ATOMIC_RELAXED);
+	__atomic_store_n(&sagvBusy, 0U, __ATOMIC_RELEASE);
 }
 
 // i915 skl_crtc_can_enable_sagv() for Gen9: take the highest watermark level that every enabled plane of the pipe
@@ -1544,7 +1588,7 @@ IGFX::RPSControlPatch::WmCheck IGFX::RPSControlPatch::sagvWatermarks(void *contr
 	if (!wmLatencyValid) {
 		for (uint32_t set = 0; set < 2; ++set) {
 			uint32_t val = set; // data0: 0 for levels 0-3, 1 for levels 4-7
-			if (pcodeRead(controller, PcodeReadMemLatency, val)[0] != 'o')
+			if (pcodeRequest(controller, PcodeReadMemLatency, val)[0] != 'o')
 				return WmUnknown;
 			for (unsigned i = 0; i < 4; ++i)
 				wmLatency[set * 4 + i] = (val >> (8 * i)) & 0xFF;
@@ -1578,13 +1622,14 @@ IGFX::RPSControlPatch::WmCheck IGFX::RPSControlPatch::sagvWatermarks(void *contr
 }
 
 // i915 enables SAGV while the watermarks tolerate its block time: at most one pipe, no interlace and the watermark
-// check of sagvWatermarks(). Runs from the PM notification, not from the ForceWake path, at most once per second
-// and once per power generation or GT reset.
+// check of sagvWatermarks(). Runs from the PM notification, not from the ForceWake path, at most once per second and at
+// once after a wake or GT reset. prepareSAGV() turns SAGV off when a pipe is enabled in between.
 void IGFX::RPSControlPatch::manageSAGV() {
 	if (__atomic_load_n(&sagvStandDown, __ATOMIC_ACQUIRE))
 		return;
 	const uint64_t now = mach_absolute_time();
-	if (now < __atomic_load_n(&sagvNext, __ATOMIC_RELAXED))
+	if (now < __atomic_load_n(&sagvNext, __ATOMIC_RELAXED) &&
+		powerKey(callbackIGFX->token()) == __atomic_load_n(&sagvKey, __ATOMIC_ACQUIRE))
 		return;
 	uint32_t idle = 0;
 	if (!__atomic_compare_exchange_n(&sagvBusy, &idle, 1U, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
@@ -1597,12 +1642,7 @@ void IGFX::RPSControlPatch::manageSAGV() {
 	if (!controller || !callbackIGFX->beginAccess(controller, epoch))
 		setSAGVStatus("waiting: no access to the controller");
 	else {
-		const uint64_t key = (epoch << 16) ^ currentGeneration();
-		if (key != sagvKey) {
-			sagvKey = key;
-			__atomic_store_n(&sagvState, 0U, __ATOMIC_RELEASE); // the pcode forgets the setting over sleep and GT resets
-			wmLatencyValid = false;
-		}
+		checkSAGVKey(powerKey(epoch));
 		// PIPECONF of pipes A, B, C and the eDP transcoder: bit 31 enable, bits 22:21 interlace
 		static const uint32_t pipeConf[] = {0x70008, 0x71008, 0x72008, 0x7F008};
 		unsigned active = 0, activeIndex = 0;
@@ -1648,6 +1688,8 @@ void IGFX::RPSControlPatch::manageSAGV() {
 			const uint32_t wantState = want ? 1U : 2U;
 			if (__atomic_load_n(&sagvState, __ATOMIC_ACQUIRE) == wantState)
 				setSAGVStatus(want ? "enabled by WhateverGreen" : "disabled by WhateverGreen");
+			else if (want && mach_absolute_time() < __atomic_load_n(&sagvHold, __ATOMIC_SEQ_CST))
+				setSAGVStatus("waiting: the display is being configured");
 			else {
 				const char *result = pcodeSAGV(controller, want);
 				if (result[0] == 'o') {
@@ -1655,12 +1697,14 @@ void IGFX::RPSControlPatch::manageSAGV() {
 					SYSLOG(log, "SAGV: %s (%u active pipe%s%s)", want ? "enabled" : "disabled", active, active == 1 ? "" : "s",
 						interlaced ? ", interlaced" : "");
 					setSAGVStatus(want ? "enabled by WhateverGreen" : "disabled by WhateverGreen");
-				} else if (result[0] == 'r') {
-					// ILLEGAL_CMD and the like: this pcode has no SAGV control (i915: "No SAGV found on system")
+				} else if (result[0] == 'u') {
 					__atomic_store_n(&sagvStandDown, 1U, __ATOMIC_RELEASE);
-					SYSLOG(log, "SAGV: the pcode rejects the SAGV control, WhateverGreen leaves it alone");
-					setSAGVStatus("not controllable: the pcode rejects it");
+					SYSLOG(log, "SAGV: the pcode has no SAGV control, WhateverGreen leaves it alone");
+					setSAGVStatus("not controllable: the pcode has no SAGV control");
 				} else {
+					// Something was sent and not confirmed: the setting is unknown now
+					if (result[0] != 'b')
+						__atomic_store_n(&sagvState, 0U, __ATOMIC_RELEASE);
 					if (result != sagvLogged) {
 						sagvLogged = result;
 						SYSLOG(log, "SAGV: not changed (%s), will retry", result);
@@ -1768,9 +1812,15 @@ const char *IGFX::RPSControlPatch::loadDMC(void *controller) {
 	return nullptr;
 }
 
+// HSW_PWR_WELL_CTL1 and 2 (BIOS and driver): SKL_PW_CTL_IDX_PW_1 is 14, its state bit 1 << (14 * 2)
+static bool displayWellOn(uint32_t bios, uint32_t driver) {
+	return (bios != UINT32_MAX && (bios & (1U << 28))) || (driver != UINT32_MAX && (driver & (1U << 28)));
+}
+
 // Reads the DMC registers once a second from the notification. Loads only while DMC_SSP_BASE and DMC_HTP_SKL both read
 // zero (a firmware that is present, from the EFI or from a previous load, is left alone) and DC_STATE_EN is 0, as
-// i915 loads with the DC states off. Three attempts per power generation.
+// i915 loads with the DC states off. Gives up after three loads in a row that did not last until the next look, until the
+// next wake; a firmware that ran and was lost later (display sleep) is loaded again.
 void IGFX::RPSControlPatch::manageDMC() {
 	const uint64_t now = mach_absolute_time();
 	if (now < __atomic_load_n(&dmcNext, __ATOMIC_RELAXED))
@@ -1799,10 +1849,11 @@ void IGFX::RPSControlPatch::manageDMC() {
 		if (!controller || !callbackIGFX->beginAccess(controller, epoch)) {
 			status = "waiting: no access to the controller";
 		} else {
-			const uint64_t key = (epoch << 16) ^ currentGeneration();
+			const uint64_t key = powerKey(epoch);
 			if (key != dmcKey) {
 				dmcKey = key;
 				dmcAttempts = 0;
+				dmcOurs = false;
 			}
 			const uint32_t ssp = callbackIGFX->readRegister32(controller, DMCSspBase);
 			const uint32_t htp = callbackIGFX->readRegister32(controller, DMCHtp);
@@ -1810,9 +1861,10 @@ void IGFX::RPSControlPatch::manageDMC() {
 			if (ssp == UINT32_MAX || htp == UINT32_MAX || dc == UINT32_MAX)
 				status = "waiting: the DMC registers are unreadable";
 			else if (ssp || htp) {
-				status = dmcAttempts ? "loaded by WhateverGreen" : "present";
+				status = dmcOurs ? "loaded by WhateverGreen" : "present";
+				dmcAttempts = 0;
 				// i915 sets DC_STATE_DEBUG (MASK_CORES | MASK_MEMORY_UP) after every load of the firmware; one that
-				// the EFI loaded may have left it clear, which could keep the DMC out of DC5. Once per power generation
+				// the EFI loaded may have left it clear, which could keep the DMC out of DC5. Once per wake
 				const uint32_t debug = callbackIGFX->readRegister32(controller, DCStateDebug);
 				if (!dc && debug != UINT32_MAX && (debug & 3U) != 3U && dmcDebugKey != key) {
 					dmcDebugKey = key;
@@ -1823,14 +1875,22 @@ void IGFX::RPSControlPatch::manageDMC() {
 			else if (dc)
 				status = "not loaded: DC states are enabled";
 			else if (dmcAttempts >= 3)
-				status = "gave up: the load did not read back three times";
+				status = "gave up: three loads in a row failed";
+			else if (!displayWellOn(callbackIGFX->readRegister32(controller, 0x45400), callbackIGFX->readRegister32(controller, 0x45404)))
+				// The display sleeps: a write would be dropped and count as a failed attempt
+				status = "waiting: the display power well is off";
 			else {
 				++dmcAttempts;
 				const char *error = loadDMC(controller);
-				if (error)
-					SYSLOG(log, "DMC firmware: attempt %u: %s", dmcAttempts, error);
-				else
-					SYSLOG(log, "DMC firmware: loaded (%u dwords)", dmcPayloadDwords);
+				dmcOurs = !error;
+				// The display can lose the firmware every time it sleeps: do not fill the log
+				if (dmcLoadsLogged < 16) {
+					++dmcLoadsLogged;
+					if (error)
+						SYSLOG(log, "DMC firmware: attempt %u: %s", dmcAttempts, error);
+					else
+						SYSLOG(log, "DMC firmware: loaded (%u dwords)", dmcPayloadDwords);
+				}
 				status = error ? "load failed, retrying" : "loaded by WhateverGreen";
 			}
 			callbackIGFX->endAccess();

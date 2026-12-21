@@ -1,20 +1,22 @@
 #!/bin/bash
 #
 #  build-experimental.sh
-#  Builds WhateverGreen from the experimental branch on macOS, the same way CI does:
+#  Builds WhateverGreen on macOS, the same way CI does:
 #  MacKernelSDK and the Lilu SDK are fetched next to the project, then xcodebuild runs.
 #
-#  Run it inside a WhateverGreen git checkout, or anywhere else: outside a checkout (e.g. the script
-#  downloaded on its own, or a GitHub ZIP without .git) it clones the experimental branch into
-#  ./WhateverGreen-experimental (or --dir) and builds there; later runs update that clone.
+#  Run it inside a WhateverGreen git checkout to build the branch that is checked out, or anywhere else:
+#  outside a checkout (e.g. the script downloaded on its own, or a GitHub ZIP without .git) it clones the
+#  experimental branch (or --branch) into ./WhateverGreen-experimental (or --dir) and builds there; later
+#  runs update that clone.
 #
 #  Usage: ./build-experimental.sh [options]
 #    -c, --config <Debug|Release|all>  Configuration to build (default: all)
-#    -p, --pull                        Fetch and fast-forward experimental from origin first
+#    -b, --branch <name>               Switch to this branch first (default: the one checked out)
+#    -p, --pull                        Fetch and fast-forward the branch from origin first
 #    -r, --refresh-deps                Fetch MacKernelSDK and Lilu SDK again
 #        --clean                       Remove the build directory first
 #        --analyze                     Also run the Clang static analyzer, as CI does
-#        --lilu <version>              Lilu SDK release to use (default: latest release)
+#        --lilu <version>              Lilu SDK release to use (default: the one installed, else the latest)
 #    -d, --dir <path>                  Clone location outside a checkout (default: ./WhateverGreen-experimental)
 #    -h, --help                        Show this help
 #
@@ -23,7 +25,8 @@
 
 set -euo pipefail
 
-BRANCH="experimental"
+DEFAULT_BRANCH="experimental" # for a new clone
+BRANCH=""
 REPO_URL="https://github.com/amane1234/WhateverGreen.git"
 CLONE_DIR="$PWD/WhateverGreen-experimental"
 LILU_VERSION="${LILU_VERSION:-}"
@@ -42,6 +45,9 @@ while [ $# -gt 0 ]; do
     -c|--config)
       [ $# -ge 2 ] || { echo "ERROR: $1 needs a value" >&2; exit 1; }
       CONFIG="$2"; shift 2 ;;
+    -b|--branch)
+      [ $# -ge 2 ] || { echo "ERROR: $1 needs a value" >&2; exit 1; }
+      BRANCH="$2"; shift 2 ;;
     -p|--pull) PULL=1; shift ;;
     -r|--refresh-deps) REFRESH=1; shift ;;
     --clean) CLEAN=1; shift ;;
@@ -81,11 +87,13 @@ if top="$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null)" && [ -d "
 elif [ -d "$CLONE_DIR/.git" ]; then
   ROOT="$(cd "$CLONE_DIR" && pwd)"
   echo "==> Using existing clone $ROOT"
+  BRANCH="${BRANCH:-$DEFAULT_BRANCH}"
   PULL=1
 elif [ -e "$CLONE_DIR" ]; then
   echo "ERROR: $CLONE_DIR exists but is not a git checkout; remove it or pass --dir <path>." >&2
   exit 1
 else
+  BRANCH="${BRANCH:-$DEFAULT_BRANCH}"
   echo "==> Not inside a WhateverGreen git checkout; cloning $BRANCH into $CLONE_DIR"
   git clone --branch "$BRANCH" "$REPO_URL" "$CLONE_DIR"
   ROOT="$(cd "$CLONE_DIR" && pwd)"
@@ -94,6 +102,11 @@ cd "$ROOT"
 
 # --- Branch -------------------------------------------------------------------
 current="$(git rev-parse --abbrev-ref HEAD)"
+BRANCH="${BRANCH:-$current}"
+if [ "$BRANCH" = "HEAD" ] && [ "$PULL" -eq 1 ]; then
+  echo "ERROR: no branch is checked out (detached HEAD); pass --branch <name> to pull one." >&2
+  exit 1
+fi
 if [ "$current" != "$BRANCH" ] || [ "$PULL" -eq 1 ]; then
   if ! git diff --quiet || ! git diff --cached --quiet; then
     echo "ERROR: uncommitted changes; commit or stash them before switching or pulling $BRANCH." >&2
@@ -131,7 +144,10 @@ fi
 
 # The Lilu SDK is the DEBUG release's Lilu.kext (headers and library), as Lilu's bootstrap.sh installs
 # it in prebuilt mode. Done here rather than by eval'ing that script, which does not run under set -u.
-if [ ! -f Lilu.kext/Contents/Resources/Headers/kern_api.hpp ]; then
+# The version is kept next to the SDK, so that a different --lilu replaces it.
+installed="$(cat Lilu.kext/.sdk-version 2>/dev/null || true)"
+if [ ! -f Lilu.kext/Contents/Resources/Headers/kern_api.hpp ] ||
+   { [ -n "$LILU_VERSION" ] && [ "$LILU_VERSION" != "$installed" ]; }; then
   lilu="$LILU_VERSION"
   if [ -z "$lilu" ]; then
     echo "==> Looking up the latest Lilu release"
@@ -155,6 +171,7 @@ if [ ! -f Lilu.kext/Contents/Resources/Headers/kern_api.hpp ]; then
   fi
   rm -rf Lilu.kext
   mv "$tmp/x/Lilu.kext" Lilu.kext
+  echo "$lilu" > Lilu.kext/.sdk-version
 fi
 
 # --- Build ----------------------------------------------------------------------

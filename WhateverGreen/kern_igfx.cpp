@@ -530,12 +530,22 @@ void IGFX::scheduleFBCWakeSample(void *controller, uint64_t epoch) {
 void IGFX::scheduleFBCRefresh(void *controller, uint64_t epoch, bool restart) {
 	if (!fbcRefreshCall)
 		return;
+	// Before the timer below: a refreshFBC() that is about to queue its 30 s check sees that a 3 s check is due
+	__atomic_fetch_add(&fbcRefreshSerial, 1U, __ATOMIC_SEQ_CST);
 	__atomic_store_n(&fbcRefreshController, controller, __ATOMIC_RELAXED);
 	__atomic_store_n(&fbcRefreshStep, 0U, __ATOMIC_RELAXED);
-	__atomic_store_n(&fbcRestartPending, restart, __ATOMIC_RELAXED);
+	// Only added here: a modeset soon after a wake must not cancel the restart that wake needs
+	if (restart) {
+		__atomic_store_n(&fbcRestarted, true, __ATOMIC_RELAXED);
+		__atomic_store_n(&fbcRestartEpoch, epoch, __ATOMIC_RELAXED);
+	}
 	__atomic_store_n(&fbcRefreshEpoch, epoch, __ATOMIC_RELEASE);
+	enterFBCRefresh(3);
+}
+
+void IGFX::enterFBCRefresh(uint32_t seconds) {
 	uint64_t deadline;
-	clock_interval_to_deadline(3, kSecondScale, &deadline);
+	clock_interval_to_deadline(seconds, kSecondScale, &deadline);
 	thread_call_enter_delayed(static_cast<thread_call_t>(fbcRefreshCall), deadline);
 }
 
@@ -723,7 +733,7 @@ const char *IGFX::validateGTT(IOService *controller, const FBCCheck &c) {
 	// that later stops being linear (a GTT not rebuilt after a hibernate restore) turns FBC off.
 	// A hibernate restore is not a baseline: its GTT is the mapping under test.
 	uint32_t baseline = __atomic_load_n(&fbcGTTBaseline, __ATOMIC_ACQUIRE);
-	if (!baseline && !__atomic_load_n(&fbcRestartPending, __ATOMIC_RELAXED))
+	if (!baseline && !__atomic_load_n(&fbcRestarted, __ATOMIC_RELAXED))
 		__atomic_compare_exchange_n(&fbcGTTBaseline, &baseline, linear ? 1U : 2U, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
 	if (baseline == 1 && !linear)
 		return "framebuffer GTT mapping not restored";
@@ -854,6 +864,7 @@ void IGFX::restoreAppleFBC(IOService *controller) {
 
 void IGFX::refreshFBC(void *, void *) {
 	auto &s = *callbackIGFX;
+	const auto serial = __atomic_load_n(&s.fbcRefreshSerial, __ATOMIC_SEQ_CST);
 	const auto epoch = __atomic_load_n(&s.fbcRefreshEpoch, __ATOMIC_ACQUIRE);
 	auto controller = static_cast<IOService *>(__atomic_load_n(&s.fbcRefreshController, __ATOMIC_RELAXED));
 	if (!controller || s.token() != epoch)
@@ -932,7 +943,7 @@ void IGFX::refreshFBC(void *, void *) {
 				s.restoreAppleFBC(controller);
 				return kIOReturnSuccess;
 			}
-			const bool restart = __atomic_load_n(&s.fbcRestartPending, __ATOMIC_RELAXED) || check.workaroundsMissing;
+			const bool restart = __atomic_load_n(&s.fbcRestartEpoch, __ATOMIC_RELAXED) == epoch || check.workaroundsMissing;
 			if (!restart || !appleOn)
 				return kIOReturnSuccess;
 			// Re-initialise the compression state: FBC off until the disable completed, the Gen9 workaround
@@ -968,13 +979,23 @@ void IGFX::refreshFBC(void *, void *) {
 			diagProperty(s.fbcGuardDevice, "weg-fbc-wake-refreshes", __atomic_load_n(&s.fbcRefreshes, __ATOMIC_RELAXED), 64);
 #endif
 	}
+	// A modeset or wake during this run queued its own checks: leave them alone
 	const auto step = __atomic_load_n(&s.fbcRefreshStep, __ATOMIC_RELAXED);
-	if (!step && s.token() == epoch) {
-		// Dynamic FBC can turn FBC on only later; check once more.
-		__atomic_store_n(&s.fbcRefreshStep, 1U, __ATOMIC_RELAXED);
-		uint64_t deadline;
-		clock_interval_to_deadline(27, kSecondScale, &deadline);
-		thread_call_enter_delayed(static_cast<thread_call_t>(s.fbcRefreshCall), deadline);
+	if (s.token() != epoch || __atomic_load_n(&s.fbcRefreshSerial, __ATOMIC_SEQ_CST) != serial)
+		return;
+	if (step) {
+		// The last check of this wake: a later modeset does not restart compression any more
+		auto done = epoch;
+		__atomic_compare_exchange_n(&s.fbcRestartEpoch, &done, UINT64_MAX, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+		return;
+	}
+	// Dynamic FBC can turn FBC on only later; check once more.
+	__atomic_store_n(&s.fbcRefreshStep, 1U, __ATOMIC_RELAXED);
+	s.enterFBCRefresh(27);
+	if (__atomic_load_n(&s.fbcRefreshSerial, __ATOMIC_SEQ_CST) != serial) {
+		// Scheduled in between: the 27 s may have replaced its 3 s
+		__atomic_store_n(&s.fbcRefreshStep, 0U, __ATOMIC_RELAXED);
+		s.enterFBCRefresh(3);
 	}
 }
 

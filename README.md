@@ -45,7 +45,7 @@ device property는 IGPU 디바이스에 넣습니다. 켜고 끄는 항목(`enab
 | `igfxpwr=512`, `2048`, `4096` | `report-psr`, `report-sagv`, `report-edp-link` | PSR/eDP 보고, SAGV 쓰기 로그, eDP 링크 로그 (아무것도 바꾸지 않음) |
 | `igfxpwr=16384` | `force-sagv-management` | 프레임버퍼가 SAGV 제어를 써도 계속 관리 |
 | `igfxpwr=1`, `256` | `enable-power-diagnose`, `enable-dynamic-fbc-observation` | 관측/진단. Debug 빌드에서만 동작 |
-| `igfxrpsc=1`~`6` | `rps-control` (숫자) | RPS 제어(GPU 주파수 부스트/정책) |
+| `igfxrpsc=1`~`6` | `rps-control` (숫자) | RPS 제어(GPU 주파수 부스트/정책). `5`와 `6`은 전원 상태가 필요합니다. 데스크톱 SMBIOS에서 배터리 정보가 없으면 외부 전원으로 보고, 노트북 SMBIOS에서 없으면(배터리 드라이버 없음) Apple 드라이버에 맡깁니다 |
 | `igfxgtfloor=MHz` | `gt-floor-freq` (MHz 숫자) | Apple GuC 사용 시 최소 GPU 주파수 하한 낮춤 |
 | `-igfxrc6fix` | `enable-rc6-fix` | RC6 설정 보고 (Debug 빌드에서만 동작) |
 | `-igfxbls` | `enable-backlight-smoother` | 백라이트 부드럽게 |
@@ -83,7 +83,7 @@ PSR, DC 상태, RC6는 이 브랜치에서 켤 수 없고 Apple 드라이버가 
 | boot-arg | 동작 |
 | --- | --- |
 | `igfxpwr=512` | PSR 보고: Apple 프레임버퍼가 PSR1/PSR2 enable 비트를 쓰는지 시스템 로그에 남깁니다. 아무것도 바꾸지 않습니다. 쓰지 않는다면 이 패널에서 PSR이 꺼져 있다는 뜻이며, 켜려면 이 빌드에 없는 전체 초기화 과정이 필요합니다. |
-| `igfxpwr=8192` | **기본으로 켜져 있습니다.** SAGV(시스템 에이전트 전압/주파수 조절)를 Linux i915처럼 pcode 메일박스로 켭니다. 활성 파이프가 1개 이하이고 인터레이스가 아닐 때 켜고, 그렇지 않으면 끕니다. Linux처럼 워터마크 검사도 합니다. Apple 드라이버가 켠 워터마크 레벨 중 모든 플레인이 공통으로 켠 가장 높은 레벨의 메모리 지연(pcode)이 30 µs 이상일 때만 켜고, 아니거나 읽을 수 없으면 켜지 않습니다. Apple의 워터마크는 i915의 것과 다르므로 화면 언더런이나 깜빡임이 생길 수 있습니다. `-igfxnosagv`로 끌 수 있습니다. 프레임버퍼가 SAGV 제어를 직접 쓰거나 pcode가 거부하면 손대지 않습니다. 로그는 `SAGV:`로 시작합니다. |
+| `igfxpwr=8192` | **기본으로 켜져 있습니다.** SAGV(시스템 에이전트 전압/주파수 조절)를 Linux i915처럼 pcode 메일박스로 켭니다. 활성 파이프가 1개 이하이고 인터레이스가 아닐 때 켜고, 그렇지 않으면 끕니다. Linux처럼 워터마크 검사도 합니다. Apple 드라이버가 켠 워터마크 레벨 중 모든 플레인이 공통으로 켠 가장 높은 레벨의 메모리 지연(pcode)이 30 µs 이상일 때만 켜고, 아니거나 읽을 수 없으면 켜지 않습니다. Apple의 워터마크는 i915의 것과 다르므로 화면 언더런이나 깜빡임이 생길 수 있습니다. `-igfxnosagv`로 끌 수 있습니다. 프레임버퍼가 파이프를 켜기 직전에 SAGV를 먼저 끄고, 1초 뒤부터 조건이 맞으면 다시 켭니다. 잠자기에서 깨어나면 다시 설정합니다. 프레임버퍼가 SAGV 제어를 직접 쓰거나 pcode에 SAGV 명령이 없으면 손대지 않습니다. 로그는 `SAGV:`로 시작합니다. |
 | `igfxpwr=1024` | **기본으로 켜져 있습니다**(`-igfxnopg`로 끔). Apple 드라이버가 RC6를 켠 경우에 한해 render/media 파워 게이팅(`GEN9_PG_ENABLE` 0xA210, 유휴 히스테리시스 250)을 켭니다. Linux i915처럼 GT 등급과 무관하게 적용합니다. Apple GuC 사용 시에는 동작하지 않습니다. 결과는 시스템 로그(`igfx_pm`)의 `power gating:` 줄에 남습니다. |
 
 전력 측정 방법은 [Manual/MeasuringPower.md](Manual/MeasuringPower.md)를 참고하세요.

@@ -1,6 +1,13 @@
  WhateverGreen Changelog
 =======================
 #### v1.7.1
+- Fixed coarse power gating and SAGV not being set again after a sleep without `-igfxpmlifecycle`
+- SAGV is turned off before the framebuffer enables a pipe instead of up to a second later; a pcode error other than an unknown command is retried instead of giving SAGV up until the next boot
+- Fixed requests of WhateverGreen and of Apple's driver mixing in the pcode mailbox
+- Fixed `-igfxdmc` giving up after three successful loads; it also waits while the display power well is off
+- Fixed a modeset soon after a wake cancelling the FBC restart of `-igfxpmlifecycle` or delaying the check of the new mode
+- `igfxrpsc=5` and `6` work on desktops, which have no battery to report the power source
+- `build-experimental.sh` builds the branch that is checked out (`--branch` selects another one), and `--lilu` replaces an SDK of another version
 - Added `igfxpwr=32768` and `igfxpwr=65536`, on by default for Kaby, Coffee and Comet Lake: set the two bits i915 sets as WaEnableChickenDCPR (0x46430 bit 13) and WAC6entrylatency (0x9044 bit 30) when they are clear, again after a wake or GT reset. `-igfxnodcprwa` (`disable-chicken-dcpr-workaround`) and `-igfxnorc6wa` (`disable-rc6-entry-latency-workaround`) turn them off. Debug builds publish `weg-wa-chicken-dcpr` and `weg-wa-rc6-entry-latency`
 - Documented that DC6 needs a deep package C-state: an unused PCIe device (Realtek RTS525A card reader on a MacBookPro16,3) kept the package in C3 and DC5 never became DC6
 - Debug builds with `igfxpwr=1` publish the display power well registers (`weg-pwr-well`, `weg-pwr-well-raw`, `weg-pwr-well-dc-allowed`)
