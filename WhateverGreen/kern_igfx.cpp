@@ -244,7 +244,7 @@ void IGFX::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 			 cpuGeneration == CPUInfo::CpuGeneration::CoffeeLake ||
 			 cpuGeneration == CPUInfo::CpuGeneration::CometLake);
 		if (powerCapable) {
-			// igfxpwr only adds experimental options. The Linux i915 defaults (FBC, coarse power gating, SAGV)
+			// igfxpwr only adds experimental options. The Linux i915 defaults (FBC, coarse power gating, SAGV, two workaround bits)
 			// are always on and have their own off switches; PSR, DC states and RC6 are not among them.
 			// The boot-arg wins over the "igfxpwr" IGPU property
 			if (!PE_parse_boot_argn("igfxpwr", &options, sizeof(options)))
@@ -269,6 +269,8 @@ void IGFX::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 			if (checkKernelArgument("-igfxnofbc") || propertyOn(info->videoBuiltin, "disable-fbc")) powerDisabled |= RequestFBC;
 			if (checkKernelArgument("-igfxnopg") || propertyOn(info->videoBuiltin, "disable-power-gating")) powerDisabled |= PowerGating;
 			if (checkKernelArgument("-igfxnosagv") || propertyOn(info->videoBuiltin, "disable-sagv")) powerDisabled |= ManageSAGV | ForceSAGV;
+			if (checkKernelArgument("-igfxnodcprwa") || propertyOn(info->videoBuiltin, "disable-chicken-dcpr-workaround")) powerDisabled |= SetChickenDCPR;
+			if (checkKernelArgument("-igfxnorc6wa") || propertyOn(info->videoBuiltin, "disable-rc6-entry-latency-workaround")) powerDisabled |= SetRC6EntryLatency;
 			powerDefaulted = !(options & PowerGating);
 			options |= DefaultPowerOptions;
 		}
@@ -290,7 +292,7 @@ void IGFX::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 				SYSLOG("igfx", "igfxfbc=%u is not valid (1 forces FBC, 2 forces FBC and dynamic FBC), the option is ignored", forceLevel);
 			}
 		}
-		options &= ~powerDisabled; // -igfxnofbc, -igfxnopg and -igfxnosagv win over igfxpwr
+		options &= ~powerDisabled; // the -igfxno* switches above win over igfxpwr
 		if (powerCapable && options) {
 			// Release builds have no observation: bit 1 and bit 256 are ignored
 			if (!ObservationBuild)

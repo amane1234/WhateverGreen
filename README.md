@@ -17,13 +17,15 @@ Intel 내장 GPU의 **FBC(Frame Buffer Compression)** 와 **동적 FBC(Dynamic F
 | FBC (`igfxpwr=2`에 해당) | Kaby/Coffee/Comet Lake | `-igfxnofbc` 또는 `disable-fbc` |
 | 파워 게이팅 (`1024`) | Kaby/Coffee/Comet Lake. Apple 드라이버가 RC6를 켠 경우에 한하고, Apple GuC 사용 시 동작하지 않음 | `-igfxnopg` 또는 `disable-power-gating` |
 | SAGV (`8192`) | Kaby/Coffee/Comet Lake | `-igfxnosagv` 또는 `disable-sagv` |
+| WaEnableChickenDCPR (`32768`): `0x46430` 비트 13이 꺼져 있으면 켬 | Kaby/Coffee/Comet Lake | `-igfxnodcprwa` 또는 `disable-chicken-dcpr-workaround` |
+| WAC6entrylatency (`65536`): `0x9044` 비트 30이 꺼져 있으면 켬 | Kaby/Coffee/Comet Lake | `-igfxnorc6wa` 또는 `disable-rc6-entry-latency-workaround` |
 | 하이버네이트 디스플레이 사이클 (`-igfxs4cycle`) | Skylake 이상 | `-igfxnos4fix` |
 | DP→HDMI 커넥터 패치(디지털 오디오) | Sandy Bridge 이상, 프레임버퍼 패치를 직접 하지 않을 때 | `-igfxnohdmi` 또는 `disable-hdmi-patches` |
 | 외부 디스플레이 complete modeset | Kaby Lake 이상 (Skylake는 `igfxfcms=1`을 줘야 함) | `igfxfcms`로 조정, `igfxpwr=128`로 끔 |
 | ForceWake 타임아웃 우회 | Kaby/Coffee Lake | — |
 | WhateverGreen 자체 | macOS 26까지 | `-wegoff` (그 이후 버전은 `-wegbeta`가 있어야 켜짐) |
 
-- 앞의 세 가지(FBC, 파워 게이팅, SAGV)는 `igfxpwr` 값과 상관없이 켜지며, `igfxpwr=0`으로는 끌 수 없습니다.
+- 앞의 다섯 가지(FBC, 파워 게이팅, SAGV, 두 workaround 비트)는 `igfxpwr` 값과 상관없이 켜지며, `igfxpwr=0`으로는 끌 수 없습니다.
 - Release 빌드에서는 `weg-*` IORegistry 속성과 igfx 정보 로그가 나오지 않습니다(Debug 빌드에서만 나옴). 실패 로그는 남습니다.
 
 ### 기본으로 꺼져 있음 (직접 켜야 함)
@@ -60,7 +62,7 @@ device property는 IGPU 디바이스에 넣습니다. 켜고 끄는 항목(`enab
 | `-igfxdmc` | `enable-dmc-load` (값이 0이 아니면 켬), 파일 경로는 `dmc-firmware-path`(문자열) | **꺼져 있습니다.** DMC 펌웨어(DC5/DC6를 실행하는 칩 내부 펌웨어)가 없을 때 파일에서 올립니다. `Manual/IntelPowerExperiments.md`의 DMC firmware 항목 참고 |
 | `dc6config=0`~`3` (Apple의 boot-arg) | `dc6config` (4바이트 Data, 예: `<00000000>`) | Apple 프레임버퍼가 읽는 DC6 설정. 기본값이 3이라 `3`을 주면 달라지는 것이 없습니다. boot-arg가 있으면 boot-arg가 우선하고, 3보다 큰 값은 Apple 코드가 3으로 바꿉니다. 값별 동작은 `Manual/IntelPowerExperiments.md`의 dc6config 항목에 있습니다(macOS 15.8.2의 KBL 프레임버퍼를 읽어 추정한 것). |
 
-`igfxpwr` 숫자 property(비트마스크)도 계속 쓸 수 있고, 위의 이름 property와 합쳐집니다. 이름 property는 값이 0이 아니면 켜지고 0이면 꺼집니다. `disable-psr`, `disable-dc-states`, `disable-forced-complete-modeset`은 PSR, DC 상태, 강제 complete modeset을 끄는 옵션이고, FBC, 파워 게이팅, SAGV를 끄는 것은 `disable-fbc`, `disable-power-gating`, `disable-sagv`입니다. 이 브랜치에서 새로 추가한 property는 `igfxpwr` 비트별 이름, `enable-dynamic-fbc`, `enable-fbc-timer-guard`, `enable-pm-lifecycle`, `igfxfbc`, `igfxpwr`이고, 나머지는 experimental README의 기존 이름입니다.
+`igfxpwr` 숫자 property(비트마스크)도 계속 쓸 수 있고, 위의 이름 property와 합쳐집니다. 이름 property는 값이 0이 아니면 켜지고 0이면 꺼집니다. `disable-psr`, `disable-dc-states`, `disable-forced-complete-modeset`은 PSR, DC 상태, 강제 complete modeset을 끄는 옵션이고, FBC, 파워 게이팅, SAGV와 두 workaround 비트를 끄는 것은 `disable-fbc`, `disable-power-gating`, `disable-sagv`, `disable-chicken-dcpr-workaround`, `disable-rc6-entry-latency-workaround`입니다. 이 브랜치에서 새로 추가한 property는 `igfxpwr` 비트별 이름, `enable-dynamic-fbc`, `enable-fbc-timer-guard`, `enable-pm-lifecycle`, `igfxfbc`, `igfxpwr`이고, 나머지는 experimental README의 기존 이름입니다.
 
 PSR, DC 상태, RC6는 이 브랜치에서 켤 수 없고 Apple 드라이버가 요청한 것을 낮추거나 보고만 하므로 기본값에 포함되지 않습니다.
 
@@ -86,7 +88,7 @@ PSR, DC 상태, RC6는 이 브랜치에서 켤 수 없고 Apple 드라이버가 
 
 전력 측정 방법은 [Manual/MeasuringPower.md](Manual/MeasuringPower.md)를 참고하세요.
 
-Linux i915의 기본값에 맞춰 FBC, 파워 게이팅, SAGV는 `igfxpwr`와 상관없이 항상 켜집니다(Kaby/Coffee/Comet Lake). 끄는 boot-arg는 각각 `-igfxnofbc`, `-igfxnopg`, `-igfxnosagv`이고, IGPU 프로퍼티 `disable-fbc`, `disable-power-gating`, `disable-sagv`(값이 0이 아니면 끔, 0이면 그대로 켜 둠)로도 끌 수 있습니다. `igfxfbc`도 같은 이름의 IGPU 프로퍼티(4바이트 Data)로 줄 수 있고 boot-arg가 우선합니다. `igfxpwr`는 boot-arg 대신 IGPU의 `igfxpwr` 프로퍼티(4바이트 Data, 예: `igfxpwr` = `<02000000>`은 `igfxpwr=2`)로도 줄 수 있고, 둘 다 있으면 boot-arg가 우선합니다. `igfxpwr`는 실험 옵션만 추가하므로 `igfxpwr=0`으로는 더 이상 끌 수 없습니다. 끄는 boot-arg는 `igfxpwr`와 `igfxfbc`보다 우선하며, `-igfxnofbc`가 있으면 `igfxfbc`는 무시됩니다. PSR, DC 상태, RC6는 Apple 드라이버가 요청한 것보다 낮추거나 보고만 할 수 있어서 기본값에 넣지 않았습니다. 컴파일과 실기 검증을 하지 않았습니다. `igfxpwr=1024`는 RC6 자체를 켜지는 않습니다.
+Linux i915의 기본값에 맞춰 FBC, 파워 게이팅, SAGV와 두 workaround 비트(`32768`, `65536`)는 `igfxpwr`와 상관없이 항상 켜집니다(Kaby/Coffee/Comet Lake). 끄는 boot-arg는 각각 `-igfxnofbc`, `-igfxnopg`, `-igfxnosagv`, `-igfxnodcprwa`, `-igfxnorc6wa`이고, IGPU 프로퍼티 `disable-fbc`, `disable-power-gating`, `disable-sagv`, `disable-chicken-dcpr-workaround`, `disable-rc6-entry-latency-workaround`(값이 0이 아니면 끔, 0이면 그대로 켜 둠)로도 끌 수 있습니다. `igfxfbc`도 같은 이름의 IGPU 프로퍼티(4바이트 Data)로 줄 수 있고 boot-arg가 우선합니다. `igfxpwr`는 boot-arg 대신 IGPU의 `igfxpwr` 프로퍼티(4바이트 Data, 예: `igfxpwr` = `<02000000>`은 `igfxpwr=2`)로도 줄 수 있고, 둘 다 있으면 boot-arg가 우선합니다. `igfxpwr`는 실험 옵션만 추가하므로 `igfxpwr=0`으로는 더 이상 끌 수 없습니다. 끄는 boot-arg는 `igfxpwr`와 `igfxfbc`보다 우선하며, `-igfxnofbc`가 있으면 `igfxfbc`는 무시됩니다. PSR, DC 상태, RC6는 Apple 드라이버가 요청한 것보다 낮추거나 보고만 할 수 있어서 기본값에 넣지 않았습니다. 컴파일과 실기 검증을 하지 않았습니다. `igfxpwr=1024`는 RC6 자체를 켜지는 않습니다.
 
 예:
 

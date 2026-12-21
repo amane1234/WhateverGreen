@@ -223,7 +223,16 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 	observe = ObservationBuild && (callbackIGFX->powerOptions & (Diagnose | RequestDynamicFBC)) != 0;
 	frequencyProfile = observe && checkKernelArgument("-igfxfreqprofile");
 	diagnostics = observe || (callbackIGFX->powerOptions & RespectEPP);
-	if (rc6Fix || diagnostics || mode >= 3) {
+	chickenDCPR.value.apply = available && (callbackIGFX->powerOptions & SetChickenDCPR) != 0;
+	rc6Latency.value.apply = available && (callbackIGFX->powerOptions & SetRC6EntryLatency) != 0;
+	chickenDCPR.active = chickenDCPR.value.apply || (observe && available);
+	rc6Latency.active = rc6Latency.value.apply || (observe && available);
+	const bool workarounds = chickenDCPR.active || rc6Latency.active;
+	if (workarounds) {
+		nanoseconds_to_absolutetime(500ULL * 1000 * 1000, &workaroundRetry);
+		nanoseconds_to_absolutetime(10000ULL * 1000 * 1000, &workaroundRecheck);
+	}
+	if (rc6Fix || diagnostics || mode >= 3 || workarounds) {
 		lastWake = reinterpret_cast<const uint64_t *>(patcher.solveSymbol(KernelPatcher::KernelID, "_gIOLastWakeAbsTime"));
 		if (!lastWake)
 			patcher.clearError();
@@ -274,9 +283,9 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 	if (displayPolicy)
 		enabled = true;
 	// Only ever set here, as on master: without -igfxrc6fix or an igfxpwr display policy nothing changes
-	if (rc6Fix || displayPolicy || mode >= 3 || gating || sagv || dmc)
+	if (rc6Fix || displayPolicy || mode >= 3 || gating || sagv || dmc || workarounds)
 		requiresMMIORegistersWriteAccess = true;
-	if (gating || sagv || dmc)
+	if (gating || sagv || dmc || workarounds)
 		enabled = true;
 
 	// Submissions closer together than this mean the GPU is under sustained load
@@ -293,7 +302,7 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 	}
 
 	if (enabled) {
-		if ((mode >= 3 || gtFloorCap || rc6Fix || diagnostics || displayPolicy || gating || sagv || dmc) && info->videoBuiltin && !igpu) {
+		if ((mode >= 3 || gtFloorCap || rc6Fix || diagnostics || displayPolicy || gating || sagv || dmc || workarounds) && info->videoBuiltin && !igpu) {
 			igpu = info->videoBuiltin;
 			igpu->retain();
 		}
@@ -450,8 +459,8 @@ void IGFX::RPSControlPatch::processFramebufferKext(KernelPatcher &patcher, size_
 			dmc = false;
 		}
 	}
-	// The power gating report, the SAGV management and the DMC firmware load ride on the same notification
-	if (mode != 0 || rc6Fix || diagnostics || gating || sagv || dmc) {
+	// The power gating report, the SAGV management, the DMC firmware load and the workaround bits ride on the same notification
+	if (mode != 0 || rc6Fix || diagnostics || gating || sagv || dmc || chickenDCPR.active || rc6Latency.active) {
 		KernelPatcher::RouteRequest routeRequest = {
 			"__ZL15pmNotifyWrapperjjPyPj",
 			wrapPmNotifyWrapper,
@@ -464,6 +473,7 @@ void IGFX::RPSControlPatch::processFramebufferKext(KernelPatcher &patcher, size_
 			mode = 0;
 			sagv = false; // SAGV is managed from this notification
 			dmc = false;
+			chickenDCPR.active = chickenDCPR.value.apply = rc6Latency.active = false;
 			if (rc6LogCall && !orgPmNotifyWrapper) {
 				thread_call_free(static_cast<thread_call_t>(rc6LogCall));
 				rc6LogCall = nullptr;
@@ -515,7 +525,13 @@ void IGFX::RPSControlPatch::processFramebufferKext(KernelPatcher &patcher, size_
 		if (callbackIGFX->powerOptions & ReportLink)
 			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dDDIBuffer);
 	}
-	if (mode < 3 && !gtFloorCap && !rc6Fix && !diagnostics && !displayPolicy && !gating && !sagv && !dmc)
+	// Apple's own writes of the register must not clear the bit again (i915 also sets another bit of it before DC5/DC6)
+	if (chickenDCPR.value.apply && !chickenDCPRRegistered) {
+		chickenDCPRRegistered = true;
+		callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dChickenDCPR);
+	}
+	if (mode < 3 && !gtFloorCap && !rc6Fix && !diagnostics && !displayPolicy && !gating && !sagv && !dmc &&
+		!chickenDCPR.active && !rc6Latency.active)
 		OSSafeReleaseNULL(igpu);
 }
 
@@ -606,6 +622,12 @@ int IGFX::RPSControlPatch::wrapPmNotifyWrapper(unsigned int a0, unsigned int a1,
 		self.manageSAGV();
 	if (self.dmc)
 		self.manageDMC();
+	if (self.chickenDCPR.active) {
+		self.checkWorkaround(self.chickenDCPR);
+		self.reportWorkaround(self.chickenDCPR);
+	}
+	if (self.rc6Latency.active)
+		self.reportWorkaround(self.rc6Latency);
 	if (self.mode == 0 || !freq || ret != 0)
 		return ret;
 	unsigned tier = 2;
@@ -1295,6 +1317,61 @@ void IGFX::RPSControlPatch::reportPowerGating() {
 		SYSLOG(log, "power gating: %s", status);
 		publish("weg-power-gating-status", status);
 	}
+}
+
+// igfxpwr=32768 and 65536: i915 intel_display_gen9_init_clock_gating() and cfl_init_clock_gating() set these bits once at
+// every boot and resume. The key changes with the power generation, a GT reset and the kernel's wake time: without
+// -igfxpmlifecycle the generation alone need not change over a sleep. The display can also lose its registers while it
+// is off and the system stays awake, hence the check every 10 s. No logging here: this also runs in the ForceWake path.
+void IGFX::RPSControlPatch::checkWorkaround(Workaround &wa) {
+	const uint64_t now = mach_absolute_time();
+	const uint64_t wake = lastWake ? __atomic_load_n(lastWake, __ATOMIC_RELAXED) : 0;
+	const auto epoch = callbackIGFX->token();
+	const uint64_t key = (epoch << 16) ^ currentGeneration() ^ (wake * 0x9E3779B97F4A7C15ULL);
+	if (!wa.value.due(now, key))
+		return;
+	uint32_t idle = 0;
+	if (!__atomic_compare_exchange_n(&wa.busy, &idle, 1U, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+		return;
+	auto &read = callbackIGFX->modMMIORegistersReadSupport.orgReadRegister32;
+	auto controller = callbackIGFX->defaultController();
+	if (controller && read && callbackIGFX->modMMIORegistersWriteSupport.orgWriteRegister32 &&
+		callbackIGFX->beginAccess(controller, epoch)) {
+		const bool changed = wa.value.run(now, key, workaroundRetry, workaroundRecheck,
+			[&](uint32_t reg) { return read(controller, reg); },
+			[&](uint32_t reg, uint32_t value) { callbackIGFX->writeRegister32(controller, reg, value); });
+		callbackIGFX->endAccess();
+		if (changed)
+			__atomic_fetch_add(&wa.reports, 1U, __ATOMIC_RELAXED);
+	}
+	__atomic_store_n(&wa.busy, 0U, __ATOMIC_RELEASE);
+}
+
+// Logged from the PM notification, which runs on an ordinary thread
+void IGFX::RPSControlPatch::reportWorkaround(Workaround &wa) {
+	if (__atomic_load_n(&wa.reports, __ATOMIC_RELAXED) == __atomic_load_n(&wa.reported, __ATOMIC_RELAXED))
+		return;
+	uint32_t idle = 0;
+	if (!__atomic_compare_exchange_n(&wa.busy, &idle, 1U, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+		return;
+	__atomic_store_n(&wa.reported, __atomic_load_n(&wa.reports, __ATOMIC_RELAXED), __ATOMIC_RELAXED);
+	const uint32_t state = wa.value.state, before = wa.value.before, after = wa.value.after, writes = wa.value.writes;
+	__atomic_store_n(&wa.busy, 0U, __ATOMIC_RELEASE);
+	static const char * const text[] {
+		"not read yet", "waiting: the register is unreadable", "already set by Apple's driver or the firmware",
+		"not set, reported only", "set by WhateverGreen", "skipped: the register does not take the write"
+	};
+	// A bit that something keeps clearing would otherwise fill the log
+	if (wa.logged < 16) {
+		++wa.logged;
+		SYSLOG(log, "%s: %s (0x%x: 0x%x -> 0x%x, %u writes)", wa.name, text[state], wa.value.reg, before, after, writes);
+	}
+	publish(wa.property, text[state]);
+}
+
+// Passes Apple's write of GEN8_CHICKEN_DCPR_1 through with MASK_WAKEMEM set
+void IGFX::RPSControlPatch::keepChickenDCPR(void *controller, uint32_t address, uint32_t value) {
+	callbackIGFX->writeRegister32(controller, address, value | callbackIGFX->modRPSControlPatch.chickenDCPR.value.bit);
 }
 
 // igfxpwr=16: the framebuffer enables PSR1/PSR2 with bit 31 of EDP_PSR_CTL/EDP_PSR2_CTL. Clearing it keeps
@@ -2212,6 +2289,9 @@ void IGFX::RPSControlPatch::wakeRequest(bool set, uint32_t domains, uint32_t con
 	// the driver holds the domain, as it does for its own accesses to the same range
 	if (set && gating)
 		tryPowerGating();
+	// FBC_LLC_READ_CTRL (0x9044) is in the same range (i915 __gen9_fw_ranges: 0x8d00-0x93ff)
+	if (set && rc6Latency.active)
+		checkWorkaround(rc6Latency);
 #ifdef DEBUG
 	if (!set && observe && callbackIGFX->modMMIORegistersReadSupport.orgReadRegister32) {
 		auto controller = callbackIGFX->defaultController();

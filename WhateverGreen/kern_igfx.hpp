@@ -12,6 +12,7 @@
 #include "kern_igfx_lspcon.hpp"
 #include "kern_igfx_backlight.hpp"
 #include "kern_igfx_rpsgov.hpp"
+#include "kern_igfx_regbit.hpp"
 
 #include <Headers/kern_patcher.hpp>
 #include <Headers/kern_devinfo.hpp>
@@ -257,13 +258,15 @@ private:
 		ReportSAGV = 2048, ReportLink = 4096, ManageSAGV = 8192,
 		// Manage SAGV even when the framebuffer writes the SAGV control itself (implies ManageSAGV)
 		ForceSAGV = 16384,
-		AllPowerOptions = 32767,
-		// Always on, as in Linux i915 (FBC is a Gen9+ default): FBC, coarse power gating and SAGV.
-		// -igfxnofbc, -igfxnopg and -igfxnosagv turn them off
-		DefaultPowerOptions = RequestFBC | PowerGating | ManageSAGV
+		// i915 workaround bits: WaEnableChickenDCPR (GEN8_CHICKEN_DCPR_1) and WAC6entrylatency (FBC_LLC_READ_CTRL)
+		SetChickenDCPR = 32768, SetRC6EntryLatency = 65536,
+		AllPowerOptions = 131071,
+		// Always on, as in Linux i915 (FBC is a Gen9+ default): FBC, coarse power gating, SAGV and the two workaround bits.
+		// -igfxnofbc, -igfxnopg, -igfxnosagv, -igfxnodcprwa and -igfxnorc6wa turn them off
+		DefaultPowerOptions = RequestFBC | PowerGating | ManageSAGV | SetChickenDCPR | SetRC6EntryLatency
 	};
 	bool powerDefaulted {false}; // coarse power gating is on only because it is a default, not because igfxpwr asked
-	uint32_t powerDisabled {0}; // PowerOption bits switched off by -igfxnofbc, -igfxnopg, -igfxnosagv
+	uint32_t powerDisabled {0}; // PowerOption bits switched off by -igfxnofbc, -igfxnopg, -igfxnosagv, -igfxnodcprwa, -igfxnorc6wa
 	/**
 	 *  Observation and measurement exist only in DEBUG builds: igfxpwr bits 1 and 256, igfxrpsc=3,
 	 *  -igfxfreqprofile, the -igfxrc6fix report and the lifecycle and FBC wake diagnostics. A Release
@@ -1731,6 +1734,26 @@ private:
 		const char *programPowerGating(void *controller);
 		void tryPowerGating();
 		void reportPowerGating();
+		// igfxpwr=32768 and 65536: two bits i915 sets on every Kaby, Coffee and Comet Lake, on by default. The first is a display
+		// register, checked from the PM notification; the second is in the blitter ForceWake range, checked while the
+		// driver holds that domain. When switched off, igfxpwr=1 (Debug) still reads and reports them.
+		struct Workaround {
+			const char *name, *property;
+			RegisterBit value;
+			bool active {false};
+			uint32_t busy {0}, reports {0}, reported {0}, logged {0};
+			constexpr Workaround(const char *name, const char *property, uint32_t reg, uint32_t bit) :
+				name(name), property(property), value(reg, bit) {}
+		};
+		static constexpr uint32_t ChickenDCPR1 = 0x46430, FBCLLCReadControl = 0x9044;
+		Workaround chickenDCPR {"WaEnableChickenDCPR", "weg-wa-chicken-dcpr", ChickenDCPR1, 1U << 13}; // MASK_WAKEMEM
+		Workaround rc6Latency {"WAC6entrylatency", "weg-wa-rc6-entry-latency", FBCLLCReadControl, 1U << 30}; // FBC_LLC_FULLY_OPEN
+		bool chickenDCPRRegistered {false};
+		uint64_t workaroundRetry {0}, workaroundRecheck {0};
+		void checkWorkaround(Workaround &wa);
+		void reportWorkaround(Workaround &wa);
+		static void keepChickenDCPR(void *controller, uint32_t address, uint32_t value);
+		MMIOWriteInjectionDescriptor dChickenDCPR {ChickenDCPR1, keepChickenDCPR};
 		static void filterPSR(void *controller, uint32_t address, uint32_t value);
 		// Debug observation (igfxpwr=1): how often the framebuffer wrote each DC_STATE_EN request (bits 1:0) and the last full value
 		uint32_t dcApple[4] {}, dcAppleLast {UINT32_MAX};
@@ -1792,7 +1815,7 @@ private:
 			__atomic_fetch_add(&resetRequests, 1U, __ATOMIC_RELAXED);
 			__atomic_fetch_add(&resetGeneration, 1U, __ATOMIC_ACQ_REL);
 		}
-		bool wantsWakeHook() const { return observe || mode >= 3 || gating; }
+		bool wantsWakeHook() const { return observe || mode >= 3 || gating || rc6Latency.active; }
 		void wakeRequest(bool set, uint32_t domains, uint32_t context);
 		uint32_t lastGTReleaseAck {UINT32_MAX};
 		void observeFrequency(uint32_t value, uint32_t generation);

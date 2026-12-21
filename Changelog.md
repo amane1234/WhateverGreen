@@ -1,6 +1,7 @@
  WhateverGreen Changelog
 =======================
 #### v1.7.1
+- Added `igfxpwr=32768` and `igfxpwr=65536`, on by default for Kaby, Coffee and Comet Lake: set the two bits i915 sets as WaEnableChickenDCPR (0x46430 bit 13) and WAC6entrylatency (0x9044 bit 30) when they are clear, again after a wake or GT reset. `-igfxnodcprwa` (`disable-chicken-dcpr-workaround`) and `-igfxnorc6wa` (`disable-rc6-entry-latency-workaround`) turn them off. Debug builds publish `weg-wa-chicken-dcpr` and `weg-wa-rc6-entry-latency`
 - Documented that DC6 needs a deep package C-state: an unused PCIe device (Realtek RTS525A card reader on a MacBookPro16,3) kept the package in C3 and DC5 never became DC6
 - Debug builds with `igfxpwr=1` publish the display power well registers (`weg-pwr-well`, `weg-pwr-well-raw`, `weg-pwr-well-dc-allowed`)
 - `-igfxdmc` also sets DC_STATE_DEBUG (MASK_CORES | MASK_MEMORY_UP) once per wake when the DMC firmware is already there; Debug builds publish it as `weg-dc-state-debug`

@@ -22,7 +22,7 @@ env:
 
 jobs:
   unit-tests:
-    name: Unit tests (RPSGovernor)
+    name: Unit tests
     runs-on: macos-latest
     timeout-minutes: 10
     steps:
@@ -31,6 +31,8 @@ jobs:
         run: |
           clang++ -std=c++17 -Wall -Wextra -fsanitize=address,undefined Tests/RPSGovernor/rpsgov_test.cpp -o rpsgov_test
           ./rpsgov_test
+          clang++ -std=c++17 -Wall -Wextra -fsanitize=address,undefined Tests/RegisterBit/regbit_test.cpp -o regbit_test
+          ./regbit_test
 
   build:
     name: Build (${{ matrix.configuration }})
