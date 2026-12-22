@@ -177,7 +177,7 @@ void IGFX::RPSControlPatch::unpublish(const char *key) {
 void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 	uint32_t rpsc = 0;
 	if (PE_parse_boot_argn("igfxrpsc", &rpsc, sizeof(rpsc)) ||
-		WIOKit::getOSDataValue(info->videoBuiltin, "rps-control", rpsc)) {
+		(info->videoBuiltin && WIOKit::getOSDataValue(info->videoBuiltin, "rps-control", rpsc))) {
 		// The measure-only mode 3 is observation: Release builds leave the driver alone
 		if (!ObservationBuild && rpsc == 3) {
 			SYSLOG(log, "igfxrpsc=3 only measures and exists in Debug builds, the option is ignored");
@@ -295,7 +295,7 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 	// otherwise. igfxgtfloor=MHz caps it; any value at or below the hardware minimum (RPn) gives RPn.
 	uint32_t floorMHz = 0;
 	if (available && (PE_parse_boot_argn("igfxgtfloor", &floorMHz, sizeof(floorMHz)) ||
-		WIOKit::getOSDataValue(info->videoBuiltin, "gt-floor-freq", floorMHz)) && floorMHz > 0) {
+		(info->videoBuiltin && WIOKit::getOSDataValue(info->videoBuiltin, "gt-floor-freq", floorMHz))) && floorMHz > 0) {
 		gtFloorCap = min(floorMHz / 50 + static_cast<uint32_t>(floorMHz % 50 != 0), 255U);
 		enabled = true;
 		DBGLOG(log, "GT floor capped at %u MHz", gtFloorCap * 50);
