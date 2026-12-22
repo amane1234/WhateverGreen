@@ -1,14 +1,22 @@
 # WhateverGreen – `igfxfbc` (FBC / Dynamic FBC 강제 활성화)
 
-이 브랜치(`force-fbc-bootarg`)는 WhateverGreen `experimental` 브랜치에 boot-arg `igfxfbc`를 추가한 실험용 버전입니다.
+이 브랜치(`Personal-(UHD-620)`)는 WhateverGreen `experimental` 브랜치에 boot-arg `igfxfbc`를 추가한 실험용 버전입니다.
 Intel 내장 GPU의 **FBC(Frame Buffer Compression)** 와 **동적 FBC(Dynamic FBC)** 를, 기존의 안전장치가 꺼 버리더라도 강제로 켜 둡니다.
 
 > **실험용입니다.** stolen memory(DVMT)가 모자란 상태에서 강제하면 화면이 깨지거나 커널 패닉이 날 수 있습니다.
-> 동적 FBC는 이전 테스트에서 패닉이 보고된 경로입니다. 이 브랜치는 빌드와 실기기 테스트를 거치지 않았습니다.
+> 동적 FBC는 이전 테스트에서 패닉이 보고된 경로입니다. 실기기에서는 일부 기능만 확인했고, FBC 강제는 실기 확인 기록이 없습니다([확인 범위](#확인-범위)).
 
 ## 기본값 정리
 
-이 브랜치에서 아무 boot-arg도 주지 않았을 때의 상태입니다. 코드와 문서를 읽고 정리한 것이며 빌드와 실기 검증은 하지 않았습니다.
+이 브랜치에서 아무 boot-arg도 주지 않았을 때의 상태입니다. 코드와 문서를 읽고 정리한 것입니다. 실기에서 확인한 범위는 아래와 같습니다.
+
+### 확인 범위
+
+- Debug/Release 빌드를 했습니다.
+- Kaby/Comet Lake 노트북(Debug 빌드)에서 파워 게이팅이 켜지는 것과 프레임버퍼가 SAGV를 직접 제어하는 것을 확인했습니다.
+- PSR/eDP 보고는 PSR을 지원하지 않는 eDP 1.2 패널의 노트북에서 확인했습니다.
+- Comet Lake-U MacBookPro16,3에서 DC5/DC6 진입 횟수를 확인했습니다.
+- FBC 강제, 두 workaround 비트, 이후의 SAGV·깨우기 수정은 실기 확인 기록이 없습니다. 절전 효과는 측정하지 않았습니다.
 
 ### 기본으로 켜져 있음
 
@@ -88,7 +96,7 @@ PSR, DC 상태, RC6는 이 브랜치에서 켤 수 없고 Apple 드라이버가 
 
 전력 측정 방법은 [Manual/MeasuringPower.md](Manual/MeasuringPower.md)를 참고하세요.
 
-Linux i915의 기본값에 맞춰 FBC, 파워 게이팅, SAGV와 두 workaround 비트(`32768`, `65536`)는 `igfxpwr`와 상관없이 항상 켜집니다(Kaby/Coffee/Comet Lake). 끄는 boot-arg는 각각 `-igfxnofbc`, `-igfxnopg`, `-igfxnosagv`, `-igfxnodcprwa`, `-igfxnorc6wa`이고, IGPU 프로퍼티 `disable-fbc`, `disable-power-gating`, `disable-sagv`, `disable-chicken-dcpr-workaround`, `disable-rc6-entry-latency-workaround`(값이 0이 아니면 끔, 0이면 그대로 켜 둠)로도 끌 수 있습니다. `igfxfbc`도 같은 이름의 IGPU 프로퍼티(4바이트 Data)로 줄 수 있고 boot-arg가 우선합니다. `igfxpwr`는 boot-arg 대신 IGPU의 `igfxpwr` 프로퍼티(4바이트 Data, 예: `igfxpwr` = `<02000000>`은 `igfxpwr=2`)로도 줄 수 있고, 둘 다 있으면 boot-arg가 우선합니다. `igfxpwr`는 실험 옵션만 추가하므로 `igfxpwr=0`으로는 더 이상 끌 수 없습니다. 끄는 boot-arg는 `igfxpwr`와 `igfxfbc`보다 우선하며, `-igfxnofbc`가 있으면 `igfxfbc`는 무시됩니다. PSR, DC 상태, RC6는 Apple 드라이버가 요청한 것보다 낮추거나 보고만 할 수 있어서 기본값에 넣지 않았습니다. 컴파일과 실기 검증을 하지 않았습니다. `igfxpwr=1024`는 RC6 자체를 켜지는 않습니다.
+Linux i915의 기본값에 맞춰 FBC, 파워 게이팅, SAGV와 두 workaround 비트(`32768`, `65536`)는 `igfxpwr`와 상관없이 항상 켜집니다(Kaby/Coffee/Comet Lake). 끄는 boot-arg는 각각 `-igfxnofbc`, `-igfxnopg`, `-igfxnosagv`, `-igfxnodcprwa`, `-igfxnorc6wa`이고, IGPU 프로퍼티 `disable-fbc`, `disable-power-gating`, `disable-sagv`, `disable-chicken-dcpr-workaround`, `disable-rc6-entry-latency-workaround`(값이 0이 아니면 끔, 0이면 그대로 켜 둠)로도 끌 수 있습니다. `igfxfbc`도 같은 이름의 IGPU 프로퍼티(4바이트 Data)로 줄 수 있고 boot-arg가 우선합니다. `igfxpwr`는 boot-arg 대신 IGPU의 `igfxpwr` 프로퍼티(4바이트 Data, 예: `igfxpwr` = `<02000000>`은 `igfxpwr=2`)로도 줄 수 있고, 둘 다 있으면 boot-arg가 우선합니다. `igfxpwr`는 실험 옵션만 추가하므로 `igfxpwr=0`으로는 더 이상 끌 수 없습니다. 끄는 boot-arg는 `igfxpwr`와 `igfxfbc`보다 우선하며, `-igfxnofbc`가 있으면 `igfxfbc`는 무시됩니다. PSR, DC 상태, RC6는 Apple 드라이버가 요청한 것보다 낮추거나 보고만 할 수 있어서 기본값에 넣지 않았습니다. 실기에서 확인한 범위는 [확인 범위](#확인-범위)를 참고하세요. `igfxpwr=1024`는 RC6 자체를 켜지는 않습니다.
 
 예:
 

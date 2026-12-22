@@ -1259,7 +1259,7 @@ void IGFX::RPSControlPatch::sampleTelemetry(void *controller) {
 }
 
 // igfxpwr=1024: i915 gen9_enable_rc6 turns coarse power gating on right after RC6. Apple's driver programs RC6
-// itself; this adds GEN9_PG_ENABLE only where Apple left it off (on by default; igfxpwr=0 turns it off). It never turns RC6 on: without it the idle
+// itself; this adds GEN9_PG_ENABLE only where Apple left it off (on by default; only -igfxnopg or disable-power-gating turns it off). It never turns RC6 on: without it the idle
 // hysteresis the wells need is not configured. Runs while the driver holds the blitter ForceWake domain.
 const char *IGFX::RPSControlPatch::programPowerGating(void *controller) {
 	auto &s = *callbackIGFX;

@@ -563,8 +563,8 @@ constexpr uint32_t PlaneSize = 0x70190;         // PLANE_SIZE
 constexpr uint32_t PlaneSurface = 0x7019C;      // PLANE_SURF
 constexpr uint32_t PipeFrameCount = 0x70040;    // PIPE_FRMCOUNT_G4X(PIPE_A)
 constexpr uint32_t FBCEnable = 1U << 31;
-// WaFbcNukeOnHostModify (bit 23) and WaFbcHighMemBwCorruptionAvoidance (bit 8): skl, kbl, cfl
-constexpr uint32_t FBCChickenWorkarounds = 0x800100;
+// WaFbcNukeOnHostModify (bit 23): skl, kbl, cfl. Bit 8 (WaFbcHighMemBwCorruptionAvoidance) is skl/bxt only in i915
+constexpr uint32_t FBCChickenWorkarounds = 0x800000;
 // WaFbcWakeMemOn (bit 31) and WaFbcTurnOffFbcWatermark (bit 15): skl, kbl, cfl
 constexpr uint32_t ArbiterWorkarounds = 0x80008000;
 // AppleIntelFramebufferController 24H232: memory slots of 0x28 bytes (+0 type, +4 offset, +0x18 first page
