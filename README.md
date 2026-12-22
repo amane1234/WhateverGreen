@@ -1,147 +1,236 @@
-# WhateverGreen – `igfxfbc` (FBC / Dynamic FBC 강제 활성화)
+WhateverGreen
+=============
 
-이 브랜치(`Personal-(UHD-620)`)는 WhateverGreen `experimental` 브랜치에 boot-arg `igfxfbc`를 추가한 실험용 버전입니다.
-Intel 내장 GPU의 **FBC(Frame Buffer Compression)** 와 **동적 FBC(Dynamic FBC)** 를, 기존의 안전장치가 꺼 버리더라도 강제로 켜 둡니다.
+[![Build Status](https://github.com/amane1234/WhateverGreen/actions/workflows/main.yml/badge.svg?branch=master)](https://github.com/amane1234/WhateverGreen/actions)
 
-> **실험용입니다.** stolen memory(DVMT)가 모자란 상태에서 강제하면 화면이 깨지거나 커널 패닉이 날 수 있습니다.
-> 동적 FBC는 이전 테스트에서 패닉이 보고된 경로입니다. 실기기에서는 일부 기능만 확인했고, FBC 강제는 실기 확인 기록이 없습니다([확인 범위](#확인-범위)).
+[Lilu](https://github.com/acidanthera/Lilu) plugin providing patches to select GPUs on macOS. Requires Lilu 1.5.6 or newer.
 
-## 기본값 정리
+This is a fork of [acidanthera/WhateverGreen](https://github.com/acidanthera/WhateverGreen) with experimental power management options for Intel Kaby Lake, Coffee Lake and Comet Lake graphics. **Every option the fork adds is off by default.**
 
-이 브랜치에서 아무 boot-arg도 주지 않았을 때의 상태입니다. 코드와 문서를 읽고 정리한 것입니다. 실기에서 확인한 범위는 아래와 같습니다.
+> **Experimental.** The added options can corrupt the display, leave the screen black or panic the kernel. Keep a bootable copy of your EFI and add one option per boot.
 
-### 확인 범위
+#### Features
 
-- Debug/Release 빌드를 했습니다.
-- Kaby/Comet Lake 노트북(Debug 빌드)에서 파워 게이팅이 켜지는 것과 프레임버퍼가 SAGV를 직접 제어하는 것을 확인했습니다.
-- PSR/eDP 보고는 PSR을 지원하지 않는 eDP 1.2 패널의 노트북에서 확인했습니다.
-- Comet Lake-U MacBookPro16,3에서 DC5/DC6 진입 횟수를 확인했습니다.
-- DRRS는 MacBookPro16,3(60/48Hz 패널, Debug 빌드)에서 유휴 시 48Hz, 화면 갱신 시 60Hz, S3 복귀 뒤 재개를 확인했습니다. 해상도 변경과 장시간 사용은 확인하지 않았습니다.
-- FBC 강제, 두 workaround 비트, 이후의 SAGV·깨우기 수정은 실기 확인 기록이 없습니다. 절전 효과는 측정하지 않았습니다.
+- Fixes boot to black screen on AMD and NVIDIA
+- Fixes sleep wake to black screen on AMD
+- Fixes boot screen distortion in certain cases
+- Fixes transmitter/encoder in autodetected connectors for multimonitor support (`-raddvi`)
+- Fixes HD 7730/7750/7770/R7 250/R7 250X initialisation (`radpg=15`)
+- Allows tuning of aty_config, aty_properties, cail_properties via ACPI
+- Allows enforcing 24-bit mode on unsupported displays (`-rad24`)
+- Allows booting without video acceleration (`-radvesa`)
+- Allows automatically setting GPU model name or providing it manually for RadeonFramebuffer
+- Allows specifying custom connectors via device properties for RadeonFramebuffer
+- Allows tuning autodetected connector priority via device properties (HD 7xxx or newer)
+- Fixes an issue in AppleGraphicsDevicePolicy.kext so that we could use a MacPro6,1 board-id/model combination,  without the usual hang with a black screen. [Patching AppleGraphicsDevicePolicy.kext](https://pikeralpha.wordpress.com/2015/11/23/patching-applegraphicsdevicepolicy-kext)
+- Modifies macOS to recognize NVIDIA's web drivers as platform binaries. This resolves the issue with transparent windows without content, which appear for applications that use Metal and have Library Validation enabled. Common affected applications are iBooks and Little Snitch Network Monitor, though this patch is universal and fixes them all. [NVWebDriverLibValFix](https://github.com/mologie/NVWebDriverLibValFix)
+- Injects IOVARendererID into GPU properties (required for Shiki-based solution for non-freezing Intel and/or any discrete GPU)
+- For Intel HD digital audio HDMI, DP, Digital DVI (Patches connector-type DP -> HDMI)
+- Fixes NVIDIA GPU interface stuttering on 10.13 (official and web drivers)
+- Fixes the kernel panic caused by an invalid link rate reported by DPCD on some laptops with Intel IGPU.
+- Fixes the infinite loop on establishing Intel HDMI connections with a higher pixel clock rate on Skylake, Kaby Lake and Coffee Lake platforms.
+- Implements the driver support for onboard LSPCON chips to enable DisplayPort to HDMI 2.0 output on some platforms with Intel IGPU.
+- Enforces complete modeset on non-built-in displays on Kaby Lake and newer to fix booting to black screen.
+- Allows non-supported cards to use HW video encoder (`-radcodec`)
+- Fixes choppy video playback on Intel Kaby Lake and newer.
+- Fixes black screen on Intel HD since 10.15.5.
+- Adds workaround for rare force wake timeout panics on Intel KBL and CFL.
+- Supports all valid Core Display Clock (CDCLK) freqencies on Intel ICL platforms.
+- Fixes the kernel panic caused by an incorrectly calculated amount of DVMT pre-allocated memory on Intel ICL platforms.
+- Makes brightness transitions smoother on Intel IVB+ platforms.
+- Fixes the short period garbled screen issue after the system boots on Intel ICL platforms.
+- Fixes the PWM backlight control of the built-in display that is directly wired to AMD Radeon RX 5000 series graphic cards.
+- Fixes the freeze during iGPU initialization that may occur on certain laptops such as Chromebooks on macOS 10.15 and later.
 
-### 기본으로 켜져 있음
+Optional features of this fork, all off by default:
 
-| 기능 | 대상 | 끄는 방법 |
-| --- | --- | --- |
-| FBC (`igfxpwr=2`에 해당) | Kaby/Coffee/Comet Lake | `-igfxnofbc` 또는 `disable-fbc` |
-| 파워 게이팅 (`1024`) | Kaby/Coffee/Comet Lake. Apple 드라이버가 RC6를 켠 경우에 한하고, Apple GuC 사용 시 동작하지 않음 | `-igfxnopg` 또는 `disable-power-gating` |
-| SAGV (`8192`) | Kaby/Coffee/Comet Lake | `-igfxnosagv` 또는 `disable-sagv` |
-| WaEnableChickenDCPR (`32768`): `0x46430` 비트 13이 꺼져 있으면 켬 | Kaby/Coffee/Comet Lake | `-igfxnodcprwa` 또는 `disable-chicken-dcpr-workaround` |
-| WAC6entrylatency (`65536`): `0x9044` 비트 30이 꺼져 있으면 켬 | Kaby/Coffee/Comet Lake | `-igfxnorc6wa` 또는 `disable-rc6-entry-latency-workaround` |
-| 하이버네이트 디스플레이 사이클 (`-igfxs4cycle`) | Skylake 이상 | `-igfxnos4fix` |
-| DP→HDMI 커넥터 패치(디지털 오디오) | Sandy Bridge 이상, 프레임버퍼 패치를 직접 하지 않을 때 | `-igfxnohdmi` 또는 `disable-hdmi-patches` |
-| 외부 디스플레이 complete modeset | Kaby Lake 이상 (Skylake는 `igfxfcms=1`을 줘야 함) | `igfxfcms`로 조정, `igfxpwr=128`로 끔 |
-| ForceWake 타임아웃 우회 | Kaby/Coffee Lake | — |
-| WhateverGreen 자체 | macOS 26까지 | `-wegoff` (그 이후 버전은 `-wegbeta`가 있어야 켜짐) |
+- Frame buffer compression (FBC), dynamic FBC and FBC supervision on Intel KBL, CFL and CML.
+- Coarse render/media power gating, SAGV and two Linux i915 workaround bits.
+- Lower refresh rate of the internal panel while the screen is still (DRRS).
+- DMC firmware loading for DC5/DC6.
+- Additional RPS control modes, a lower GT frequency floor and dynamic CDCLK.
+- Display sleep and wake after a wake from hibernation to fix a black screen.
 
-- 앞의 다섯 가지(FBC, 파워 게이팅, SAGV, 두 workaround 비트)는 `igfxpwr` 값과 상관없이 켜지며, `igfxpwr=0`으로는 끌 수 없습니다.
-- Release 빌드에서는 `weg-*` IORegistry 속성과 igfx 정보 로그가 나오지 않습니다(Debug 빌드에서만 나옴). 실패 로그는 남습니다.
+#### Tested hardware
 
-### 기본으로 꺼져 있음 (직접 켜야 함)
+- Debug and Release builds compile.
+- Coarse power gating, and a framebuffer that controls SAGV by itself, were observed on Kaby/Comet Lake laptops (Debug build).
+- PSR/eDP reporting was checked on a laptop with an eDP 1.2 panel without PSR.
+- DC5/DC6 entry counters were checked on a Comet Lake-U MacBookPro16,3.
+- DRRS was checked on a MacBookPro16,3 with a 60/48 Hz panel (Debug build): 48 Hz when idle, 60 Hz while the screen updates, and it resumes after S3. Mode changes and long use are not checked.
+- Forced FBC (`igfxfbc`), the two workaround bits and the later SAGV and wake fixes have not been checked on hardware. Power savings have not been measured.
 
-device property는 IGPU 디바이스에 넣습니다. 켜고 끄는 항목(`enable-*`, `disable-*`, `report-*` 등 이름 property 전부)은 값이 0이면 꺼지고 0이 아닌 값이면 켜집니다. 값 없이 키만 있는 빈 Data는 켜짐으로 봅니다. Data는 길이와 상관없이 바이트 하나라도 0이 아니면 켜짐이므로 `<01>`이나 `<01000000>`을 쓰면 됩니다. 숫자를 받는 항목(`igfxpwr`, `igfxfbc`, `rps-control`, `gt-floor-freq`, `igfxfw`)은 길이가 정확히 4바이트인 Data(리틀 엔디언, 예: 2는 `<02000000>`)만 읽습니다. Number 타입은 읽지 못합니다. boot-arg와 property가 둘 다 있으면 boot-arg가 우선합니다.
+#### Documentation
 
-| 옵션 | IGPU device property | 내용 |
-| --- | --- | --- |
-| `igfxfbc=1`, `igfxfbc=2` | `igfxfbc` (숫자 1 또는 2) | FBC / 동적 FBC를 안전장치와 무관하게 강제. 기본 FBC와 달리 안전장치가 걸려도 끄지 않음 |
-| `-igfxdynfbc` | `enable-dynamic-fbc` | 동적 FBC 요청 (`igfxpwr=2`와 함께) |
-| `-igfxfbctimerguard` | `enable-fbc-timer-guard` | FBC 타이머 보호 |
-| `-igfxpmlifecycle` | `enable-pm-lifecycle` | 전원 상태 추적과 FBC 검증 (24H232 CFL) |
-| `-igfxdrrs` | `enable-drrs` | 내장 패널이 1초 동안 그대로면 EDID의 낮은 주사율(예: 60→48Hz)로 낮춤. 꺼져 있음([확인 범위](#확인-범위)) |
-| `igfxpwr=4` | `enable-dynamic-cdclk` | 동적 CDCLK 요청 |
-| `igfxpwr=8` | `enable-epp-boost` | CPU의 HWP EPP를 부스트에 반영 |
-| `igfxpwr=16`, `32`, `64` | `disable-psr`, `limit-dc5`, `disable-dc-states` | PSR 끔, DC 상태를 DC5로 제한, DC5/DC6 끔 |
-| `igfxpwr=128` | `disable-forced-complete-modeset` | 강제 complete modeset 끔 |
-| `igfxpwr=512`, `2048`, `4096` | `report-psr`, `report-sagv`, `report-edp-link` | PSR/eDP 보고, SAGV 쓰기 로그, eDP 링크 로그 (아무것도 바꾸지 않음) |
-| `igfxpwr=16384` | `force-sagv-management` | 프레임버퍼가 SAGV 제어를 써도 계속 관리 |
-| `igfxpwr=1`, `256` | `enable-power-diagnose`, `enable-dynamic-fbc-observation` | 관측/진단. Debug 빌드에서만 동작 |
-| `igfxrpsc=1`~`6` | `rps-control` (숫자) | RPS 제어(GPU 주파수 부스트/정책). `5`와 `6`은 전원 상태가 필요합니다. 데스크톱 SMBIOS에서 배터리 정보가 없으면 외부 전원으로 보고, 노트북 SMBIOS에서 없으면(배터리 드라이버 없음) Apple 드라이버에 맡깁니다 |
-| `igfxgtfloor=MHz` | `gt-floor-freq` (MHz 숫자) | Apple GuC 사용 시 최소 GPU 주파수 하한 낮춤 |
-| `-igfxrc6fix` | `enable-rc6-fix` | RC6 설정 보고 (Debug 빌드에서만 동작) |
-| `-igfxbls` | `enable-backlight-smoother` | 백라이트 부드럽게 |
-| `-igfxblr` | `enable-backlight-registers-fix` | 백라이트 레지스터 수정 |
-| `-igfxblt` | `enable-backlight-registers-alternative-fix` | 백라이트 대체 수정 |
-| `-igfxmlr` | `enable-dpcd-max-link-rate-fix` | DPCD 최대 링크 속도 수정 |
-| `-igfxmpc` | `enable-max-pixel-clock-override`, `max-pixel-clock-frequency` | 최대 픽셀 클럭 상향 |
-| `-igfxdvmt` | `enable-dvmt-calc-fix` | DVMT 계산 수정 (Ice Lake) |
-| `-igfxcdc` | `enable-cdclk-frequency-fix` | CDCLK 주파수 수정 (Ice Lake) |
-| `-igfxdbeo` | `enable-dbuf-early-optimizer` | DBUF 수정 (Ice Lake 이상) |
-| `-igfxhdmidivs` | `enable-hdmi-dividers-fix` | 고픽셀클럭 HDMI 연결 루프 수정 |
-| `-igfxlspcon` | `enable-lspcon-support` | LSPCON 지원 |
-| `igfxfw=2` | `igfxfw` (숫자 2) | Apple GuC 펌웨어 강제 로드 |
-| `-igfxdmc` | `enable-dmc-load` (값이 0이 아니면 켬), 파일 경로는 `dmc-firmware-path`(문자열) | **꺼져 있습니다.** DMC 펌웨어(DC5/DC6를 실행하는 칩 내부 펌웨어)가 없을 때 파일에서 올립니다. `Manual/IntelPowerExperiments.md`의 DMC firmware 항목 참고 |
-| `dc6config=0`~`3` (Apple의 boot-arg) | `dc6config` (4바이트 Data, 예: `<00000000>`) | Apple 프레임버퍼가 읽는 DC6 설정. 기본값이 3이라 `3`을 주면 달라지는 것이 없습니다. boot-arg가 있으면 boot-arg가 우선하고, 3보다 큰 값은 Apple 코드가 3으로 바꿉니다. 값별 동작은 `Manual/IntelPowerExperiments.md`의 dc6config 항목에 있습니다(macOS 15.8.2의 KBL 프레임버퍼를 읽어 추정한 것). |
+Read [FAQs](./Manual/) and avoid asking any questions. No support is provided for the time being.
 
-`igfxpwr` 숫자 property(비트마스크)도 계속 쓸 수 있고, 위의 이름 property와 합쳐집니다. 이름 property는 값이 0이 아니면 켜지고 0이면 꺼집니다. `disable-psr`, `disable-dc-states`, `disable-forced-complete-modeset`은 PSR, DC 상태, 강제 complete modeset을 끄는 옵션이고, FBC, 파워 게이팅, SAGV와 두 workaround 비트를 끄는 것은 `disable-fbc`, `disable-power-gating`, `disable-sagv`, `disable-chicken-dcpr-workaround`, `disable-rc6-entry-latency-workaround`입니다. 이 브랜치에서 새로 추가한 property는 `igfxpwr` 비트별 이름, `enable-dynamic-fbc`, `enable-fbc-timer-guard`, `enable-pm-lifecycle`, `igfxfbc`, `igfxpwr`이고, 나머지는 experimental README의 기존 이름입니다.
+The options of this fork are described in detail in [IntelPowerExperiments](./Manual/IntelPowerExperiments.md). To measure their effect on power draw, see [MeasuringPower](./Manual/MeasuringPower.md) (Korean).
 
-PSR, DC 상태, RC6는 이 브랜치에서 켤 수 없고 Apple 드라이버가 요청한 것을 낮추거나 보고만 하므로 기본값에 포함되지 않습니다.
+#### Boot arguments
 
-## boot-arg
+##### Global
 
-| boot-arg | 동작 |
-| --- | --- |
-| `igfxfbc=1` | FBC를 강제합니다. |
-| `igfxfbc=2` | FBC와 동적 FBC를 모두 강제합니다. |
+| Boot argument 	| DeviceProperties 	| Description 	|
+|---	|---	|---	|
+| `-cdfon` 			  | `enable-hdmi20`  | Enable HDMI 2.0 patches on iGPU and dGPU (Not implemented for macOS 11+)  |
+| `-wegbeta` 		  | N/A 	| Enable WhateverGreen on unsupported macOS versions (26 and below are enabled by default) 	|
+| `-wegdbg` 		  | N/A 	| Enable debug printing (available in DEBUG binaries) 	|
+| `-wegoff` 		  | N/A 	| Disable WhateverGreen 	|
 
-- 지원 세대: Kaby Lake, Coffee Lake, Comet Lake (그 외에서는 무시됩니다).
-- 그 외의 값(`0` 제외)은 로그를 남기고 무시합니다.
-- `igfxpwr=2`(FBC 요청)를 함께 줄 필요는 없습니다. `igfxfbc`가 이를 포함합니다.
-- 동적 FBC는 `-igfxfbctimerguard`(FBC 타이머 보호)와 같이 쓰는 것을 권장합니다.
+##### Switch GPU
 
-### 절전 실험 옵션 (`igfxpwr`)
+| Boot argument 	| DeviceProperties 	| Description 	|
+|---	|---	|---	|
+| `-wegnoegpu` 		| `disable-gpu` property to each GFX0 	| Disable all external GPUs 	|
+| `-wegnoigpu` 		| `disable-gpu` property to IGPU 	| Disable internal GPU 	|
+| `-wegswitchgpu` | `switch-to-external-gpu` property to IGPU 	| Disable internal GPU when external GPU is installed 	|
 
-| boot-arg | 동작 |
-| --- | --- |
-| `igfxpwr=512` | PSR 보고: Apple 프레임버퍼가 PSR1/PSR2 enable 비트를 쓰는지 시스템 로그에 남깁니다. 아무것도 바꾸지 않습니다. 쓰지 않는다면 이 패널에서 PSR이 꺼져 있다는 뜻이며, 켜려면 이 빌드에 없는 전체 초기화 과정이 필요합니다. |
-| `igfxpwr=8192` | **기본으로 켜져 있습니다.** SAGV(시스템 에이전트 전압/주파수 조절)를 Linux i915처럼 pcode 메일박스로 켭니다. 활성 파이프가 1개 이하이고 인터레이스가 아닐 때 켜고, 그렇지 않으면 끕니다. Linux처럼 워터마크 검사도 합니다. Apple 드라이버가 켠 워터마크 레벨 중 모든 플레인이 공통으로 켠 가장 높은 레벨의 메모리 지연(pcode)이 30 µs 이상일 때만 켜고, 아니거나 읽을 수 없으면 켜지 않습니다. Apple의 워터마크는 i915의 것과 다르므로 화면 언더런이나 깜빡임이 생길 수 있습니다. `-igfxnosagv`로 끌 수 있습니다. 프레임버퍼가 파이프를 켜기 직전에 SAGV를 먼저 끄고, 1초 뒤부터 조건이 맞으면 다시 켭니다. 잠자기에서 깨어나면 다시 설정합니다. 프레임버퍼가 SAGV 제어를 직접 쓰거나 pcode에 SAGV 명령이 없으면 손대지 않습니다. 로그는 `SAGV:`로 시작합니다. |
-| `igfxpwr=1024` | **기본으로 켜져 있습니다**(`-igfxnopg`로 끔). Apple 드라이버가 RC6를 켠 경우에 한해 render/media 파워 게이팅(`GEN9_PG_ENABLE` 0xA210, 유휴 히스테리시스 250)을 켭니다. Linux i915처럼 GT 등급과 무관하게 적용합니다. Apple GuC 사용 시에는 동작하지 않습니다. 결과는 시스템 로그(`igfx_pm`)의 `power gating:` 줄에 남습니다. |
+##### AMD Radeon
 
-전력 측정 방법은 [Manual/MeasuringPower.md](Manual/MeasuringPower.md)를 참고하세요.
+| Boot argument 	| DeviceProperties 	| Description 	|
+|---	|---	|---	|
+| `-rad24` 			  | N/A 	| Enforce 24-bit display mode 	|
+| `-radcodec` 		| N/A 	| Force the spoofed PID to be used in AMDRadeonVADriver 	|
+| `-raddvi` 		  | N/A 	| Enable DVI transmitter correction (required for 290X, 370, etc.) 	|
+| `-radvesa` 		  | N/A 	| Disable ATI/AMD video acceleration completely 	|
+| `radpg=15` 		  | N/A 	| Disable several power-gating modes (see [FAQ Radeon](./Manual/FAQ.Radeon.en.md), required for Cape Verde GPUs: Radeon HD 7730/7750/7770/R7 250/R7 250X) 	|
 
-Linux i915의 기본값에 맞춰 FBC, 파워 게이팅, SAGV와 두 workaround 비트(`32768`, `65536`)는 `igfxpwr`와 상관없이 항상 켜집니다(Kaby/Coffee/Comet Lake). 끄는 boot-arg는 각각 `-igfxnofbc`, `-igfxnopg`, `-igfxnosagv`, `-igfxnodcprwa`, `-igfxnorc6wa`이고, IGPU 프로퍼티 `disable-fbc`, `disable-power-gating`, `disable-sagv`, `disable-chicken-dcpr-workaround`, `disable-rc6-entry-latency-workaround`(값이 0이 아니면 끔, 0이면 그대로 켜 둠)로도 끌 수 있습니다. `igfxfbc`도 같은 이름의 IGPU 프로퍼티(4바이트 Data)로 줄 수 있고 boot-arg가 우선합니다. `igfxpwr`는 boot-arg 대신 IGPU의 `igfxpwr` 프로퍼티(4바이트 Data, 예: `igfxpwr` = `<02000000>`은 `igfxpwr=2`)로도 줄 수 있고, 둘 다 있으면 boot-arg가 우선합니다. `igfxpwr`는 실험 옵션만 추가하므로 `igfxpwr=0`으로는 더 이상 끌 수 없습니다. 끄는 boot-arg는 `igfxpwr`와 `igfxfbc`보다 우선하며, `-igfxnofbc`가 있으면 `igfxfbc`는 무시됩니다. PSR, DC 상태, RC6는 Apple 드라이버가 요청한 것보다 낮추거나 보고만 할 수 있어서 기본값에 넣지 않았습니다. 실기에서 확인한 범위는 [확인 범위](#확인-범위)를 참고하세요. `igfxpwr=1024`는 RC6 자체를 켜지는 않습니다.
+##### Board-id
 
-예:
+| Boot argument 	  | DeviceProperties 	| Description 	|
+|---	|---	|---	  |
+| `agdpmod=ignore` 	| `agdpmod` property to external GPU 	| Disables AGDP patches (`vit9696,pikera` value is implicit default for external GPUs) 	|
+| `agdpmod=pikera` 	| `agdpmod` property to external GPU 	| Replaces `board-id` with `board-ix` 	|
+| `agdpmod=vit9696` | `agdpmod` property to external GPU 	| Disable check for `board-id` 	|
 
-```
-igfxfbc=1
-igfxfbc=2 -igfxfbctimerguard
-```
+##### Nvidia
 
-## 무엇이 강제되는가
+| Boot argument 	  | DeviceProperties 	| Description 	|
+|---	|---	|---	  |
+| `-ngfxdbg` 		    | N/A 	| Enable NVIDIA driver error logging 	|
+| `ngfxcompat=1` 	  | `force-compat` 	| Ignore compatibility check in NVDAStartupWeb 	|
+| `ngfxgl=1` 		    | `disable-metal` 	| Disable Metal support on NVIDIA 	|
+| `ngfxsubmit=0` 	  | `disable-gfx-submit` 	| Disable interface stuttering fix on 10.13 	|
 
-기존에는 `igfxpwr=2`와 `-igfxdynfbc`로 FBC를 요청해도 여러 안전장치가 FBC를 다시 끌 수 있었습니다.
-`igfxfbc`는 아래 안전장치가 FBC를 끄지 못하게 합니다. 검사는 계속 실행되고, 걸린 이유는 시스템 로그에 한 번씩만 남습니다
-(`igfxfbc keeps FBC on although: ...`).
+##### Intel HD Graphics
 
-| 항목 | 기존 동작 | `igfxfbc` 사용 시 |
-| --- | --- | --- |
-| 플랫폼 플래그 | `framebuffer-flags`를 직접 패치하면 FBC 요청을 건너뜀 | FBC(`0x4`)를 설정함. `igfxfbc=2`는 동적 FBC(`0x10`)도 설정함 |
-| 압축 버퍼 | 예산 검사를 통과할 때만 예약 | 버퍼가 비어 있으면 예산이 모자라도 예약을 시도함 |
-| DVMT·예약 예산 검사 | 모자라면 FBC 플래그를 지움 | 플래그를 지우지 않고 로그만 남김 |
-| 동적 FBC 선행 조건 | lifecycle 훅, 내장 포트(connector 0), 포트·파이프·메모리 개수 검사에 실패하면 `0x10`을 지움 | 지우지 않음. `weg-dynamic-fbc-result`가 `forced by igfxfbc=2`로 표시됨 |
-| FBC 감독(veto) | 검사에 실패하면 Apple의 FBC 켜기를 막고, 켜진 FBC를 끔 | 막지도 끄지도 않고 이유만 기록함 |
+| Boot argument 	  | DeviceProperties 	| Description 	|
+|---	|---	|---	  |
+| `-igfxblr` 		    | `enable-backlight-registers-fix` property on IGPU 	| Fix backlight registers on KBL, CFL and ICL platforms 	|
+| `-igfxbls` 		    | `enable-backlight-smoother` property on IGPU 	| Make brightness transitions smoother on IVB+ platforms. [Read the manual](./Manual/FAQ.IntelHD.en.md#customize-the-behavior-of-the-backlight-smoother-to-improve-your-experience) 	|
+| `-igfxblt` | `enable-backlight-registers-alternative-fix` property on IGPU  | An alternative to the Backlight Registers Fix and make Backlight Smoother work on KBL/CFL platforms running macOS 13.4 or later. [Read the manual](./Manual/FAQ.IntelHD.en.md#fix-the-3-minute-black-screen-issue-on-cfl-platforms-running-macos-134-or-later) |
+| `-igfxcdc` 		    | `enable-cdclk-frequency-fix` property on IGPU 	| Support all valid Core Display Clock (CDCLK) frequencies on ICL platforms. [Read the manual](./Manual/FAQ.IntelHD.en.md#support-all-possible-core-display-clock-cdclk-frequencies-on-icl-platforms) 	 |
+| `-igfxdbeo` 		  | `enable-dbuf-early-optimizer` property on IGPU 	| Fix the Display Data Buffer (DBUF) issues on ICL+ platforms. [Read the manual](./Manual/FAQ.IntelHD.en.md#fix-the-issue-that-the-builtin-display-remains-garbled-after-the-system-boots-on-icl-platforms) 	|
+| `-igfxdump` 		  | N/A 	| Dump IGPU framebuffer kext to `/var/log/AppleIntelFramebuffer_X_Y` (available in DEBUG binaries) 	|
+| `-igfxdvmt` 		  | `enable-dvmt-calc-fix` property on IGPU 	| Fix the kernel panic caused by an incorrectly calculated amount of DVMT pre-allocated memory on Intel ICL platforms 	|
+| `-igfxfbdump` 		| N/A 	| Dump native and patched framebuffer table to ioreg at `IOService:/IOResources/WhateverGreen` 	|
+| `-igfxhdmidivs` 	| `enable-hdmi-dividers-fix` property on IGPU 	| Fix the infinite loop on establishing Intel HDMI connections with a higher pixel clock rate on SKL, KBL and CFL platforms 	|
+| `-igfxi2cdbg` 	  | N/A 	| Enable verbose output in I2C-over-AUX transactions (only for debugging purposes) 	|
+| `-igfxlspcon` 	  | `enable-lspcon-support` property on IGPU 	| Enable the driver support for onboard LSPCON chips.<br> [Read the manual](./Manual/FAQ.IntelHD.en.md#lspcon-driver-support-to-enable-displayport-to-hdmi-20-output-on-igpu) 	|
+| `-igfxmlr` 		    | `enable-dpcd-max-link-rate-fix` property on IGPU 	| Apply the maximum link rate fix 	|
+| `-igfxmpc` 		    | `enable-max-pixel-clock-override` and `max-pixel-clock-frequency` properties on IGPU 	| Increase max pixel clock (as an alternative to patching `CoreDisplay.framework` 	|
+| `-igfxnohdmi` 	  | `disable-hdmi-patches` 	| Disable DP to HDMI conversion patches for digital sound 	|
+| `-igfxnotelemetryload` | `disable-telemetry-load` property on IGPU  | Disables iGPU telemetry loading that may cause a freeze during startup on certain laptops such as Chromebooks
+| `-igfxsklaskbl` 	| N/A 	| Enforce Kaby Lake (KBL) graphics kext being loaded and used on Skylake models (KBL `device-id` and `ig-platform-id` are required. Not required on macOS 13 and above) 	|
+| `-igfxtypec` 		 	| N/A 	| Force DP connectivity for Type-C platforms 	|
+| `-igfxvesa` 		  | N/A 	| Disable Intel Graphics acceleration 	|
+| `igfxagdc=0` 		  | `disable-agdc` property on IGPU 	| Disable AGDC 	|
+| `igfxfcms=1` 		  | `complete-modeset` property on IGPU 	| Force complete modeset on Skylake or Apple firmwares 	|
+| `igfxfcmsfbs=` 	  | `complete-modeset-framebuffers` property on IGPU 	| Specify indices of connectors for which complete modeset must be enforced. Each index is a byte in a 64-bit word; for example, value `0x010203` specifies connectors 1, 2, 3. If a connector is not in the list, the driver's logic is used to determine whether complete modeset is needed. Pass `-1` to disable.  	|
+| `igfxframe=frame` | `AAPL,ig-platform-id` or `AAPL,snb-platform-id` property on IGPU 	| Inject a dedicated framebuffer identifier into IGPU (only for TESTING purposes) 	|
+| `igfxfw=2` 		    | `igfxfw` property on IGPU 	| Force loading of Apple GuC firmware 	|
+| `igfxgl=1` 		    | `disable-metal` 	| Disable Metal support on Intel 	|
+| `igfxmetal=1` 	  | `enable-metal` 	| Force enable Metal support on Intel for offline rendering 	|
+| `igfxonln=1` 		  | `force-online` property on IGPU 	| Force online status on all displays 	|
+| `igfxonlnfbs=MASK`| `force-online-framebuffers` property on IGPU 	| Specify indices of connectors for which online status is enforced. Format is similar to `igfxfcmsfbs` 	|
+| `igfxpavp=1` 		  | `igfxpavp` property on IGPU 	| Force enable PAVP output 	|
+| `igfxrpsc=1` 		 	| `rps-control` property on IGPU 	| Enable RPS control patch (improves IGPU performance) 	|
+| `igfxsnb=0` 		  | N/A 	| Disable IntelAccelerator name fix for Sandy Bridge CPUs 	|
+| `-igfxdrrs` | `enable-drrs` property on IGPU | Lower the refresh rate of the internal panel after one second without screen updates, using the low rate listed in its EDID |
+| `-igfxdmc` | `enable-dmc-load` and `dmc-firmware-path` properties on IGPU | Load the DMC firmware from a file when the display engine has none |
+| `-igfxs4cycle` | `enable-hibernate-display-cycle` property on IGPU | Put the display to sleep and wake it after a wake from hibernation, to fix a black screen (Skylake+ is where this was seen) |
+| `igfxs4cycledelay=1000` | `hibernate-display-cycle-delay` property on IGPU | Delay of the above in milliseconds, at most 30000 |
+| `igfxpwr=MASK` | `igfxpwr` property on IGPU, or the named properties below | Power options of KBL, CFL and CML, see the table below |
+| `igfxfbc=1` | `igfxfbc` property on IGPU | Force FBC. Safety and memory checks only log and no longer turn it off |
+| `igfxfbc=2` | `igfxfbc` property on IGPU | Force FBC and dynamic FBC. Dynamic FBC has panicked in earlier testing |
+| `-igfxdynfbc` | `enable-dynamic-fbc` property on IGPU | With `igfxpwr=2`, also request dynamic FBC |
+| `-igfxfbctimerguard` | `enable-fbc-timer-guard` property on IGPU | Guard the native FBC timer (CFL framebuffer of macOS 15.8.2, 24H232) |
+| `-igfxpmlifecycle` | `enable-pm-lifecycle` property on IGPU | Track controller power states and supervise FBC (same framebuffer) |
+| `igfxrpsc=2`-`6` | `rps-control` property on IGPU | Additional RPS control modes. `2` always boosts to the maximum, `3` only measures (DEBUG binaries), `5` and `6` follow AC/battery and temperature limits |
+| `-igfxvblboost` | N/A | With `igfxrpsc=5`, boost shortly before the predicted VBL |
+| `igfxgtfloor=MHz` | `gt-floor-freq` property on IGPU | Lower the minimum GPU frequency requested with Apple GuC |
+| `-igfxrc6fix` | `enable-rc6-fix` property on IGPU | Report the RC6 setup (DEBUG binaries) |
+| `-igfxfreqprofile` | N/A | With `igfxpwr=1`, record a GT frequency histogram (DEBUG binaries) |
+| `dc6config=0`-`3` | `dc6config` property on IGPU | DC6 setting read by the Apple framebuffer (Apple boot argument, default 3) |
+| `-igfxnofbc` | `disable-fbc` property on IGPU | Turn FBC off, even if `igfxpwr` or `igfxfbc` asks for it |
+| `-igfxnopg` | `disable-power-gating` property on IGPU | Turn power gating off, even if `igfxpwr` asks for it |
+| `-igfxnosagv` | `disable-sagv` property on IGPU | Turn SAGV management off, even if `igfxpwr` asks for it |
+| `-igfxnodcprwa` | `disable-chicken-dcpr-workaround` property on IGPU | Turn the DCPR workaround off, even if `igfxpwr` asks for it |
+| `-igfxnorc6wa` | `disable-rc6-entry-latency-workaround` property on IGPU | Turn the RC6 latency workaround off, even if `igfxpwr` asks for it |
 
-## 사용 전에
+##### Intel power options (`igfxpwr`)
 
-1. DVMT Pre-Allocated 값을 가능한 한 크게 잡으세요. 예산이 모자란 채로 강제하는 것이 가장 큰 위험입니다.
-2. 먼저 `igfxfbc=1`로 확인하고, 문제가 없을 때 `igfxfbc=2`로 올리세요.
-3. 문제가 생기면 boot-arg를 지우면 기존(안전장치가 켜진) 동작으로 돌아갑니다.
-4. 강제된 경우에는 시스템 로그에서 `igfx`로 검색하면 어떤 검사가 무시되었는지 볼 수 있습니다. IORegistry의 `weg-fbc-validation`에도 `forced on by igfxfbc although: …`로 남습니다.
-5. `igfxfbc`는 Kaby/Coffee/Comet Lake에서만 동작하며, 그 밖의 환경에서는 무시했다는 로그만 남습니다. `-igfxpmlifecycle`과 함께 쓰면 동적 FBC 타이머 가드도 메모리 예산 때문에 막지 않습니다.
+Add the values to combine them: `igfxpwr=107522` (`2+1024+8192+32768+65536`) turns on FBC, power gating, SAGV and both workaround bits. Each value also has its own IGPU property.
 
-## 소스 위치
+| Value | DeviceProperties | Description |
+|---	|---	|---	|
+| `1` | `enable-power-diagnose` | Observe power states, change nothing (DEBUG binaries) |
+| `2` | `enable-fbc` | Frame buffer compression |
+| `4` | `enable-dynamic-cdclk` | Dynamic CDCLK |
+| `8` | `enable-epp-boost` | Let the CPU HWP EPP steer the RPS boost |
+| `16` | `disable-psr` | Turn PSR off |
+| `32` | `limit-dc5` | Limit DC states to DC5 |
+| `64` | `disable-dc-states` | Turn DC5/DC6 off |
+| `128` | `disable-forced-complete-modeset` | Turn the forced complete modeset off |
+| `256` | `enable-dynamic-fbc-observation` | Observe dynamic FBC (DEBUG binaries) |
+| `512` | `report-psr` | Report whether PSR is ever enabled |
+| `1024` | `enable-power-gating` | Coarse render/media power gating (needs RC6 and no Apple GuC) |
+| `2048` | `report-sagv` | Log SAGV control writes |
+| `4096` | `report-edp-link` | Log the eDP link setup |
+| `8192` | `enable-sagv` | Manage SAGV as Linux i915 does |
+| `16384` | `force-sagv-management` | Keep managing SAGV when the framebuffer writes its control |
+| `32768` | `enable-chicken-dcpr-workaround` | i915 WaEnableChickenDCPR |
+| `65536` | `enable-rc6-entry-latency-workaround` | i915 WAC6entrylatency |
 
-| 파일 | 내용 |
-| --- | --- |
-| `WhateverGreen/kern_igfx.cpp` | boot-arg 파싱(`processKernel`), 플랫폼 플래그 처리(`applyPowerFlags`), 감독 veto 우회(`wrapWriteFBCControl`, `refreshFBC`), 로그(`noteForcedFBC`) |
-| `WhateverGreen/kern_igfx.hpp` | `forceFBC`, `forceDynamicFBC`, `noteForcedFBC` 선언 |
-| `Manual/IntelPowerExperiments.md` | 기존 `igfxpwr` 등 전원 실험 옵션과 FBC 관련 상세 설명 |
-| `Changelog.md` | 변경 내역 |
+The `enable-*`, `disable-*`, `limit-*`, `report-*` and `force-*` properties are on for any non-zero value. Numeric properties (`igfxpwr`, `igfxfbc`, `rps-control`, `gt-floor-freq`, `dc6config`, `hibernate-display-cycle-delay`) need 4 bytes of little-endian Data. A boot argument wins over the property of the same setting.
 
-## 빌드
+##### Backlight
 
-Xcode로 `WhateverGreen.xcodeproj`를 빌드합니다. 로그와 `weg-*` IORegistry 속성은 Debug 빌드에서만 나옵니다.
+| Boot argument 	| DeviceProperties 	| Description 	|
+|---	|---	|---	|
+| `applbkl=3` 		| `applbkl` property 	| Enable PWM backlight control of AMD Radeon RX 5000 series graphic cards [read here.](./Manual/FAQ.Radeon.en.md) 	|
+| `applbkl=0` 		| `applbkl` property on IGPU 	| Disable AppleBacklight.kext patches for IGPU. <br>In case of custom AppleBacklight profile [read here](./Manual/FAQ.OldPlugins.en.md) 	|
 
-## 라이선스
+##### 2nd Boot stage
 
-원본 WhateverGreen의 라이선스를 따릅니다. `LICENSE.txt`를 참고하세요.
+| Boot argument 	| DeviceProperties 	| Description 	|
+|---	|---	|---	|
+| `gfxrst=1` 		  | N/A 	| Prefer drawing Apple logo at 2nd boot stage instead of framebuffer copying 	|
+| `gfxrst=4` 		  | N/A 	| Disable framebuffer init interaction during 2nd boot stage 	|
+
+##### Misc
+
+| Boot argument 	| DeviceProperties 	| Description 	|
+|---	|---	|---	|
+| `wegtree=1` 		| `rebuild-device-tree` property 	| Force device renaming on Apple FW 	|
+
+#### Credits
+
+- [Apple](https://www.apple.com) for macOS
+- [AMD](https://www.amd.com) for ATOM VBIOS parsing code
+- [The PCI ID Repository](http://pci-ids.ucw.cz) for multiple GPU model names
+- [Andrey1970AppleLife](https://github.com/Andrey1970AppleLife) for [FAQs](./Manual/)
+- [FireWolf](https://github.com/0xFireWolf/) for the DPCD maximum link rate fix, infinite loop fix for Intel HDMI connections, LSPCON driver support, Core Display Clock frequency fix for ICL platforms, DVMT pre-allocated memory calculation fix for ICL platforms, Backlight Smoother for IVB+ platforms, Display Data Buffer fix for ICL platforms, and Backlight Registers Alternative Fix.
+- [Floris497](https://github.com/Floris497) for the CoreDisplay [patches](https://github.com/Floris497/mac-pixel-clock-patch-v2)
+- [Fraxul](https://github.com/Fraxul) for original CFL backlight patch
+- [headkaze](https://github.com/headkaze) for Intel framebuffer patching code and CFL backlight patch improvements
+- [hieplpvip](https://github.com/hieplpvip) for initial AppleBacklight patching plugin
+- [igork](https://applelife.ru/members/igork.564/) for power-gating patch discovery and various FP research
+- [lvs1974](https://applelife.ru/members/lvs1974.53809) for continuous implementation of Intel and NVIDIA fixing code
+- [mologie](https://github.com/mologie/NVWebDriverLibValFix) for creating NVWebDriverLibValFix.kext which forces macOS to recognize NVIDIA's web drivers as platform binaries
+- [PMheart](https://github.com/PMheart) for CoreDisplay patching code and Intel fix backporting
+- [RehabMan](https://github.com/RehabMan) for various enhancements
+- [RemB](https://applelife.ru/members/remb.8064/) for continuing sleep-wake research and finding the right register for AMD issues
+- [Vandroiy](https://applelife.ru/members/vandroiy.83653/) for maintaining the GPU model detection database
+- [YungRaj](https://github.com/YungRaj) and [syscl](https://github.com/syscl) for Intel fix backporting
+- [vit9696](https://github.com/vit9696) for writing the software and maintaining it

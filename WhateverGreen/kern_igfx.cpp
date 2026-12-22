@@ -244,8 +244,7 @@ void IGFX::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 			 cpuGeneration == CPUInfo::CpuGeneration::CoffeeLake ||
 			 cpuGeneration == CPUInfo::CpuGeneration::CometLake);
 		if (powerCapable) {
-			// igfxpwr only adds experimental options. The Linux i915 defaults (FBC, coarse power gating, SAGV, two workaround bits)
-			// are always on and have their own off switches; PSR, DC states and RC6 are not among them.
+			// Every option is off unless igfxpwr or its IGPU property asks for it; the -igfxno* switches win over both.
 			// The boot-arg wins over the "igfxpwr" IGPU property
 			if (!PE_parse_boot_argn("igfxpwr", &options, sizeof(options)))
 				WIOKit::getOSDataValue(info->videoBuiltin, "igfxpwr", options);
@@ -253,7 +252,7 @@ void IGFX::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 				SYSLOG("igfx", "igfxpwr=0x%x has unknown bits (valid mask 0x%x), the option is ignored", options, AllPowerOptions);
 				options = 0;
 			}
-			// Each igfxpwr bit that is off by default also has an IGPU property of its own (any value)
+			// Each igfxpwr bit also has an IGPU property of its own (a non-zero value turns it on)
 			static const struct { const char *name; uint32_t bit; } powerProperties[] {
 				{"enable-power-diagnose", Diagnose}, {"enable-dynamic-cdclk", RequestCDCLK},
 				{"enable-epp-boost", RespectEPP}, {"disable-psr", DisablePSR},
@@ -261,7 +260,10 @@ void IGFX::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 				{"disable-forced-complete-modeset", NativeModeset},
 				{"enable-dynamic-fbc-observation", RequestDynamicFBC}, {"report-psr", ReportPSR},
 				{"report-sagv", ReportSAGV}, {"report-edp-link", ReportLink},
-				{"force-sagv-management", ForceSAGV}
+				{"force-sagv-management", ForceSAGV}, {"enable-fbc", RequestFBC},
+				{"enable-power-gating", PowerGating}, {"enable-sagv", ManageSAGV},
+				{"enable-chicken-dcpr-workaround", SetChickenDCPR},
+				{"enable-rc6-entry-latency-workaround", SetRC6EntryLatency}
 			};
 			for (auto &p : powerProperties)
 				if (propertyOn(info->videoBuiltin, p.name))
@@ -271,8 +273,6 @@ void IGFX::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 			if (checkKernelArgument("-igfxnosagv") || propertyOn(info->videoBuiltin, "disable-sagv")) powerDisabled |= ManageSAGV | ForceSAGV;
 			if (checkKernelArgument("-igfxnodcprwa") || propertyOn(info->videoBuiltin, "disable-chicken-dcpr-workaround")) powerDisabled |= SetChickenDCPR;
 			if (checkKernelArgument("-igfxnorc6wa") || propertyOn(info->videoBuiltin, "disable-rc6-entry-latency-workaround")) powerDisabled |= SetRC6EntryLatency;
-			powerDefaulted = !(options & PowerGating);
-			options |= DefaultPowerOptions;
 		}
 		// igfxfbc=1: force FBC, igfxfbc=2: force FBC and dynamic FBC
 		uint32_t forceLevel = 0;

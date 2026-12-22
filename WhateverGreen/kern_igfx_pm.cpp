@@ -272,7 +272,7 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 		if (!lastWake)
 			patcher.clearError();
 	}
-	if ((callbackIGFX->powerOptions & PowerGating) && !gating && !callbackIGFX->powerDefaulted)
+	if ((callbackIGFX->powerOptions & PowerGating) && !gating)
 		SYSLOG(log, "igfxpwr=1024 is ignored: it needs the host driver (no Apple GuC, igfxfw=2) on a supported GPU");
 	if (rc6Fix || diagnostics) {
 		enabled = true;
@@ -1260,7 +1260,7 @@ void IGFX::RPSControlPatch::sampleTelemetry(void *controller) {
 }
 
 // igfxpwr=1024: i915 gen9_enable_rc6 turns coarse power gating on right after RC6. Apple's driver programs RC6
-// itself; this adds GEN9_PG_ENABLE only where Apple left it off (on by default; only -igfxnopg or disable-power-gating turns it off). It never turns RC6 on: without it the idle
+// itself; this adds GEN9_PG_ENABLE only where Apple left it off (igfxpwr=1024 or enable-power-gating). It never turns RC6 on: without it the idle
 // hysteresis the wells need is not configured. Runs while the driver holds the blitter ForceWake domain.
 const char *IGFX::RPSControlPatch::programPowerGating(void *controller) {
 	auto &s = *callbackIGFX;
@@ -2447,12 +2447,8 @@ bool IGFX::HibernateDisplayCycle::wakingFromHibernate() const {
 }
 
 void IGFX::HibernateDisplayCycle::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
-	// Requested explicitly, or on by default on Skylake and newer (Gen9+ framebuffer drivers) unless -igfxnos4fix is given
-	const bool requested = checkKernelArgument("-igfxs4cycle") ||
+	enabled = checkKernelArgument("-igfxs4cycle") ||
 		(info->videoBuiltin && propertyOn(info->videoBuiltin, "enable-hibernate-display-cycle"));
-	const bool byDefault = !checkKernelArgument("-igfxnos4fix") &&
-		BaseDeviceInfo::get().cpuGeneration >= CPUInfo::CpuGeneration::Skylake;
-	enabled = requested || byDefault;
 	if (!enabled)
 		return;
 

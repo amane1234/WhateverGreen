@@ -261,12 +261,8 @@ private:
 		ForceSAGV = 16384,
 		// i915 workaround bits: WaEnableChickenDCPR (GEN8_CHICKEN_DCPR_1) and WAC6entrylatency (FBC_LLC_READ_CTRL)
 		SetChickenDCPR = 32768, SetRC6EntryLatency = 65536,
-		AllPowerOptions = 131071,
-		// Always on, as in Linux i915 (FBC is a Gen9+ default): FBC, coarse power gating, SAGV and the two workaround bits.
-		// -igfxnofbc, -igfxnopg, -igfxnosagv, -igfxnodcprwa and -igfxnorc6wa turn them off
-		DefaultPowerOptions = RequestFBC | PowerGating | ManageSAGV | SetChickenDCPR | SetRC6EntryLatency
+		AllPowerOptions = 131071
 	};
-	bool powerDefaulted {false}; // coarse power gating is on only because it is a default, not because igfxpwr asked
 	uint32_t powerDisabled {0}; // PowerOption bits switched off by -igfxnofbc, -igfxnopg, -igfxnosagv, -igfxnodcprwa, -igfxnorc6wa
 	/**
 	 *  Observation and measurement exist only in DEBUG builds: igfxpwr bits 1 and 256, igfxrpsc=3,
@@ -1682,7 +1678,7 @@ private:
 		uint64_t pcodeSeen {0};
 		uint32_t dc6Mailbox[3] {};
 		static void observePcode(void *controller, uint32_t address, uint32_t value);
-		// igfxpwr=8192 (on by default): SAGV as in i915 skl_sagv_enable/skl_sagv_disable. Enabled while at most one pipe
+		// igfxpwr=8192 (off by default): SAGV as in i915 skl_sagv_enable/skl_sagv_disable. Enabled while at most one pipe
 		// is active and not interlaced, disabled otherwise. The framebuffer's own SAGV control writes make WhateverGreen
 		// leave SAGV alone. GEN6_PCODE_DATA1 0x13812C; the mailbox error code is in bits 7:0 after the pcode answers.
 		static constexpr uint32_t PcodeData1 = 0x13812C;
@@ -1746,7 +1742,7 @@ private:
 		MMIOWriteInjectionDescriptor dDDIBuffer {DDIBufferA, observeLink};
 		// igfxpwr=512: which PSR enables the Apple framebuffer wrote (bit 0 PSR1, bit 1 PSR2)
 		uint32_t psrSeen {0};
-		// igfxpwr=1024: coarse render/media power gating (GEN9_PG_ENABLE) on top of Apple's RC6, KBL/CFL/CML, on by default
+		// igfxpwr=1024: coarse render/media power gating (GEN9_PG_ENABLE) on top of Apple's RC6, KBL/CFL/CML, off by default
 		bool gating {false};
 		uint32_t gatingBusy {0};
 		uint64_t gatingKey {UINT64_MAX}, gatingNext {0};
@@ -1755,7 +1751,7 @@ private:
 		const char *programPowerGating(void *controller);
 		void tryPowerGating();
 		void reportPowerGating();
-		// igfxpwr=32768 and 65536: two bits i915 sets on every Kaby, Coffee and Comet Lake, on by default. The first is a display
+		// igfxpwr=32768 and 65536: two bits i915 sets on every Kaby, Coffee and Comet Lake, off by default. The first is a display
 		// register, checked from the PM notification; the second is in the blitter ForceWake range, checked while the
 		// driver holds that domain. When switched off, igfxpwr=1 (Debug) still reads and reports them.
 		struct Workaround {
