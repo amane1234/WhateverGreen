@@ -34,6 +34,8 @@ jobs:
           ./rpsgov_test
           clang++ -std=c++17 -Wall -Wextra -fsanitize=address,undefined Tests/RegisterBit/regbit_test.cpp -o regbit_test
           ./regbit_test
+          clang++ -std=c++17 -Wall -Wextra -fsanitize=address,undefined Tests/DRRS/drrs_test.cpp -o drrs_test
+          ./drrs_test
           clang++ -std=c++17 -Wall -Wextra -fsanitize=thread Tests/PcodeArbiter/pcode_test.cpp -o pcode_test
           ./pcode_test
 

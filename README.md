@@ -16,6 +16,7 @@ Intel 내장 GPU의 **FBC(Frame Buffer Compression)** 와 **동적 FBC(Dynamic F
 - Kaby/Comet Lake 노트북(Debug 빌드)에서 파워 게이팅이 켜지는 것과 프레임버퍼가 SAGV를 직접 제어하는 것을 확인했습니다.
 - PSR/eDP 보고는 PSR을 지원하지 않는 eDP 1.2 패널의 노트북에서 확인했습니다.
 - Comet Lake-U MacBookPro16,3에서 DC5/DC6 진입 횟수를 확인했습니다.
+- DRRS는 MacBookPro16,3(60/48Hz 패널, Debug 빌드)에서 유휴 시 48Hz, 화면 갱신 시 60Hz, S3 복귀 뒤 재개를 확인했습니다. 해상도 변경과 장시간 사용은 확인하지 않았습니다.
 - FBC 강제, 두 workaround 비트, 이후의 SAGV·깨우기 수정은 실기 확인 기록이 없습니다. 절전 효과는 측정하지 않았습니다.
 
 ### 기본으로 켜져 있음
@@ -46,6 +47,7 @@ device property는 IGPU 디바이스에 넣습니다. 켜고 끄는 항목(`enab
 | `-igfxdynfbc` | `enable-dynamic-fbc` | 동적 FBC 요청 (`igfxpwr=2`와 함께) |
 | `-igfxfbctimerguard` | `enable-fbc-timer-guard` | FBC 타이머 보호 |
 | `-igfxpmlifecycle` | `enable-pm-lifecycle` | 전원 상태 추적과 FBC 검증 (24H232 CFL) |
+| `-igfxdrrs` | `enable-drrs` | 내장 패널이 1초 동안 그대로면 EDID의 낮은 주사율(예: 60→48Hz)로 낮춤. 꺼져 있음([확인 범위](#확인-범위)) |
 | `igfxpwr=4` | `enable-dynamic-cdclk` | 동적 CDCLK 요청 |
 | `igfxpwr=8` | `enable-epp-boost` | CPU의 HWP EPP를 부스트에 반영 |
 | `igfxpwr=16`, `32`, `64` | `disable-psr`, `limit-dc5`, `disable-dc-states` | PSR 끔, DC 상태를 DC5로 제한, DC5/DC6 끔 |

@@ -46,6 +46,7 @@
 #include "kern_igfx.hpp"
 #include <Headers/kern_file.hpp>
 #include "kern_igfx_kexts.hpp"
+#include "kern_igfx_drrs.hpp"
 
 namespace {
 constexpr const char* log = "igfx_pm";
@@ -2631,4 +2632,265 @@ void IGFX::HibernateDisplayCycle::cycle(void *param0, void *param1) {
 		if (on)
 			DBGLOG("igfx", "HDC: Turned the display back on.");
 	}
+}
+
+// MARK: - Panel DRRS
+
+namespace {
+constexpr uint64_t DRRSIdleNs = 1000ULL * 1000 * 1000;
+
+uint64_t drrsIdleTime() {
+	uint64_t time;
+	nanoseconds_to_absolutetime(DRRSIdleNs, &time);
+	return time;
+}
+} // namespace
+
+void IGFX::PanelDRRS::init() {
+	requiresPatchingFramebuffer = true;
+	requiresGlobalFramebufferControllersAccess = true;
+	requiresMMIORegistersReadAccess = true;
+	requiresMMIORegistersWriteAccess = true;
+}
+
+void IGFX::PanelDRRS::processKernel(KernelPatcher &, DeviceInfo *info) {
+	const auto generation = BaseDeviceInfo::get().cpuGeneration;
+	enabled = info->videoBuiltin && !info->reportedFramebufferIsConnectorLess && !callbackIGFX->disableAccel &&
+		(generation == CPUInfo::CpuGeneration::KabyLake || generation == CPUInfo::CpuGeneration::CoffeeLake ||
+		 generation == CPUInfo::CpuGeneration::CometLake) &&
+		(checkKernelArgument("-igfxdrrs") || propertyOn(info->videoBuiltin, "enable-drrs"));
+	if (!enabled)
+		return;
+	device = info->videoBuiltin;
+	lock = IOSimpleLockAlloc();
+	idleCall = thread_call_allocate(idle, this);
+	if (!lock || !idleCall) {
+		SYSLOG("igfx", "DRRS: out of memory, off");
+		deinit();
+		enabled = false;
+	}
+}
+
+void IGFX::PanelDRRS::deinit() {
+	routed = false;
+	if (idleCall) {
+		auto call = static_cast<thread_call_t>(idleCall);
+		thread_call_cancel(call);
+		while (!thread_call_free(call))
+			IOSleep(1);
+		idleCall = nullptr;
+	}
+	if (lock) {
+		IOSimpleLockFree(lock);
+		lock = nullptr;
+	}
+}
+
+void IGFX::PanelDRRS::processFramebufferKext(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) {
+	const auto framebuffer = callbackIGFX->getRealFramebuffer(index);
+	if (framebuffer != &kextIntelKBLFb && framebuffer != &kextIntelCFLFb) {
+		SYSLOG("igfx", "DRRS: only the KBL and CFL framebuffers are supported, off");
+		return;
+	}
+	KernelPatcher::RouteRequest requests[] {
+		{"__ZN21AppleIntelFramebuffer22PerformFlipTransactionEP30IOAccelDisplayPipeTransaction2yP21FlipTransactionParams", wrapPerformFlip, orgPerformFlip},
+		{"__ZN31AppleIntelFramebufferController16hwSetCursorStateEP21AppleIntelFramebufferiibb", wrapSetCursorState, orgSetCursorState},
+		{"__ZN21AppleIntelFramebuffer15doSetPowerStateEj", wrapSetPowerState, orgSetPowerState}
+	};
+	// All or nothing: a missed kind of activity would leave the panel at the low rate
+	if (!patcher.routeMultiple(index, requests, address, size)) {
+		SYSLOG("igfx", "DRRS: failed to route the framebuffer, off");
+		patcher.clearError();
+		return;
+	}
+	routed = true;
+	auto &writes = callbackIGFX->modMMIORegistersWriteSupport.prologueList;
+	writes.add(&dPipeConf);
+	writes.add(&dDataM);
+	writes.add(&dDataN);
+	writes.add(&dLinkM);
+	writes.add(&dLinkN);
+}
+
+void IGFX::PanelDRRS::arm(uint64_t deadline) {
+	armed = true;
+	thread_call_enter_delayed(static_cast<thread_call_t>(idleCall), deadline);
+}
+
+// Anything that changes the screen or its configuration: back to Apple's values before it goes on
+void IGFX::PanelDRRS::activity() {
+	if (!routed)
+		return;
+	auto controller = callbackIGFX->defaultController();
+	IOSimpleLockLock(lock);
+	lastActivity = mach_absolute_time();
+	restore(controller);
+	if (!armed && !unsupported)
+		arm(lastActivity + drrsIdleTime());
+	IOSimpleLockUnlock(lock);
+}
+
+void IGFX::PanelDRRS::restore(void *controller) {
+	if (!low)
+		return;
+	// Without access the display is changing its power state, and Apple programs M/N again afterwards
+	const auto epoch = callbackIGFX->token();
+	if (controller && callbackIGFX->beginAccess(controller, epoch)) {
+		// Only undo our own values: anything else was written by someone else since
+		if (callbackIGFX->readRegister32(controller, LinkM1) == linkLow) {
+			callbackIGFX->writeRegister32(controller, DataM1, dataHigh);
+			callbackIGFX->writeRegister32(controller, LinkM1, linkHigh);
+			callbackIGFX->writeRegister32(controller, LinkN1, callbackIGFX->readRegister32(controller, LinkN1));
+		}
+		callbackIGFX->endAccess();
+	}
+	low = false;
+}
+
+const char *IGFX::PanelDRRS::downclock(void *controller) {
+	const uint32_t conf = callbackIGFX->readRegister32(controller, PipeConfEDP);
+	// bit 31 enable, bits 22:21 interlace
+	if (conf == UINT32_MAX || !(conf & (1U << 31)) || (conf & (3U << 21)))
+		return "waiting: the eDP transcoder is off or interlaced";
+	const uint32_t data = callbackIGFX->readRegister32(controller, DataM1);
+	const uint32_t link = callbackIGFX->readRegister32(controller, LinkM1);
+	const uint32_t linkN = callbackIGFX->readRegister32(controller, LinkN1);
+	const uint32_t dpll = callbackIGFX->readRegister32(controller, DPLLControl1);
+	if (data == UINT32_MAX || link == UINT32_MAX || linkN == UINT32_MAX || dpll == UINT32_MAX || !(dpll & 1))
+		return "waiting: the link registers are unreadable";
+	// DPLL_CTRL1 link rate of DPLL0 as link symbol clocks in kHz
+	static const uint32_t linkClocks[8] {540000, 270000, 162000, 324000, 216000, 432000, 0, 0};
+	// The mode in use must be the panel's preferred one, otherwise the low clock is not known to work
+	if (!drrsClockMatches(link, linkN, linkClocks[(dpll >> 1) & 7], highClock))
+		return "off: the current pixel clock is not the preferred mode of the panel";
+	dataHigh = data;
+	linkHigh = link;
+	linkLow = drrsScaleM(link, lowClock, highClock);
+	callbackIGFX->writeRegister32(controller, DataM1, drrsScaleM(data, lowClock, highClock));
+	callbackIGFX->writeRegister32(controller, LinkM1, linkLow);
+	// Writing LINK_N1 arms the double buffered M/N update
+	callbackIGFX->writeRegister32(controller, LinkN1, linkN);
+	low = true;
+	++switches;
+	return "low refresh rate";
+}
+
+// AppleBacklightDisplay is the internal panel
+bool IGFX::PanelDRRS::readEDID() {
+	auto matching = IOService::serviceMatching("AppleBacklightDisplay");
+	if (!matching)
+		return false;
+	auto iterator = IOService::getMatchingServices(matching);
+	matching->release();
+	if (!iterator)
+		return false;
+	bool found = false;
+	if (auto display = OSDynamicCast(IOService, iterator->getNextObject())) {
+		auto property = display->copyProperty("IODisplayEDID");
+		if (auto data = OSDynamicCast(OSData, property)) {
+			found = true;
+			uint32_t high = 0, lower = 0;
+			if (drrsFindModes(static_cast<const uint8_t *>(data->getBytesNoCopy()), data->getLength(), high, lower)) {
+				highClock = high;
+				lowClock = lower;
+				SYSLOG("igfx", "DRRS: the panel switches between %u and %u kHz", high, lower);
+			} else {
+				unsupported = true;
+				status = "off: the EDID lists no lower refresh rate";
+				SYSLOG("igfx", "DRRS: %s", status);
+			}
+		}
+		OSSafeReleaseNULL(property);
+	}
+	iterator->release();
+	return found;
+}
+
+void IGFX::PanelDRRS::publish() {
+	if (status) {
+		diagProperty(device, "weg-drrs-status", status);
+		diagProperty(device, "weg-drrs-switches", switches, 32);
+	}
+}
+
+// Debug: the refresh rate the pipe actually runs at while downclocked, from its frame counter
+void IGFX::PanelDRRS::measure([[maybe_unused]] void *controller) {
+#ifdef DEBUG
+	if (!controller || !__atomic_load_n(&low, __ATOMIC_RELAXED))
+		return;
+	const uint32_t count = __atomic_load_n(&switches, __ATOMIC_RELAXED);
+	const uint32_t first = callbackIGFX->readRegister32(controller, FrameCount);
+	const uint64_t start = mach_absolute_time();
+	IOSleep(500);
+	const uint32_t last = callbackIGFX->readRegister32(controller, FrameCount);
+	uint64_t elapsed = 0;
+	absolutetime_to_nanoseconds(mach_absolute_time() - start, &elapsed);
+	// Activity during the sample ends the downclock: that sample says nothing
+	if (elapsed && first != UINT32_MAX && last != UINT32_MAX && __atomic_load_n(&low, __ATOMIC_RELAXED) &&
+		__atomic_load_n(&switches, __ATOMIC_RELAXED) == count)
+		diagProperty(device, "weg-drrs-hz", static_cast<uint32_t>(((last - first) * 1000000000ULL + elapsed / 2) / elapsed), 32);
+#endif
+}
+
+// The only timer: armed by activity, runs once the screen has been still for a second
+void IGFX::PanelDRRS::idle(thread_call_param_t param0, thread_call_param_t) {
+	auto &self = *static_cast<PanelDRRS *>(param0);
+	if (!self.highClock && !self.unsupported && !self.readEDID()) {
+		// The display is not published yet: the next activity tries again
+		IOSimpleLockLock(self.lock);
+		self.armed = false;
+		IOSimpleLockUnlock(self.lock);
+		return;
+	}
+	auto controller = callbackIGFX->defaultController();
+	IOSimpleLockLock(self.lock);
+	const uint64_t deadline = self.lastActivity + drrsIdleTime();
+	if (self.unsupported) {
+		self.armed = false;
+	} else if (mach_absolute_time() < deadline) {
+		self.arm(deadline);
+	} else {
+		self.armed = false;
+		const auto epoch = callbackIGFX->token();
+		if (!self.low && !self.powerChanges && controller && callbackIGFX->beginAccess(controller, epoch)) {
+			self.status = self.downclock(controller);
+			callbackIGFX->endAccess();
+		}
+	}
+	IOSimpleLockUnlock(self.lock);
+	self.publish();
+	self.measure(controller);
+}
+
+void IGFX::PanelDRRS::registerWritten(void *, uint32_t, uint32_t) {
+	callbackIGFX->modPanelDRRS.activity();
+}
+
+IOReturn IGFX::PanelDRRS::wrapPerformFlip(void *framebuffer, void *transaction, unsigned long long id, void *params) {
+	auto &self = callbackIGFX->modPanelDRRS;
+	self.activity();
+	return self.orgPerformFlip(framebuffer, transaction, id, params);
+}
+
+uintptr_t IGFX::PanelDRRS::wrapSetCursorState(void *controller, void *framebuffer, int x, int y, bool visible, bool force) {
+	auto &self = callbackIGFX->modPanelDRRS;
+	self.activity();
+	return self.orgSetCursorState(controller, framebuffer, x, y, visible, force);
+}
+
+// Full rate before the display changes its power state, and no switch while it does
+IOReturn IGFX::PanelDRRS::wrapSetPowerState(void *framebuffer, uint32_t state) {
+	auto &self = callbackIGFX->modPanelDRRS;
+	if (!self.routed)
+		return self.orgSetPowerState(framebuffer, state);
+	IOSimpleLockLock(self.lock);
+	++self.powerChanges;
+	IOSimpleLockUnlock(self.lock);
+	self.activity();
+	const IOReturn result = self.orgSetPowerState(framebuffer, state);
+	IOSimpleLockLock(self.lock);
+	--self.powerChanges;
+	IOSimpleLockUnlock(self.lock);
+	self.activity();
+	return result;
 }

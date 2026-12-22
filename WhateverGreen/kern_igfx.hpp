@@ -3033,6 +3033,62 @@ private:
 	} modHibernateDisplayCycle;
 	
 	/**
+	 *  -igfxdrrs / enable-drrs (off by default, Kaby, Coffee and Comet Lake): i915 seamless DRRS for the internal
+	 *  panel. After a second without a flip or cursor update the eDP M/N values are set to the lower pixel clock
+	 *  the panel lists in its EDID (e.g. 48 Hz instead of 60 Hz); any activity sets Apple's values again. Gen9 has
+	 *  no M2/N2 registers, so as i915 intel_drrs.c does there, M1/N1 are rewritten (LINK_N1 last arms them).
+	 */
+	class PanelDRRS: public PatchSubmodule {
+		static constexpr uint32_t PipeConfEDP = 0x7F008, DataM1 = 0x6F030, DataN1 = 0x6F034,
+			LinkM1 = 0x6F040, LinkN1 = 0x6F044, DPLLControl1 = 0x6C058, FrameCount = 0x70040;
+
+		bool routed {false};
+		// The IGPU, for the DEBUG weg-drrs-* properties
+		IORegistryEntry *device {nullptr};
+		// lock guards everything below and the register switches
+		IOSimpleLock *lock {nullptr};
+		void *idleCall {nullptr};
+		uint64_t lastActivity {0};
+		bool armed {false}, low {false}, unsupported {false};
+		uint32_t powerChanges {0}, switches {0};
+		// Pixel clocks of the panel in kHz from its EDID, and Apple's values while the panel runs at the low one
+		uint32_t highClock {0}, lowClock {0};
+		uint32_t dataHigh {0}, linkHigh {0}, linkLow {0};
+		const char *status {nullptr}, *published {nullptr};
+
+		void arm(uint64_t deadline);
+		void activity();
+		// Both require the lock
+		void restore(void *controller);
+		const char *downclock(void *controller);
+		bool readEDID();
+		void publish();
+		void measure(void *controller);
+		static void idle(thread_call_param_t param0, thread_call_param_t);
+		static void registerWritten(void *controller, uint32_t address, uint32_t value);
+
+		IOReturn (*orgPerformFlip)(void *, void *, unsigned long long, void *) {nullptr};
+		static IOReturn wrapPerformFlip(void *framebuffer, void *transaction, unsigned long long id, void *params);
+		uintptr_t (*orgSetCursorState)(void *, void *, int, int, bool, bool) {nullptr};
+		static uintptr_t wrapSetCursorState(void *controller, void *framebuffer, int x, int y, bool visible, bool force);
+		IOReturn (*orgSetPowerState)(void *, uint32_t) {nullptr};
+		static IOReturn wrapSetPowerState(void *framebuffer, uint32_t state);
+
+		MMIOWriteInjectionDescriptor dPipeConf {PipeConfEDP, registerWritten};
+		MMIOWriteInjectionDescriptor dDataM {DataM1, registerWritten};
+		MMIOWriteInjectionDescriptor dDataN {DataN1, registerWritten};
+		MMIOWriteInjectionDescriptor dLinkM {LinkM1, registerWritten};
+		MMIOWriteInjectionDescriptor dLinkN {LinkN1, registerWritten};
+
+	public:
+		// MARK: Patch Submodule IMP
+		void init() override;
+		void deinit() override;
+		void processKernel(KernelPatcher &patcher, DeviceInfo *info) override;
+		void processFramebufferKext(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) override;
+	} modPanelDRRS;
+	
+	/**
 	 *  A collection of shared submodules
 	 */
 	PatchSubmodule *sharedSubmodules[3] = {
@@ -3044,7 +3100,7 @@ private:
 	/**
 	 *  A collection of submodules
 	 */
-	PatchSubmodule *submodules[22] = {
+	PatchSubmodule *submodules[23] = {
 		&modDVMTCalcFix,
 		&modDPCDMaxLinkRateFix,
 		&modCoreDisplayClockFix,
@@ -3067,6 +3123,7 @@ private:
 		&modMaxPixelClockOverride,
 		&modDisplayDataBufferEarlyOptimizer,
 		&modHibernateDisplayCycle,
+		&modPanelDRRS,
 	};
 	
 	/**

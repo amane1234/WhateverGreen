@@ -7,6 +7,7 @@
 - Fixed `-igfxdmc` giving up after three successful loads; it also waits while the display power well is off
 - Fixed a modeset soon after a wake cancelling the FBC restart of `-igfxpmlifecycle` or delaying the check of the new mode
 - `igfxrpsc=5` and `6` work on desktops, which have no battery to report the power source
+- Added `-igfxdrrs` / `enable-drrs` (off by default, Kaby, Coffee and Comet Lake): lower the internal panel's refresh rate while the screen is still, as i915 seamless DRRS does (tested on one MacBookPro16,3)
 - FBC supervision no longer requires ILK_DPFC_CHICKEN bit 8 (i915 sets it on Skylake and Broxton only), so it does not restart FBC when Apple's driver leaves it clear
 - `build-experimental.sh` builds the branch that is checked out (`--branch` selects another one), and `--lilu` replaces an SDK of another version
 - Added `igfxpwr=32768` and `igfxpwr=65536`, on by default for Kaby, Coffee and Comet Lake: set the two bits i915 sets as WaEnableChickenDCPR (0x46430 bit 13) and WAC6entrylatency (0x9044 bit 30) when they are clear, again after a wake or GT reset. `-igfxnodcprwa` (`disable-chicken-dcpr-workaround`) and `-igfxnorc6wa` (`disable-rc6-entry-latency-workaround`) turn them off. Debug builds publish `weg-wa-chicken-dcpr` and `weg-wa-rc6-entry-latency`
