@@ -1222,6 +1222,13 @@ bool IGFX::processKext(KernelPatcher &patcher, size_t index, mach_vm_address_t a
 
 	if ((currentFramebuffer && currentFramebuffer->loadIndex == index) ||
 		(currentFramebufferOpt && currentFramebufferOpt->loadIndex == index)) {
+		if (cpuGeneration == CPUInfo::CpuGeneration::Haswell && checkKernelArgument("igfxhswpf")) {
+			KernelPatcher::RouteRequest request("__ZN24AppleIntelAzulController15paramsPFCompareEP21AppleIntelFramebufferPNS_10CRTCParamsES3_", wrapParamsPFCompare);
+			if (!patcher.routeMultiple(index, &request, 1, address, size)) {
+				SYSLOG("igfx", "failed to route paramsPFCompare on Haswell");
+				patcher.clearError();
+			}
+		}
 		
 		if (guardFBCTimer && getRealFramebuffer(index) == &kextIntelCFLFb) {
 			if (matchesFBCTimerLayout(address, size)) {
@@ -1319,6 +1326,10 @@ bool IGFX::processKext(KernelPatcher &patcher, size_t index, mach_vm_address_t a
 		return true;
 	}
 
+	return false;
+}
+
+bool IGFX::wrapParamsPFCompare(void *that, void *framebuffer, void *params, void *oldParams) {
 	return false;
 }
 

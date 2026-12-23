@@ -1,5 +1,8 @@
  WhateverGreen Changelog
 =======================
+#### v1.7.2
+- Added force modeset for eDP displays on Haswell via igfxhswpf=1, thx @Ampernic
+
 #### v1.7.1
 - Fixed coarse power gating and SAGV not being set again after a sleep without `-igfxpmlifecycle`
 - SAGV is turned off before the framebuffer enables a pipe instead of up to a second later; a pcode error other than an unknown command is retried instead of giving SAGV up until the next boot
