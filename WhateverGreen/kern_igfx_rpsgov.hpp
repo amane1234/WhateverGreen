@@ -123,6 +123,9 @@ struct RPSGovernor {
 		if (parked) {
 			parked = false;
 			freq = clamp(freq > eff ? freq : eff, minF, maxF);
+			// The park moved the frequency without the zone. As in i915, a resume keeps the zone except in the minimum
+			// and maximum bins
+			setPower(freq, minF, maxF, eff, rp1, rp0);
 			downStart = 0;
 			lastStep = now;
 		}

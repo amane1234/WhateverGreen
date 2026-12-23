@@ -1701,6 +1701,8 @@ private:
 		uint8_t *dmcImage {nullptr};
 		const uint32_t *dmcPayload {nullptr};
 		uint32_t dmcPayloadDwords {0}, dmcMmioCount {0}, dmcMmioAddr[8] {}, dmcMmioData[8] {};
+		// Last reading error in the log: a missing file is looked for again every 30 s
+		const char *dmcReadLogged {nullptr};
 		char dmcPath[256] {};
 		const char *dmcLogged {nullptr};
 		uint64_t dmcDebugKey {UINT64_MAX}; // powerKey() under which DC_STATE_DEBUG was last set
@@ -3035,7 +3037,7 @@ private:
 	
 	/**
 	 *  -igfxdrrs / enable-drrs (off by default, Kaby, Coffee and Comet Lake): i915 seamless DRRS for the internal
-	 *  panel. After a second without a flip or cursor update the eDP M/N values are set to the lower pixel clock
+	 *  panel. After a second without a flip or cursor update of the panel the eDP M/N values are set to the lower pixel clock
 	 *  the panel lists in its EDID (e.g. 48 Hz instead of 60 Hz); any activity sets Apple's values again. Gen9 has
 	 *  no M2/N2 registers, so as i915 intel_drrs.c does there, M1/N1 are rewritten (LINK_N1 last arms them).
 	 *  As in i915 the VBT of the firmware must declare seamless DRRS for the panel; -igfxdrrsforce / force-drrs
@@ -3056,6 +3058,8 @@ private:
 		uint32_t powerChanges {0}, switches {0};
 		// Pixel clocks of the panel in kHz from its EDID, and Apple's values while the panel runs at the low one
 		uint32_t highClock {0}, lowClock {0};
+		// Framebuffer of the panel, only compared. Until it is known, and if it stays unknown, updates of every framebuffer count
+		void *panelFramebuffer {nullptr};
 		uint32_t dataHigh {0}, linkHigh {0}, linkLow {0};
 		const char *status {nullptr}, *published {nullptr};
 		// Physical address of the ACPI OpRegion (PCI config ASLS), which leads to the VBT
@@ -3069,6 +3073,7 @@ private:
 
 		void arm(uint64_t deadline);
 		void activity();
+		void screenUpdate(void *framebuffer);
 		// Both require the lock
 		void restore(void *controller);
 		const char *downclock(void *controller);

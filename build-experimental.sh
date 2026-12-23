@@ -6,7 +6,7 @@
 #
 #  Run it inside a WhateverGreen git checkout to build the branch that is checked out, or anywhere else:
 #  outside a checkout (e.g. the script downloaded on its own, or a GitHub ZIP without .git) it clones the
-#  experimental branch (or --branch) into ./WhateverGreen-experimental (or --dir) and builds there; later
+#  master branch (or --branch) into ./WhateverGreen-experimental (or --dir) and builds there; later
 #  runs update that clone.
 #
 #  Usage: ./build-experimental.sh [options]
@@ -25,7 +25,7 @@
 
 set -euo pipefail
 
-DEFAULT_BRANCH="experimental" # for a new clone
+DEFAULT_BRANCH="master" # for a new clone
 BRANCH=""
 REPO_URL="https://github.com/amane1234/WhateverGreen.git"
 CLONE_DIR="$PWD/WhateverGreen-experimental"

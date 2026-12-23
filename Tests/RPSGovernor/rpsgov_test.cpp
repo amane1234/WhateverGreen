@@ -65,6 +65,26 @@ static void testParkAndResume() {
 	CHECK(!g.parked && f >= RPN + 1, "work after a park must resume above RPn, got %u", f);
 }
 
+static void testResumeAtMinimumLeavesHighPowerZone() {
+	auto g = make();
+	uint64_t now = 1000;
+	for (int i = 0; i < 60; ++i)
+		g.update(now += 20, 1000, NONE, RPN, BASE, RP0, RP0);
+	CHECK(g.power == RPSGovernor::HighPower, "RP0 must be in the high power zone, got %u", g.power);
+	// Every park lowers the frequency to resume from; between the end bins i915 keeps the zone
+	g.update(now += 20, NONE, 10, RPN, BASE, RP0, RP0);
+	g.update(now += 20, 700, NONE, RPN, BASE, RP0, RP0);
+	CHECK(g.freq == RP0 - 1 && g.power == RPSGovernor::HighPower, "a resume at %u must keep the zone, got %u", g.freq, g.power);
+	for (int i = 0; i < 20 && g.freq != RPN; ++i) {
+		g.update(now += 20, NONE, 10, RPN, BASE, RP0, RP0);
+		g.update(now += 20, 700, NONE, RPN, BASE, RP0, RP0);
+	}
+	CHECK(g.freq == RPN && g.power == RPSGovernor::LowPower, "a resume at RPn must be in the low power zone, got %u at %u", g.power, g.freq);
+	// 90% is below the 95% this zone wants for a step up
+	const auto f = g.update(now += 20, 900, NONE, RPN, BASE, RP0, RP0);
+	CHECK(f == RPN, "90%% load in the low power zone must not raise RPn, got %u", f);
+}
+
 static void testCeilingDrop() {
 	auto g = make();
 	uint64_t now = 1000;
@@ -110,6 +130,7 @@ int main() {
 	testSteadyMiddleLoadHolds();
 	testIdleFallsToMinimum();
 	testParkAndResume();
+	testResumeAtMinimumLeavesHighPowerZone();
 	testCeilingDrop();
 	testNoSampleKeepsFrequency();
 	testFuzzStaysInRange();

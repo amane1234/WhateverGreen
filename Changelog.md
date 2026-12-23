@@ -2,8 +2,11 @@
 =======================
 #### v1.7.2
 - Added force modeset for eDP displays on Haswell via igfxhswpf=1, thx @Ampernic
-
-#### v1.7.1
+- `igfxrpsc=6` treats a resume at the lowest frequency as low power again, as i915 does; it kept the high power zone and raised the frequency too early
+- `-igfxdrrs` counts screen and cursor updates of the internal panel only, so an active external display no longer keeps the panel at the full rate
+- `igfxrpsc` values above 6 are ignored with a message; they silently worked as `2` (always the maximum frequency)
+- `-igfxdmc` logs a missing firmware file once instead of every 30 seconds
+- `build-experimental.sh` clones the `master` branch when it runs outside a checkout; the `experimental` branch no longer exists
 - Fixed coarse power gating and SAGV not being set again after a sleep without `-igfxpmlifecycle`
 - SAGV is turned off before the framebuffer enables a pipe instead of up to a second later; a pcode error other than an unknown command is retried instead of giving SAGV up until the next boot
 - Fixed requests of WhateverGreen and of Apple's driver mixing in the pcode mailbox
@@ -37,7 +40,6 @@
 - Added `igfxfbc=1` (force FBC) and `igfxfbc=2` (force FBC and dynamic FBC): the platform flags are set and the compressed buffer is reserved, and the DVMT budget, the dynamic FBC prerequisite checks and the FBC supervision veto no longer switch FBC off (they only log). Experimental; see `Manual/IntelPowerExperiments.md`
 - Added `igfxpwr=512` (report whether the framebuffer ever enables PSR; changes nothing) and `igfxpwr=1024` (coarse render/media power gating on top of Apple's RC6, GT1/GT2 host-driver only). Experimental; see `Manual/IntelPowerExperiments.md`
 - Release builds no longer publish any `weg-*` IORegistry property (including the boot-time confirmation properties) or print informational igfx messages (hibernate display cycle, GT floor requests, FBC turned off, FBC timer guard installed); these are Debug-only, and failures are still logged
-- Added support for routing IOReg getProperty in other kexts
 - Fixed the backlight smoother fading the backlight off asynchronously during display/system sleep and raising it to `backlight-smoother-lowerbound` instead of turning it off
 - Fixed `-igfxmlr` overwriting a valid maximum link rate with 0 on panels older than eDP 1.4 (division by zero it is meant to prevent)
 - Fixed `-igfxmlr` modifying the DPCD buffer after a failed AUX read
@@ -68,6 +70,9 @@
 - `-igfxbls` schedules fade steps with a timer instead of sleeping on the workloop and coalesces identical pending requests. See `Manual/IntelPowerExperiments.md`
 - Unknown `igfxpwr` bits and `igfxrpsc=3..6` on unsupported CPUs are now reported in the log instead of being ignored silently
 - AC/battery notifications invalidate the `igfxrpsc=5/6` policy only when the AC state really changes
+
+#### v1.7.1
+- Added support for routing IOReg getProperty in other kexts
 
 #### v1.7.0
 - Added constants for macOS 26 support

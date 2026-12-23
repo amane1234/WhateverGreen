@@ -185,9 +185,13 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 			SYSLOG(log, "igfxrpsc=3 only measures and exists in Debug builds, the option is ignored");
 			rpsc = 0;
 		}
+		if (rpsc > 6) {
+			SYSLOG(log, "igfxrpsc=%u is not valid (1 to 6), the option is ignored", rpsc);
+			rpsc = 0;
+		}
 		enabled = rpsc > 0 && available;
 		mode = min(rpsc, 2U);
-		if (rpsc >= 3 && rpsc <= 6) {
+		if (rpsc >= 3) {
 			auto cpu = BaseDeviceInfo::get().cpuGeneration;
 			mode = available && (cpu == CPUInfo::CpuGeneration::KabyLake ||
 				cpu == CPUInfo::CpuGeneration::CoffeeLake || cpu == CPUInfo::CpuGeneration::CometLake) ? rpsc : 0;
@@ -1777,7 +1781,11 @@ void IGFX::RPSControlPatch::readDMC(void *param0, void *) {
 	auto image = FileIO::readFileToBuffer(self.dmcPath, size);
 	const char *error = image ? self.parseDMC(image, size) : "the firmware file cannot be read";
 	if (error) {
-		SYSLOG(log, "DMC firmware: %s (%s)", error, self.dmcPath);
+		// Only one reading at a time, so nothing else touches dmcReadLogged
+		if (error != self.dmcReadLogged) {
+			self.dmcReadLogged = error;
+			SYSLOG(log, "DMC firmware: %s (%s)%s", error, self.dmcPath, image ? "" : ", trying again every 30 s");
+		}
 		if (image)
 			Buffer::deleter(image);
 		uint64_t period;
@@ -2756,6 +2764,13 @@ void IGFX::PanelDRRS::activity() {
 	IOSimpleLockUnlock(lock);
 }
 
+// A flip or cursor update: one of an external display does not change what the panel shows
+void IGFX::PanelDRRS::screenUpdate(void *framebuffer) {
+	auto panel = __atomic_load_n(&panelFramebuffer, __ATOMIC_ACQUIRE);
+	if (!panel || !framebuffer || framebuffer == panel)
+		activity();
+}
+
 void IGFX::PanelDRRS::restore(void *controller) {
 	if (!low)
 		return;
@@ -2815,6 +2830,13 @@ bool IGFX::PanelDRRS::readEDID() {
 		auto property = display->copyProperty("IODisplayEDID");
 		if (auto data = OSDynamicCast(OSData, property)) {
 			found = true;
+			// IOFramebuffer <- IODisplayConnect <- AppleBacklightDisplay
+			for (auto provider = display->getProvider(); provider; provider = provider->getProvider())
+				if (provider->metaCast("IOFramebuffer")) {
+					__atomic_store_n(&panelFramebuffer, static_cast<void *>(provider), __ATOMIC_RELEASE);
+					break;
+				}
+			SYSLOG_COND(!panelFramebuffer, "igfx", "DRRS: the framebuffer of the panel is unknown, updates of every display count");
 			auto edid = static_cast<const uint8_t *>(data->getBytesNoCopy());
 			uint32_t high = 0, lower = 0, minRefresh = 0;
 			auto refusal = checkVBT(edid, data->getLength(), minRefresh);
@@ -2994,13 +3016,13 @@ void IGFX::PanelDRRS::registerWritten(void *, uint32_t, uint32_t) {
 
 IOReturn IGFX::PanelDRRS::wrapPerformFlip(void *framebuffer, void *transaction, unsigned long long id, void *params) {
 	auto &self = callbackIGFX->modPanelDRRS;
-	self.activity();
+	self.screenUpdate(framebuffer);
 	return self.orgPerformFlip(framebuffer, transaction, id, params);
 }
 
 uintptr_t IGFX::PanelDRRS::wrapSetCursorState(void *controller, void *framebuffer, int x, int y, bool visible, bool force) {
 	auto &self = callbackIGFX->modPanelDRRS;
-	self.activity();
+	self.screenUpdate(framebuffer);
 	return self.orgSetCursorState(controller, framebuffer, x, y, visible, force);
 }
 
