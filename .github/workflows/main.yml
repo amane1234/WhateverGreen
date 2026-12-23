@@ -36,6 +36,8 @@ jobs:
           ./regbit_test
           clang++ -std=c++17 -Wall -Wextra -fsanitize=address,undefined Tests/DRRS/drrs_test.cpp -o drrs_test
           ./drrs_test
+          clang++ -std=c++17 -Wall -Wextra -fsanitize=address,undefined Tests/VBT/vbt_test.cpp -o vbt_test
+          ./vbt_test
           clang++ -std=c++17 -Wall -Wextra -fsanitize=thread Tests/PcodeArbiter/pcode_test.cpp -o pcode_test
           ./pcode_test
 

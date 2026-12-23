@@ -13,10 +13,11 @@
  *  Find the downclock mode of the panel: a detailed timing of the EDID base block that differs from the preferred
  *  (first) one only in a lower pixel clock, and still refreshes at 40 Hz or more.
  *
+ *  @param minRefresh  lowest rate the firmware allows in whole Hz, 0 if unknown
  *  @param high  pixel clock of the preferred mode in kHz
  *  @param low   the lowest pixel clock found in kHz
  */
-static inline bool drrsFindModes(const uint8_t *edid, size_t size, uint32_t &high, uint32_t &low) {
+static inline bool drrsFindModes(const uint8_t *edid, size_t size, uint32_t minRefresh, uint32_t &high, uint32_t &low) {
 	if (!edid || size < 128)
 		return false;
 	const uint8_t *first = edid + 54;
@@ -29,7 +30,9 @@ static inline bool drrsFindModes(const uint8_t *edid, size_t size, uint32_t &hig
 	for (unsigned d = 1; d < 4; ++d) {
 		const uint8_t *mode = first + d * 18;
 		const uint32_t clock = (mode[0] | (mode[1] << 8)) * 10U;
-		bool same = clock && clock < low && clock * 1000ULL >= 40ULL * htotal * vtotal;
+		const uint64_t total = static_cast<uint64_t>(htotal) * vtotal;
+		// The limit of the firmware is compared with the rounded rate (47.99 Hz is 48 Hz), as i915 does
+		bool same = clock && clock < low && clock * 1000ULL >= 40 * total && (clock * 1000ULL + total / 2) / total >= minRefresh;
 		for (unsigned i = 2; same && i < 18; ++i)
 			same = mode[i] == first[i];
 		if (same)

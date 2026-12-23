@@ -3033,6 +3033,8 @@ private:
 	 *  panel. After a second without a flip or cursor update the eDP M/N values are set to the lower pixel clock
 	 *  the panel lists in its EDID (e.g. 48 Hz instead of 60 Hz); any activity sets Apple's values again. Gen9 has
 	 *  no M2/N2 registers, so as i915 intel_drrs.c does there, M1/N1 are rewritten (LINK_N1 last arms them).
+	 *  As in i915 the VBT of the firmware must declare seamless DRRS for the panel; -igfxdrrsforce / force-drrs
+	 *  goes on without it. -igfxdrrsbat / drrs-battery-only switches on battery power only.
 	 */
 	class PanelDRRS: public PatchSubmodule {
 		static constexpr uint32_t PipeConfEDP = 0x7F008, DataM1 = 0x6F030, DataN1 = 0x6F034,
@@ -3051,6 +3053,14 @@ private:
 		uint32_t highClock {0}, lowClock {0};
 		uint32_t dataHigh {0}, linkHigh {0}, linkLow {0};
 		const char *status {nullptr}, *published {nullptr};
+		// Physical address of the ACPI OpRegion (PCI config ASLS), which leads to the VBT
+		static constexpr uint32_t PCIConfigASLS = 0xFC;
+		uint32_t opRegion {0};
+		bool ignoreVBT {false}, batteryOnly {false};
+		// Power source of batteryOnly: used by the idle call only, but for the last two
+		IOService *powerSource {nullptr};
+		IONotifier *powerNotifier {nullptr};
+		uint32_t externalPower {1}, powerSourceGone {0};
 
 		void arm(uint64_t deadline);
 		void activity();
@@ -3058,6 +3068,10 @@ private:
 		void restore(void *controller);
 		const char *downclock(void *controller);
 		bool readEDID();
+		const char *checkVBT(const uint8_t *edid, size_t size, uint32_t &minRefresh);
+		void releasePowerSource();
+		bool onBattery();
+		static IOReturn powerSourceChanged(void *target, void *refCon, UInt32 type, IOService *provider, void *argument, vm_size_t size);
 		void publish();
 		void measure(void *controller);
 		static void idle(thread_call_param_t param0, thread_call_param_t);

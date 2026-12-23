@@ -57,7 +57,7 @@ Optional features of this fork, all off by default:
 - Coarse power gating, and a framebuffer that controls SAGV by itself, were observed on Kaby/Comet Lake laptops (Debug build).
 - PSR/eDP reporting was checked on a laptop with an eDP 1.2 panel without PSR.
 - DC5/DC6 entry counters were checked on a Comet Lake-U MacBookPro16,3.
-- DRRS was checked on a MacBookPro16,3 with a 60/48 Hz panel (Debug build): 48 Hz when idle, 60 Hz while the screen updates, and it resumes after S3. Mode changes and long use are not checked.
+- DRRS was checked on a MacBookPro16,3 with a 60/48 Hz panel (Debug build): 48 Hz when idle, 60 Hz while the screen updates, and it resumes after S3. Mode changes and long use are not checked. The VBT check and the battery-only option were tested on the host only, not on this machine.
 - Forced FBC (`igfxfbc`), the two workaround bits and the later SAGV and wake fixes have not been checked on hardware. Power savings have not been measured.
 
 #### Documentation
@@ -146,7 +146,9 @@ The options of this fork are described in detail in [IntelPowerExperiments](./Ma
 | `igfxpavp=1` 		  | `igfxpavp` property on IGPU 	| Force enable PAVP output 	|
 | `igfxrpsc=1` 		 	| `rps-control` property on IGPU 	| Enable RPS control patch (improves IGPU performance) 	|
 | `igfxsnb=0` 		  | N/A 	| Disable IntelAccelerator name fix for Sandy Bridge CPUs 	|
-| `-igfxdrrs` | `enable-drrs` property on IGPU | Lower the refresh rate of the internal panel after one second without screen updates, using the low rate listed in its EDID |
+| `-igfxdrrs` | `enable-drrs` property on IGPU | Lower the refresh rate of the internal panel after one second without screen updates, using the low rate listed in its EDID. Needs firmware (VBT) that declares seamless DRRS for the panel |
+| `-igfxdrrsbat` | `drrs-battery-only` property on IGPU | With `-igfxdrrs`: lower the refresh rate on battery power only |
+| `-igfxdrrsforce` | `force-drrs` property on IGPU | With `-igfxdrrs`: switch even if the VBT is missing or does not declare seamless DRRS. The panel may flicker or go black |
 | `-igfxdmc` | `enable-dmc-load` and `dmc-firmware-path` properties on IGPU | Load the DMC firmware from a file when the display engine has none |
 | `-igfxs4cycle` | `enable-hibernate-display-cycle` property on IGPU | Put the display to sleep and wake it after a wake from hibernation, to fix a black screen (Skylake+ is where this was seen) |
 | `igfxs4cycledelay=1000` | `hibernate-display-cycle-delay` property on IGPU | Delay of the above in milliseconds, at most 30000 |
