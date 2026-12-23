@@ -1,6 +1,7 @@
  WhateverGreen Changelog
 =======================
 #### v1.7.1
+- `igfxrpsc=6` treats a resume at the lowest frequency as low power again, as i915 does; it kept the high power zone and raised the frequency too early
 - Fixed coarse power gating and SAGV not being set again after a sleep without `-igfxpmlifecycle`
 - SAGV is turned off before the framebuffer enables a pipe instead of up to a second later; a pcode error other than an unknown command is retried instead of giving SAGV up until the next boot
 - Fixed requests of WhateverGreen and of Apple's driver mixing in the pcode mailbox
