@@ -170,10 +170,16 @@ The options of this fork are described in detail in [IntelPowerExperiments](./Ma
 | `-igfxnosagv` | `disable-sagv` property on IGPU | Turn SAGV management off, even if `igfxpwr` asks for it |
 | `-igfxnodcprwa` | `disable-chicken-dcpr-workaround` property on IGPU | Turn the DCPR workaround off, even if `igfxpwr` asks for it |
 | `-igfxnorc6wa` | `disable-rc6-entry-latency-workaround` property on IGPU | Turn the RC6 latency workaround off, even if `igfxpwr` asks for it |
+| `-igfxnoipc` | `disable-ipc` property on IGPU | Turn IPC off, even if `igfxpwr` asks for it |
+| `-igfxnorc6cfg` | `disable-rc6-timers` property on IGPU | Turn the RC6 timers off, even if `igfxpwr` asks for it |
+| `-igfxnoring` | `disable-ring-frequency-table` property on IGPU | Turn the ring frequency table off, even if `igfxpwr` asks for it |
+| `-igfxnorpscfg` | `disable-rps-defaults` property on IGPU | Turn the RPS defaults off, even if `igfxpwr` asks for it |
+| `-igfxnotlb` | `disable-gpgpu-tlb-workaround` property on IGPU | Turn the GPGPU TLB share off, even if `igfxpwr` asks for it |
+| `-igfxnorpe` | `disable-efficient-frequency` property on IGPU | Turn the efficient frequency of the pcode off, even if `igfxpwr` asks for it |
 
 ##### Intel power options (`igfxpwr`)
 
-Add the values to combine them: `igfxpwr=107522` (`2+1024+8192+32768+65536`) turns on FBC, power gating, SAGV and both workaround bits. Each value also has its own IGPU property.
+Add the values to combine them: `igfxpwr=107522` (`2+1024+8192+32768+65536`) turns on FBC, power gating, SAGV and both workaround bits. `igfxpwr=8365058` adds the last six values, which is every i915 default in the table. The last six were not tested on hardware. Each value also has its own IGPU property.
 
 | Value | DeviceProperties | Description |
 |---	|---	|---	|
@@ -194,6 +200,12 @@ Add the values to combine them: `igfxpwr=107522` (`2+1024+8192+32768+65536`) tur
 | `16384` | `force-sagv-management` | Keep managing SAGV when the framebuffer writes its control |
 | `32768` | `enable-chicken-dcpr-workaround` | i915 WaEnableChickenDCPR |
 | `65536` | `enable-rc6-entry-latency-workaround` | i915 WAC6entrylatency |
+| `131072` | `enable-ipc` | Isochronous priority control of the display. Only with equal memory channels |
+| `262144` | `enable-rc6-timers` | i915 RC6 timers (needs RC6 and no Apple GuC) |
+| `524288` | `enable-ring-frequency-table` | Ring at twice the GPU frequency, as i915 tells the pcode. Can cost power under load |
+| `1048576` | `enable-rps-defaults` | i915 video frequency and RP idle hysteresis (needs no Apple GuC) |
+| `2097152` | `enable-gpgpu-tlb-workaround` | i915 WaIncreaseDefaultTLBEntries, for compute performance |
+| `4194304` | `enable-efficient-frequency` | With `igfxrpsc=6`: base frequency from the pcode instead of 300 MHz |
 
 The `enable-*`, `disable-*`, `limit-*`, `report-*` and `force-*` properties are on for any non-zero value. Numeric properties (`igfxpwr`, `igfxfbc`, `rps-control`, `gt-floor-freq`, `dc6config`, `hibernate-display-cycle-delay`) need 4 bytes of little-endian Data. A boot argument wins over the property of the same setting.
 

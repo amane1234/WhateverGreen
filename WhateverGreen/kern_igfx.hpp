@@ -13,6 +13,7 @@
 #include "kern_igfx_backlight.hpp"
 #include "kern_igfx_rpsgov.hpp"
 #include "kern_igfx_regbit.hpp"
+#include "kern_igfx_i915.hpp"
 #include "kern_igfx_pcode.hpp"
 
 #include <Headers/kern_patcher.hpp>
@@ -261,9 +262,14 @@ private:
 		ForceSAGV = 16384,
 		// i915 workaround bits: WaEnableChickenDCPR (GEN8_CHICKEN_DCPR_1) and WAC6entrylatency (FBC_LLC_READ_CTRL)
 		SetChickenDCPR = 32768, SetRC6EntryLatency = 65536,
-		AllPowerOptions = 131071
+		// More i915 defaults: isochronous priority control, RC6 timers, the LLC ring frequency table of the pcode, the RP
+		// registers of gen9_rps_enable(), the GPGPU TLB share and the efficient frequency of the pcode (igfxrpsc=6).
+		// -igfxnoipc, -igfxnorc6cfg, -igfxnoring, -igfxnorpscfg, -igfxnotlb and -igfxnorpe turn them off
+		EnableIPC = 131072, ConfigureRC6 = 262144, ProgramRing = 524288, ConfigureRPS = 1048576,
+		RaiseTLB = 2097152, EfficientRatio = 4194304,
+		AllPowerOptions = 8388607
 	};
-	uint32_t powerDisabled {0}; // PowerOption bits switched off by -igfxnofbc, -igfxnopg, -igfxnosagv, -igfxnodcprwa, -igfxnorc6wa
+	uint32_t powerDisabled {0}; // PowerOption bits switched off by the -igfxno* arguments
 	/**
 	 *  Observation and measurement exist only in DEBUG builds: igfxpwr bits 1 and 256, igfxrpsc=3,
 	 *  -igfxfreqprofile, the -igfxrc6fix report and the lifecycle and FBC wake diagnostics. A Release
@@ -1763,6 +1769,72 @@ private:
 		void reportWorkaround(Workaround &wa);
 		static void keepChickenDCPR(void *controller, uint32_t address, uint32_t value);
 		MMIOWriteInjectionDescriptor dChickenDCPR {ChickenDCPR1, keepChickenDCPR};
+		// igfxpwr=262144, 1048576 and 2097152: registers i915 programs in gen9_rc6_enable(), gen9_rps_enable() and
+		// gtt_write_workarounds(). All of them are in the blitter (GT) ForceWake range and are checked while
+		// the driver holds that domain. When switched off, igfxpwr=1 (Debug) still reads and reports them.
+		struct GTDefaults {
+			const char *name, *property;
+			RegisterSet set;
+			bool active {false};
+			uint32_t reports {0}, reported {0}, logged {0};
+		};
+		static constexpr unsigned RC6ThresholdEntry = 3;
+		GTDefaults rc6Defaults {"RC6 timers", "weg-rc6-timers", {{
+			{0xA09C, 54U << 16, UINT32_MAX}, // GEN6_RC6_WAKE_RATE_LIMIT
+			{0xA0A8, 125000, UINT32_MAX},    // GEN6_RC_EVALUATION_INTERVAL, 160 ms
+			{0xA0AC, 25, UINT32_MAX},        // GEN6_RC_IDLE_HYSTERSIS, 32 us
+			{0xA0B8, 37500, UINT32_MAX}      // GEN6_RC6_THRESHOLD, 48 ms of an evaluation interval
+		}, 4}};
+		GTDefaults rpsDefaults {"RPS defaults", "weg-rps-defaults", {{
+			{0xA00C, 0, 0xFF800000},         // GEN6_RC_VIDEO_FREQ, bits 31:23 (the fused RP1)
+			{0xA070, 10, UINT32_MAX}         // GEN6_RP_IDLE_HYSTERSIS
+		}, 2}};
+		GTDefaults tlbDefaults {"GPGPU TLB share", "weg-gpgpu-tlb", {{
+			{0x4DD4, 0x67F1427F, UINT32_MAX} // GEN8_L3_LRA_1_GPGPU, WaIncreaseDefaultTLBEntries
+		}, 1}};
+		uint32_t gtDefaultsBusy {0};
+		// How RC_CONTROL counts idle time: 0 not known, 1 evaluation intervals (as i915), 2 a timeout
+		uint32_t rc6CountMode {0};
+		bool gtDefaults() const { return rc6Defaults.active || rpsDefaults.active || tlbDefaults.active; }
+		void checkGTDefaults();
+		void reportGTDefaults(GTDefaults &group);
+		// igfxpwr=524288: i915 gen6_update_ring_freq(), once per wake and GT reset
+		static constexpr uint32_t PcodeWriteRingTable = 0x8, PcodeReadRingTable = 0x9;
+		bool ringTable {false}, ringFailed {false};
+		uint32_t ringBusy {0}, ringDone {0}, ringRatio {0}, ringBefore {UINT32_MAX}, ringRejected {0}, ringTimeouts {0}, ringLogged {0};
+		uint64_t ringKey {UINT64_MAX}, ringNext {0};
+		void programRingTable();
+		// igfxpwr=4194304: i915 gen6_rps_init() asks the pcode for the efficient frequency. 0 not known yet, otherwise
+		// RatioKnown and the ratio, or RatioFailed (i915 uses the fused RP1 then)
+		static constexpr uint32_t PcodeEfficientRatio = 0x1A, RatioKnown = 1U << 16, RatioFailed = 1U << 17;
+		bool efficient {false};
+		uint32_t efficientRatio {0}, efficientBusy {0}, efficientTimeouts {0};
+		uint64_t efficientNext {0};
+		void readEfficientRatio();
+		// igfxpwr=131072: isochronous priority control, i915 skl_watermark_ipc_init(). Only with equal memory channels, and
+		// only with watermarks for 4 us more memory latency (Display WA #1141). Apple's driver gets the higher latency
+		// when it reads it from the pcode; IPC stays off until it did and wrote watermarks with it.
+		static constexpr uint32_t DisplayArbiter2 = 0x45004, DisplayArbiter2IPC = 1U << 3; // DISP_ARB_CTL2, DISP_IPC_ENABLE
+		static constexpr uint32_t MemoryChannel0 = 0x14500C, MemoryChannel1 = 0x145010; // MAD_DIMM_CH0, MAD_DIMM_CH1
+		static constexpr uint32_t PlaneWatermarkA = 0x70240, PlaneWatermarkB = 0x71240, PlaneWatermarkC = 0x72240; // plane 1, level 0
+		bool ipc {false}, ipcRegistered {false}, ipcOurs {false}, ipcFailed {false};
+		uint32_t ipcBusy {0}, ipcMemory {0}, ipcWant {0}; // memory: 0 not known, 1 symmetric, 2 not. want: 0 leave, 1 set, 2 clear
+		uint32_t latencyRequest {0};	// what the last pcode command of Apple's driver was: 1 and 2 the memory latency sets
+		uint32_t latencyRaised {0};		// bits 0 and 1: the sets Apple's driver received with the higher latency
+		uint32_t latencyZeroStart {0};	// level 0 reads 0
+		uint32_t ipcPipes {0};			// pipes with a watermark written after that
+		uint64_t ipcKey {UINT64_MAX}, ipcNext {0};
+		const char *ipcLogged {nullptr};
+		uint32_t memoryChannels(void *controller);
+		void manageIPC();
+		static void keepIPC(void *controller, uint32_t address, uint32_t value);
+		static void observeWatermark(void *controller, uint32_t address, uint32_t value);
+		MMIOWriteInjectionDescriptor dDisplayArbiter2 {DisplayArbiter2, keepIPC};
+		MMIOWriteInjectionDescriptor dPlaneWatermarkA {PlaneWatermarkA, observeWatermark};
+		MMIOWriteInjectionDescriptor dPlaneWatermarkB {PlaneWatermarkB, observeWatermark};
+		MMIOWriteInjectionDescriptor dPlaneWatermarkC {PlaneWatermarkC, observeWatermark};
+		// Any of the options above that needs the pcode mailbox or a notification
+		bool linuxDefaults() const { return gtDefaults() || ringTable || efficient || ipc; }
 		static void filterPSR(void *controller, uint32_t address, uint32_t value);
 		// Debug observation (igfxpwr=1): how often the framebuffer wrote each DC_STATE_EN request (bits 1:0) and the last full value
 		uint32_t dcApple[4] {}, dcAppleLast {UINT32_MAX};
@@ -1818,6 +1890,9 @@ private:
 		 */
 		bool available {false};
 		void observeDisplayRead(uint32_t address, uint32_t value, uint64_t epoch);
+		// Apple's read of the pcode data register: the memory latency with 4 us more while IPC is to be used
+		uint32_t filterPcodeData(void *controller, uint32_t value);
+		static constexpr uint32_t PcodeDataRegister = PcodeData;
 		uint32_t currentGeneration() const { return __atomic_load_n(&resetGeneration, __ATOMIC_ACQUIRE); }
 		/**
 		 *  Changes whenever the GPU may have lost what WhateverGreen programmed: with the power generation, at a GT
@@ -1832,7 +1907,7 @@ private:
 			__atomic_fetch_add(&resetRequests, 1U, __ATOMIC_RELAXED);
 			__atomic_fetch_add(&resetGeneration, 1U, __ATOMIC_ACQ_REL);
 		}
-		bool wantsWakeHook() const { return observe || mode >= 3 || gating || rc6Latency.active; }
+		bool wantsWakeHook() const { return observe || mode >= 3 || gating || rc6Latency.active || gtDefaults(); }
 		void wakeRequest(bool set, uint32_t domains, uint32_t context);
 		uint32_t lastGTReleaseAck {UINT32_MAX};
 		void observeFrequency(uint32_t value, uint32_t generation);

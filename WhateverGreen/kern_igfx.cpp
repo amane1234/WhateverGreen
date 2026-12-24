@@ -263,7 +263,10 @@ void IGFX::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 				{"force-sagv-management", ForceSAGV}, {"enable-fbc", RequestFBC},
 				{"enable-power-gating", PowerGating}, {"enable-sagv", ManageSAGV},
 				{"enable-chicken-dcpr-workaround", SetChickenDCPR},
-				{"enable-rc6-entry-latency-workaround", SetRC6EntryLatency}
+				{"enable-rc6-entry-latency-workaround", SetRC6EntryLatency},
+				{"enable-ipc", EnableIPC}, {"enable-rc6-timers", ConfigureRC6},
+				{"enable-ring-frequency-table", ProgramRing}, {"enable-rps-defaults", ConfigureRPS},
+				{"enable-gpgpu-tlb-workaround", RaiseTLB}, {"enable-efficient-frequency", EfficientRatio}
 			};
 			for (auto &p : powerProperties)
 				if (propertyOn(info->videoBuiltin, p.name))
@@ -273,6 +276,12 @@ void IGFX::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 			if (checkKernelArgument("-igfxnosagv") || propertyOn(info->videoBuiltin, "disable-sagv")) powerDisabled |= ManageSAGV | ForceSAGV;
 			if (checkKernelArgument("-igfxnodcprwa") || propertyOn(info->videoBuiltin, "disable-chicken-dcpr-workaround")) powerDisabled |= SetChickenDCPR;
 			if (checkKernelArgument("-igfxnorc6wa") || propertyOn(info->videoBuiltin, "disable-rc6-entry-latency-workaround")) powerDisabled |= SetRC6EntryLatency;
+			if (checkKernelArgument("-igfxnoipc") || propertyOn(info->videoBuiltin, "disable-ipc")) powerDisabled |= EnableIPC;
+			if (checkKernelArgument("-igfxnorc6cfg") || propertyOn(info->videoBuiltin, "disable-rc6-timers")) powerDisabled |= ConfigureRC6;
+			if (checkKernelArgument("-igfxnoring") || propertyOn(info->videoBuiltin, "disable-ring-frequency-table")) powerDisabled |= ProgramRing;
+			if (checkKernelArgument("-igfxnorpscfg") || propertyOn(info->videoBuiltin, "disable-rps-defaults")) powerDisabled |= ConfigureRPS;
+			if (checkKernelArgument("-igfxnotlb") || propertyOn(info->videoBuiltin, "disable-gpgpu-tlb-workaround")) powerDisabled |= RaiseTLB;
+			if (checkKernelArgument("-igfxnorpe") || propertyOn(info->videoBuiltin, "disable-efficient-frequency")) powerDisabled |= EfficientRatio;
 		}
 		// igfxfbc=1: force FBC, igfxfbc=2: force FBC and dynamic FBC
 		uint32_t forceLevel = 0;
@@ -1447,6 +1456,8 @@ uint32_t IGFX::MMIORegistersReadSupport::wrapReadRegister32(void *controller, ui
 			s.watchAwaitClock(epoch);
 		auto wake = s.systemWake ? __atomic_load_n(s.systemWake, __ATOMIC_ACQUIRE) : 0;
 		auto value = s.modMMIORegistersReadSupport.orgReadRegister32(controller, address);
+		if (address == RPSControlPatch::PcodeDataRegister)
+			return s.modRPSControlPatch.filterPcodeData(controller, value);
 		if ((epoch & 7) == AwaitClock && address == 0x46000 && value != UINT32_MAX && (value & 0x7ff)) {
 			void *owner = nullptr;
 			if (__atomic_compare_exchange_n(&s.powerController, &owner, controller, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) || owner == controller) {
@@ -1484,6 +1495,8 @@ uint32_t IGFX::MMIORegistersReadSupport::wrapReadRegister32(void *controller, ui
 	auto generation = (address == 0xA090 || address == 0xA01C) ? callbackIGFX->modRPSControlPatch.currentGeneration() : 0;
 #endif
 	uint32_t retVal = callbackIGFX->modMMIORegistersReadSupport.orgReadRegister32(controller, address);
+	if (address == RPSControlPatch::PcodeDataRegister)
+		retVal = s.modRPSControlPatch.filterPcodeData(controller, retVal);
 	if (s.lifecycle && s.token() != epoch)
 		return retVal;
 #ifdef DEBUG
