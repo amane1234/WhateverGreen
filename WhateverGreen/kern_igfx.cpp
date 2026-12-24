@@ -579,8 +579,14 @@ const char FBCPlaneOff[] = "primary plane off";
 
 uint64_t IGFX::fbcSignature(const FBCCheck &c) {
 	// Geometry identity of the surface FBC tracks, without its flipping address
-	return (static_cast<uint64_t>(c.planeCtl & 0x8F001C33) << 32) ^ (static_cast<uint64_t>(c.planeStride) << 16) ^
-		c.planeSize ^ (static_cast<uint64_t>(c.cbBase) << 8) ^ ((c.control >> 6) & 3);
+	// Mixed one after the other: shifted and XORed together, the bits of two fields could cancel each other out
+	uint64_t hash = 0;
+	const uint32_t fields[] {c.planeCtl & 0x8F001C33, c.planeStride, c.planeSize, c.cbBase, (c.control >> 6) & 3};
+	for (auto field : fields) {
+		hash = (hash ^ field) * 0x9E3779B97F4A7C15ULL;
+		hash ^= hash >> 32;
+	}
+	return hash;
 }
 
 const char *IGFX::readFBCState(IOService *controller, FBCCheck &c, bool native) {
@@ -1222,7 +1228,9 @@ bool IGFX::processKext(KernelPatcher &patcher, size_t index, mach_vm_address_t a
 
 	if ((currentFramebuffer && currentFramebuffer->loadIndex == index) ||
 		(currentFramebufferOpt && currentFramebufferOpt->loadIndex == index)) {
-		if (cpuGeneration == CPUInfo::CpuGeneration::Haswell && checkKernelArgument("igfxhswpf")) {
+		uint32_t panelFitterModeset = 0;
+		if (cpuGeneration == CPUInfo::CpuGeneration::Haswell &&
+			PE_parse_boot_argn("igfxhswpf", &panelFitterModeset, sizeof(panelFitterModeset)) && panelFitterModeset) {
 			KernelPatcher::RouteRequest request("__ZN24AppleIntelAzulController15paramsPFCompareEP21AppleIntelFramebufferPNS_10CRTCParamsES3_", wrapParamsPFCompare);
 			if (!patcher.routeMultiple(index, &request, 1, address, size)) {
 				SYSLOG("igfx", "failed to route paramsPFCompare on Haswell");
@@ -2450,6 +2458,8 @@ void *IGFX::wrapIgBufferWithOptions(void *accelTask, unsigned long size, unsigne
 				MachInfo::setKernelWriting(false, KernelPatcher::kernelWriteLock);
 			} else {
 				SYSLOG("igfx", "ig buffer protection upgrade failure %d", status);
+				Buffer::deleter(callbackIGFX->dummyFirmwareBuffer);
+				callbackIGFX->dummyFirmwareBuffer = nullptr;
 			}
 		} else if (callbackIGFX->dummyFirmwareBuffer) {
 			SYSLOG("igfx", "ig shared buffer allocation failure");
@@ -2534,6 +2544,24 @@ void IGFX::loadIGScheduler4Patches(KernelPatcher &patcher, size_t index, mach_vm
 		SYSLOG("igfx", "failed to resolve __KmGen9GuCBinary %d", patcher.getError());
 		patcher.clearError();
 	}
+}
+
+/**
+ *  Tell the 24 byte connectors of Ice Lake from the 12 byte ones, both of which are accepted there
+ *
+ *  Index, bus and pipe share the first word of a 12 byte connector and its type comes next, while they have a word each
+ *  in the 24 byte one, followed by a word of padding.
+ */
+static bool isWideConnectorData(const void *data, size_t size) {
+	if (!data || !size || size % sizeof(ConnectorInfoICL))
+		return false;
+	auto connectors = static_cast<const ConnectorInfoICL *>(data);
+	for (size_t i = 0; i < size / sizeof(ConnectorInfoICL); i++) {
+		const auto &con = connectors[i];
+		if ((con.index > 0xFF && con.index != UINT32_MAX) || con.busId > 0xFF || con.pipe > 0xFF || con.pad)
+			return false;
+	}
+	return true;
 }
 
 bool IGFX::loadPatchesFromDevice(IORegistryEntry *igpu, uint32_t currentFramebufferId) {
@@ -2624,7 +2652,21 @@ bool IGFX::loadPatchesFromDevice(IORegistryEntry *igpu, uint32_t currentFramebuf
 				if (allData) {
 					auto allDataSize = allData->getLength();
 					auto replaceCount = allDataSize / sizeof(ConnectorInfo);
-					if (0 == allDataSize % sizeof(ConnectorInfo) && i + replaceCount <= arrsize(framebufferPatch.connectors)) {
+					if (cpuGeneration == CPUInfo::CpuGeneration::IceLake && isWideConnectorData(allData->getBytesNoCopy(), allDataSize)) {
+						// The native 24 byte connectors of Ice Lake
+						replaceCount = allDataSize / sizeof(ConnectorInfoICL);
+						if (i + replaceCount <= arrsize(framebufferPatch.connectors)) {
+							auto replacementConnectors = static_cast<const ConnectorInfoICL *>(allData->getBytesNoCopy());
+							for (size_t j = 0; j < replaceCount; j++) {
+								framebufferPatch.connectors[i+j] = replacementConnectors[j];
+								connectorPatchFlags[i+j].bits.CPFIndex = true;
+								connectorPatchFlags[i+j].bits.CPFBusId = true;
+								connectorPatchFlags[i+j].bits.CPFPipe = true;
+								connectorPatchFlags[i+j].bits.CPFType = true;
+								connectorPatchFlags[i+j].bits.CPFFlags = true;
+							}
+						}
+					} else if (0 == allDataSize % sizeof(ConnectorInfo) && i + replaceCount <= arrsize(framebufferPatch.connectors)) {
 						auto replacementConnectors = reinterpret_cast<const ConnectorInfo*>(allData->getBytesNoCopy());
 						for (size_t j = 0; j < replaceCount; j++) {
 							framebufferPatch.connectors[i+j].index = replacementConnectors[j].index;
@@ -2683,7 +2725,15 @@ bool IGFX::loadPatchesFromDevice(IORegistryEntry *igpu, uint32_t currentFramebuf
 			snprintf(name, sizeof(name), "framebuffer-patch%lu-replace", i);
 			auto framebufferPatchReplace = OSDynamicCast(OSData, igpu->getProperty(name));
 			snprintf(name, sizeof(name), "framebuffer-patch%lu-count", i);
-			(void)WIOKit::getOSDataValue(igpu, name, framebufferPatchCount);
+			// Device properties are 32-bit like all the others here; 64-bit ones were the only ones read before
+			if (auto countData = OSDynamicCast(OSData, igpu->getProperty(name))) {
+				if (countData->getLength() == sizeof(uint32_t))
+					framebufferPatchCount = *static_cast<const uint32_t *>(countData->getBytesNoCopy());
+				else if (countData->getLength() == sizeof(uint64_t))
+					framebufferPatchCount = static_cast<size_t>(*static_cast<const uint64_t *>(countData->getBytesNoCopy()));
+				else
+					SYSLOG("igfx", "%s has an invalid length of %u bytes, using 1", name, countData->getLength());
+			}
 
 			if (!framebufferPatchFind || !framebufferPatchReplace)
 				continue;
@@ -2706,8 +2756,11 @@ bool IGFX::loadPatchesFromDevice(IORegistryEntry *igpu, uint32_t currentFramebuf
 }
 
 uint8_t *IGFX::findFramebufferId(uint32_t framebufferId, uint8_t *startingAddress, size_t maxSize) {
+	// The table can be closer to the end of the framebuffer kext than maxSize
+	if (startingAddress >= framebufferStart && startingAddress < framebufferStart + framebufferSize)
+		maxSize = min(maxSize, static_cast<size_t>(framebufferStart + framebufferSize - startingAddress));
 	uint32_t *startAddress = reinterpret_cast<uint32_t *>(startingAddress);
-	uint32_t *endAddress = reinterpret_cast<uint32_t *>(startingAddress + maxSize);
+	uint32_t *endAddress = startAddress + maxSize / sizeof(uint32_t);
 	while (startAddress < endAddress) {
 		if (*startAddress == framebufferId)
 			return reinterpret_cast<uint8_t *>(startAddress);
@@ -2795,7 +2848,7 @@ bool IGFX::applyPatch(const KernelPatcher::LookupPatch &patch, uint8_t *starting
 }
 
 bool IGFX::setDictUInt32(OSDictionary *dict, const char *key, UInt32 value) {
-    auto *num = OSNumber::withNumber(value, sizeof(UInt32));
+    auto *num = OSNumber::withNumber(value, 32);
 	if (!num)
 		return false;
 	
@@ -2992,8 +3045,8 @@ bool IGFX::applyDPtoHDMIPatch(uint32_t framebufferId, T *platformInformationList
 
 	bool found = false;
 	for (size_t i = 0; i < arrsize(frame->connectors); i++) {
-		DBGLOG("igfx", "connector [%lu] busId: 0x%02X, pipe: %d, type: 0x%08X, flags: 0x%08X", i, platformInformationList[i].connectors[i].busId, platformInformationList[i].connectors[i].pipe,
-			   platformInformationList[i].connectors[i].type, platformInformationList[i].connectors[i].flags);
+		DBGLOG("igfx", "connector [%lu] busId: 0x%02X, pipe: %d, type: 0x%08X, flags: 0x%08X", i, frame->connectors[i].busId, frame->connectors[i].pipe,
+			   frame->connectors[i].type, frame->connectors[i].flags.value);
 
 		if (frame->connectors[i].type == ConnectorDP) {
 			frame->connectors[i].type = ConnectorHDMI;
@@ -3021,8 +3074,9 @@ void IGFX::applyFramebufferPatches() {
 		else if (cpuGeneration == CPUInfo::CpuGeneration::Broadwell)
 			success = applyPlatformInformationListPatch(framebufferId, static_cast<FramebufferBDW *>(gPlatformInformationList));
 		else if (cpuGeneration == CPUInfo::CpuGeneration::Skylake || cpuGeneration == CPUInfo::CpuGeneration::KabyLake ||
-				 (cpuGeneration == CPUInfo::CpuGeneration::CoffeeLake && static_cast<FramebufferSKL *>(gPlatformInformationList)->framebufferId == 0x591E0000))
-			//FIXME: write this in a nicer way (coffee pretending to be Kaby, detecting via first kaby frame)
+				 ((cpuGeneration == CPUInfo::CpuGeneration::CoffeeLake || cpuGeneration == CPUInfo::CpuGeneration::CometLake) &&
+				  static_cast<FramebufferSKL *>(gPlatformInformationList)->framebufferId == 0x591E0000))
+			//FIXME: write this in a nicer way (coffee and comet pretending to be Kaby, detecting via first kaby frame)
 			success = applyPlatformInformationListPatch(framebufferId, static_cast<FramebufferSKL *>(gPlatformInformationList));
 		else if (cpuGeneration == CPUInfo::CpuGeneration::CoffeeLake)
 			success = applyPlatformInformationListPatch(framebufferId, static_cast<FramebufferCFL *>(gPlatformInformationList));
@@ -3045,51 +3099,50 @@ void IGFX::applyFramebufferPatches() {
 	}
 
 	uint8_t *platformInformationAddress = findFramebufferId(framebufferId, static_cast<uint8_t *>(gPlatformInformationList), PAGE_SIZE);
-	if (platformInformationAddress) {
-		for (size_t i = 0; i < MaxFramebufferPatchCount; i++) {
-			if (!framebufferPatches[i].find || !framebufferPatches[i].replace)
-				continue;
+	// A patch may name a framebuffer id of its own, so the current one need not be in the table
+	for (size_t i = 0; i < MaxFramebufferPatchCount; i++) {
+		if (!framebufferPatches[i].find || !framebufferPatches[i].replace)
+			continue;
 
-			if (framebufferPatches[i].framebufferId != framebufferId)    {
-				framebufferId = framebufferPatches[i].framebufferId;
-				platformInformationAddress = findFramebufferId(framebufferId, static_cast<uint8_t *>(gPlatformInformationList), PAGE_SIZE);
-			}
-
-			// Skipped patches release their data like applied ones (it used to leak)
-			auto dropPatch = [this, i]() {
-				OSSafeReleaseNULL(framebufferPatches[i].find);
-				OSSafeReleaseNULL(framebufferPatches[i].replace);
-			};
-
-			if (!platformInformationAddress) {
-				DBGLOG("igfx", "patch %lu framebufferId 0x%08X not found", i, framebufferId);
-				dropPatch();
-				continue;
-			}
-
-			if (framebufferPatches[i].find->getLength() != framebufferPatches[i].replace->getLength()) {
-				SYSLOG("igfx", "patch %lu framebufferId 0x%08X find and replace lengths differ, skipped", i, framebufferId);
-				dropPatch();
-				continue;
-			}
-
-			KernelPatcher::LookupPatch patch {};
-			patch.kext = currentFramebuffer;
-			patch.find = static_cast<const uint8_t *>(framebufferPatches[i].find->getBytesNoCopy());
-			patch.replace = static_cast<const uint8_t *>(framebufferPatches[i].replace->getBytesNoCopy());
-			patch.size = framebufferPatches[i].find->getLength();
-			patch.count = framebufferPatches[i].count;
-
-			if (applyPatch(patch, platformInformationAddress, PAGE_SIZE))
-				DBGLOG("igfx", "patch %lu framebufferId 0x%08X successful", i, framebufferId);
-			else
-				DBGLOG("igfx", "patch %lu framebufferId 0x%08X failed", i, framebufferId);
-
-			framebufferPatches[i].find->release();
-			framebufferPatches[i].find = nullptr;
-			framebufferPatches[i].replace->release();
-			framebufferPatches[i].replace = nullptr;
+		if (framebufferPatches[i].framebufferId != framebufferId)    {
+			framebufferId = framebufferPatches[i].framebufferId;
+			platformInformationAddress = findFramebufferId(framebufferId, static_cast<uint8_t *>(gPlatformInformationList), PAGE_SIZE);
 		}
+
+		// Skipped patches release their data like applied ones (it used to leak)
+		auto dropPatch = [this, i]() {
+			OSSafeReleaseNULL(framebufferPatches[i].find);
+			OSSafeReleaseNULL(framebufferPatches[i].replace);
+		};
+
+		if (!platformInformationAddress) {
+			DBGLOG("igfx", "patch %lu framebufferId 0x%08X not found", i, framebufferId);
+			dropPatch();
+			continue;
+		}
+
+		if (framebufferPatches[i].find->getLength() != framebufferPatches[i].replace->getLength()) {
+			SYSLOG("igfx", "patch %lu framebufferId 0x%08X find and replace lengths differ, skipped", i, framebufferId);
+			dropPatch();
+			continue;
+		}
+
+		KernelPatcher::LookupPatch patch {};
+		patch.kext = currentFramebuffer;
+		patch.find = static_cast<const uint8_t *>(framebufferPatches[i].find->getBytesNoCopy());
+		patch.replace = static_cast<const uint8_t *>(framebufferPatches[i].replace->getBytesNoCopy());
+		patch.size = framebufferPatches[i].find->getLength();
+		patch.count = framebufferPatches[i].count;
+
+		if (applyPatch(patch, platformInformationAddress, PAGE_SIZE))
+			DBGLOG("igfx", "patch %lu framebufferId 0x%08X successful", i, framebufferId);
+		else
+			DBGLOG("igfx", "patch %lu framebufferId 0x%08X failed", i, framebufferId);
+
+		framebufferPatches[i].find->release();
+		framebufferPatches[i].find = nullptr;
+		framebufferPatches[i].replace->release();
+		framebufferPatches[i].replace = nullptr;
 	}
 }
 
@@ -3109,7 +3162,8 @@ void IGFX::applyHdmiAutopatch() {
 	else if (cpuGeneration == CPUInfo::CpuGeneration::Broadwell)
 		success = applyDPtoHDMIPatch(framebufferId, static_cast<FramebufferBDW *>(gPlatformInformationList));
 	else if (cpuGeneration == CPUInfo::CpuGeneration::Skylake || cpuGeneration == CPUInfo::CpuGeneration::KabyLake ||
-			 (cpuGeneration == CPUInfo::CpuGeneration::CoffeeLake && static_cast<FramebufferSKL *>(gPlatformInformationList)->framebufferId == 0x591E0000))
+			 ((cpuGeneration == CPUInfo::CpuGeneration::CoffeeLake || cpuGeneration == CPUInfo::CpuGeneration::CometLake) &&
+				  static_cast<FramebufferSKL *>(gPlatformInformationList)->framebufferId == 0x591E0000))
 		success = applyDPtoHDMIPatch(framebufferId, static_cast<FramebufferSKL *>(gPlatformInformationList));
 	else if (cpuGeneration == CPUInfo::CpuGeneration::CoffeeLake)
 		success = applyDPtoHDMIPatch(framebufferId, static_cast<FramebufferCFL *>(gPlatformInformationList));

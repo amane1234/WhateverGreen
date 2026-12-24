@@ -1009,6 +1009,18 @@ private:
 	 */
 	class DPCDMaxLinkRateFix: public PatchSubmodule {
 		/**
+		 *  The arguments of one `ReadAUX()` call that platform-independent code hands back to the driver
+		 *
+		 *  @note They stay on the stack of the call: the driver can read from the AUX channels of two ports at the same time.
+		 */
+		struct AUXContext {
+			AppleIntelFramebufferController *controller {nullptr};	///< [CFL-] The framebuffer controller
+			IORegistryEntry *framebuffer {nullptr};					///< [CFL-] The framebuffer
+			void *displayPath {nullptr};							///< [CFL-] The display path
+			AppleIntelPort *port {nullptr};							///< [ICL+] The port, nullptr on CFL-
+		};
+		
+		/**
 		 *  User-specified maximum link rate value in the DPCD buffer
 		 *
 		 *  Auto: Default value is 0x00 to detect the maximum link rate automatically;
@@ -1030,35 +1042,7 @@ private:
 		/**
 		 *  Read and publish the PSR support of the builtin panel (DPCD 0x070) and its eDP revision (DPCD 0x700)
 		 */
-		void reportPanelPSR();
-		
-		/**
-		 *  [CFL-] The framebuffer controller instance passed to `ReadAUX()`
-		 *
-		 *  @note This field is set to invoke platform-independent ReadAUX().
-		 */
-		AppleIntelFramebufferController *controller {nullptr};
-		
-		/**
-		 *  [CFL-] The framebuffer instance passed to `ReadAUX()`
-		 *
-		 *  @note This field is set to invoke platform-independent ReadAUX().
-		 */
-		IORegistryEntry *framebuffer {nullptr};
-		
-		/**
-		 *  [CFL-] The display path instance passed to `ReadAUX()`
-		 *
-		 *  @note This field is set to invoke platform-independent ReadAUX().
-		 */
-		void *displayPath {nullptr};
-		
-		/**
-		 *  [ICL+] The port instance passed to `ReadAUX()`
-		 *
-		 *  @note This field is set to invoke platform-independent ReadAUX().
-		 */
-		AppleIntelPort *port {nullptr};
+		void reportPanelPSR(const AUXContext &context);
 		
 		/**
 		 *  [CFL-] Original AppleIntelFramebufferController::ReadAUX function
@@ -1113,13 +1097,14 @@ private:
 		/**
 		 *  [Common] ReadAUX wrapper to modify the maximum link rate value in the DPCD buffer
 		 *
+		 *  @param context The platform-dependent arguments of the call
 		 *  @param address DPCD register address
 		 *  @param buffer A non-null buffer to store bytes read from DPCD
 		 *  @param length Specify the number of bytes read from the register at `address`
 		 *  @return `kIOReturnSuccess` on success, other values otherwise.
 		 *  @note This function is independent of the platform.
 		 */
-		static IOReturn wrapReadAUX(uint32_t address, void *buffer, uint32_t length);
+		static IOReturn wrapReadAUX(const AUXContext &context, uint32_t address, void *buffer, uint32_t length);
 		
 		/**
 		 *  [Common] Read from DPCD via DisplayPort AUX channel
@@ -1130,7 +1115,7 @@ private:
 		 *  @return `kIOReturnSuccess` on success, other values otherwise.
 		 *  @note This function is independent of the platform.
 		 */
-		IOReturn orgReadAUX(uint32_t address, void* buffer, uint32_t length);
+		IOReturn orgReadAUX(const AUXContext &context, uint32_t address, void* buffer, uint32_t length);
 		
 		/**
 		 *  [Common] Retrieve the framebuffer index
@@ -1139,7 +1124,7 @@ private:
 		 *  @return `true` on success, `false` otherwise.
 		 *  @note This function is independent of the platform.
 		 */
-		bool getFramebufferIndex(uint32_t &index);
+		bool getFramebufferIndex(const AUXContext &context, uint32_t &index);
 		
 		/**
 		 *  [Helper] Verify the given link rate value
@@ -1166,10 +1151,10 @@ private:
 		 *
 		 *  @return The maximum link rate value on success, `0` otherwise.
 		 *  @note This function is independent of the platform.
-		 *  @note This function also returns `0` if the maximum link rate found in the table is not supported by Apple's driver.
+		 *  @note This function also returns `0` if no link rate found in the table is supported by Apple's driver.
 		 *  @note The driver only supports `0x06` (RBR), `0x0A` (HBR), `0x0C` (Apple's Internal), `0x14` (HBR2), `0x1E` (HBR3).
 		 */
-		uint32_t probeMaxLinkRate();
+		uint32_t probeMaxLinkRate(const AUXContext &context);
 		
 		/**
 		 *  [CFL-] Process the framebuffer kext for CFL- platforms
@@ -2104,6 +2089,14 @@ private:
 		uint32_t targetBacklightFrequency {};
 		
 		/**
+		 *  Get the PWM frequency to program: the one the system firmware had set, the fallback one if there was none
+		 *
+		 *  @note A register that does not answer (all ones) is no result: the fallback value is used for now and the
+		 *        register is read again next time.
+		 */
+		uint32_t getTargetBacklightFrequency(void *controller);
+		
+		/**
 		 *  [KBL ] User-requested pwm control value obtained from BXT_BLC_PWM_CTL1.
 		 */
 		uint32_t targetPwmControl {};
@@ -2236,6 +2229,11 @@ private:
 			bool isValid() const {
 				return this->start != 0 && this->end != 0 && this->registerController != 0;
 			}
+			
+			/**
+			 *  The least number of bytes needed to revert the inlined invocation, see `revertInlinedInvocation()`
+			 */
+			static constexpr size_t kMinPatchSize = 44;
 			
 			/**
 			 *  Calculate the number of bytes that can be safely replaced
@@ -2578,6 +2576,11 @@ private:
 		 *  @note This is needed on KBL platform only.
 		 */
 		uint32_t firmwareBacklightControl {0};
+		
+		/**
+		 *  The value Apple's driver writes to `BXT_BLC_PWM_CTL1`, used if the system firmware left the PWM off
+		 */
+		static constexpr uint32_t kDefaultBacklightControl = 0xC0000000;
 		
 		/**
 		 *  Fetch and preserve the PWM control value set by the system firmware

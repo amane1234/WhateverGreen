@@ -181,26 +181,28 @@ void IGFX::DPCDMaxLinkRateFix::processFramebufferKext(KernelPatcher &patcher, si
 }
 
 IOReturn IGFX::DPCDMaxLinkRateFix::wrapCFLReadAUX(AppleIntelFramebufferController *that, IORegistryEntry *framebuffer, uint32_t address, uint16_t length, void *buffer, void *displayPath) {
-	// Store required arguments for platform-independent function call
-	callbackIGFX->modDPCDMaxLinkRateFix.controller = that;
-	callbackIGFX->modDPCDMaxLinkRateFix.framebuffer = framebuffer;
-	callbackIGFX->modDPCDMaxLinkRateFix.displayPath = displayPath;
+	// Collect the arguments of the platform-independent function call
+	AUXContext context;
+	context.controller = that;
+	context.framebuffer = framebuffer;
+	context.displayPath = displayPath;
 	
 	// Invoke the platform-independent wrapper function
 	DBGLOG("igfx", "MLR: [CFL-] wrapReadAUX() Called with controller at 0x%llx and framebuffer at 0x%llx.", that, framebuffer);
-	return callbackIGFX->modDPCDMaxLinkRateFix.wrapReadAUX(address, buffer, length);
+	return wrapReadAUX(context, address, buffer, length);
 }
 
 IOReturn IGFX::DPCDMaxLinkRateFix::wrapICLReadAUX(AppleIntelPort *that, uint32_t address, void *buffer, uint32_t length) {
-	// Store required arguments for platform-independent function call
-	callbackIGFX->modDPCDMaxLinkRateFix.port = that;
+	// Collect the arguments of the platform-independent function call
+	AUXContext context;
+	context.port = that;
 	
 	// Invoke the platform-independent wrapper function
 	DBGLOG("igfx", "MLR: [ICL+] wrapReadAUX() Called with port at 0x%llx.", that);
-	return callbackIGFX->modDPCDMaxLinkRateFix.wrapReadAUX(address, buffer, length);
+	return wrapReadAUX(context, address, buffer, length);
 }
 
-IOReturn IGFX::DPCDMaxLinkRateFix::wrapReadAUX(uint32_t address, void *buffer, uint32_t length) {
+IOReturn IGFX::DPCDMaxLinkRateFix::wrapReadAUX(const AUXContext &context, uint32_t address, void *buffer, uint32_t length) {
 	//
 	// Abstract:
 	//
@@ -226,7 +228,7 @@ IOReturn IGFX::DPCDMaxLinkRateFix::wrapReadAUX(uint32_t address, void *buffer, u
 	// Phase 3: https://www.firewolf.science/2020/10/coffee-lake-intel-uhd-graphics-630-on-macos-catalina-the-ultimate-solution-to-the-kernel-panic-due-to-division-by-zero-in-the-framebuffer-driver/
 
 	// Call the original ReadAUX() function to read from DPCD
-	IOReturn retVal = callbackIGFX->modDPCDMaxLinkRateFix.orgReadAUX(address, buffer, length);
+	IOReturn retVal = callbackIGFX->modDPCDMaxLinkRateFix.orgReadAUX(context, address, buffer, length);
 
 	// Guard: Check the DPCD register address
 	// The first 16 fields of the receiver capabilities reside at 0x0 (DPCD Register Address)
@@ -242,7 +244,7 @@ IOReturn IGFX::DPCDMaxLinkRateFix::wrapReadAUX(uint32_t address, void *buffer, u
 	// We read the value of "IOFBDependentIndex" instead of accessing that field directly
 	uint32_t index;
 	// Guard: Should be able to retrieve the index from the registry
-	if (!callbackIGFX->modDPCDMaxLinkRateFix.getFramebufferIndex(index)) {
+	if (!callbackIGFX->modDPCDMaxLinkRateFix.getFramebufferIndex(context, index)) {
 		SYSLOG("igfx", "MLR: [COMM] wrapReadAUX() Failed to read the current framebuffer index.");
 		return retVal;
 	}
@@ -255,7 +257,7 @@ IOReturn IGFX::DPCDMaxLinkRateFix::wrapReadAUX(uint32_t address, void *buffer, u
 
 	auto &self = callbackIGFX->modDPCDMaxLinkRateFix;
 	if (self.reportPSR && !__atomic_exchange_n(&self.panelReported, 1U, __ATOMIC_ACQ_REL))
-		self.reportPanelPSR();
+		self.reportPanelPSR(context);
 	if (!self.patchLinkRate)
 		return retVal;
 
@@ -268,7 +270,7 @@ IOReturn IGFX::DPCDMaxLinkRateFix::wrapReadAUX(uint32_t address, void *buffer, u
 		caps->maxLinkRate = callbackIGFX->modDPCDMaxLinkRateFix.maxLinkRate;
 	} else {
 		DBGLOG("igfx", "MLR: [COMM] wrapReadAUX() Will probe the maximum link rate from the table.");
-		auto probed = callbackIGFX->modDPCDMaxLinkRateFix.probeMaxLinkRate();
+		auto probed = callbackIGFX->modDPCDMaxLinkRateFix.probeMaxLinkRate(context);
 		if (probed != 0) {
 			caps->maxLinkRate = probed;
 			// The graphics driver tries to read the maximum link rate from both DPCD address 0x0 and 0x2200.
@@ -294,9 +296,9 @@ IOReturn IGFX::DPCDMaxLinkRateFix::wrapReadAUX(uint32_t address, void *buffer, u
 }
 
 // Reads only: DP_PSR_SUPPORT (0x070, as Linux intel_psr_init_dpcd()) and DP_EDP_DPCD_REV (0x700)
-void IGFX::DPCDMaxLinkRateFix::reportPanelPSR() {
+void IGFX::DPCDMaxLinkRateFix::reportPanelPSR(const AUXContext &context) {
 	uint8_t psr[2] {};
-	if (orgReadAUX(0x070, psr, sizeof(psr)) != kIOReturnSuccess) {
+	if (orgReadAUX(context, 0x070, psr, sizeof(psr)) != kIOReturnSuccess) {
 		SYSLOG("igfx", "PSR: failed to read the panel's PSR support");
 		callbackIGFX->modRPSControlPatch.publish("weg-psr-panel", "DPCD 0x70 unreadable");
 		// Try again with the next receiver capability read
@@ -309,33 +311,36 @@ void IGFX::DPCDMaxLinkRateFix::reportPanelPSR() {
 	callbackIGFX->modRPSControlPatch.publish("weg-psr-panel", support);
 	callbackIGFX->modRPSControlPatch.publish("weg-psr-panel-dpcd", static_cast<uint32_t>(psr[0]));
 	uint8_t revision = 0;
-	if (orgReadAUX(DPCD_EDP_VERSION_ADDRESS, &revision, 1) == kIOReturnSuccess)
+	if (orgReadAUX(context, DPCD_EDP_VERSION_ADDRESS, &revision, 1) == kIOReturnSuccess)
 		callbackIGFX->modRPSControlPatch.publish("weg-edp-dpcd-rev", static_cast<uint32_t>(revision));
 }
 
-IOReturn IGFX::DPCDMaxLinkRateFix::orgReadAUX(uint32_t address, void *buffer, uint32_t length) {
-	if (port != nullptr) {
+IOReturn IGFX::DPCDMaxLinkRateFix::orgReadAUX(const AUXContext &context, uint32_t address, void *buffer, uint32_t length) {
+	if (context.port != nullptr) {
 		// ICL+
 		DBGLOG("igfx", "MLR: [COMM] orgReadAUX() Routed to ICL IMP with Address = 0x%x; Length = %u.", address, length);
-		return orgICLReadAUX(port, address, buffer, length);
+		return orgICLReadAUX(context.port, address, buffer, length);
 	}
 	
 	// CFL-
 	DBGLOG("igfx", "MLR: [COMM] orgReadAUX() Routed to CFL IMP with Address = 0x%x; Length = %u.", address, length);
-	return orgCFLReadAUX(controller, framebuffer, address, length, buffer, displayPath);
+	return orgCFLReadAUX(context.controller, context.framebuffer, address, length, buffer, context.displayPath);
 }
 
-bool IGFX::DPCDMaxLinkRateFix::getFramebufferIndex(uint32_t &index) {
-	auto fb = port != nullptr ? orgICLGetFBFromPort(callbackIGFX->defaultController(), port) : this->framebuffer;
-	DBGLOG("igfx", "MLR: [COMM] GetFBIndex() Port at 0x%llx; Framebuffer at 0x%llx.", port, fb);
+bool IGFX::DPCDMaxLinkRateFix::getFramebufferIndex(const AUXContext &context, uint32_t &index) {
+	// ReadAUX can be routed while the symbol of getFBFromPort was not found
+	if (context.port != nullptr && orgICLGetFBFromPort == nullptr)
+		return false;
+	auto fb = context.port != nullptr ? orgICLGetFBFromPort(callbackIGFX->defaultController(), context.port) : context.framebuffer;
+	DBGLOG("igfx", "MLR: [COMM] GetFBIndex() Port at 0x%llx; Framebuffer at 0x%llx.", context.port, fb);
 	return AppleIntelFramebufferExplorer::getIndex(fb, index);
 }
 
-uint32_t IGFX::DPCDMaxLinkRateFix::probeMaxLinkRate() {
+uint32_t IGFX::DPCDMaxLinkRateFix::probeMaxLinkRate(const AUXContext &context) {
 	// Precondition: This function is only called when the framebuffer index is 0 (i.e. builtin display)
 	// Guard: Read the eDP version from DPCD
 	uint8_t eDPVersion;
-	if (orgReadAUX(DPCD_EDP_VERSION_ADDRESS, &eDPVersion, 1) != kIOReturnSuccess) {
+	if (orgReadAUX(context, DPCD_EDP_VERSION_ADDRESS, &eDPVersion, 1) != kIOReturnSuccess) {
 		SYSLOG("igfx", "MLR: [COMM] ProbeMaxLinkRate() Failed to read the eDP version. Aborted.");
 		return 0;
 	}
@@ -349,14 +354,15 @@ uint32_t IGFX::DPCDMaxLinkRateFix::probeMaxLinkRate() {
 	
 	// Guard: Read all supported link rates
 	uint16_t rates[DP_MAX_NUM_SUPPORTED_RATES] = {0};
-	if (orgReadAUX(DPCD_EDP_SUPPORTED_LINK_RATES_ADDRESS, rates, sizeof(rates)) != kIOReturnSuccess) {
+	if (orgReadAUX(context, DPCD_EDP_SUPPORTED_LINK_RATES_ADDRESS, rates, sizeof(rates)) != kIOReturnSuccess) {
 		SYSLOG("igfx", "MLR: [COMM] ProbeMaxLinkRate() Failed to read supported link rates from DPCD.");
 		return 0;
 	}
 	
 	// Parse all supported link rates reported by DPCD
 	// The last non-zero entry in the table is the maximum link rate supported by the eDP 1.4 panel
-	uint32_t last = 0;
+	// The driver does not know every rate of eDP 1.4 (e.g. 4.32 Gbps): take the highest one that both support
+	uint32_t last = 0, supported = 0;
 	for (int index = 0; index < arrsize(rates); index++) {
 		// Guard: Table is terminated by a zero entry
 		if (rates[index] == 0) {
@@ -377,10 +383,13 @@ uint32_t IGFX::DPCDMaxLinkRateFix::probeMaxLinkRate() {
 			last = current;
 		else
 			SYSLOG("igfx", "MLR: [COMM] ProbeMaxLinkRate() Warning: Detected an unsorted table. Please report with your kernel log.");
+		if (verifyLinkRateValue(current) > supported)
+			supported = current;
 	}
 	
-	// Ensure that the maximum link rate found in the table is supported by the driver
-	return verifyLinkRateValue(last);
+	if (supported != last)
+		SYSLOG("igfx", "MLR: [COMM] ProbeMaxLinkRate() The driver does not support the maximum link rate 0x%02x of the panel, using 0x%02x.", last, supported);
+	return supported;
 }
 
 // MARK: - Core Display Clock Fix
@@ -542,6 +551,12 @@ void IGFX::CoreDisplayClockFix::processKernel(KernelPatcher &patcher, DeviceInfo
 	// Or if `enable-cdclk-frequency-fix` is set in IGPU property
 	if (!enabled)
 		enabled = propertyOn(info->videoBuiltin, "enable-cdclk-frequency-fix");
+	// The registers and the PLL frequencies below are those of Ice Lake. Earlier drivers have functions of the same
+	// names, and their clock would be programmed with values for another PLL
+	if (enabled && BaseDeviceInfo::get().cpuGeneration != CPUInfo::CpuGeneration::IceLake) {
+		SYSLOG("igfx", "CDC: This fix is for Ice Lake only and has been disabled.");
+		enabled = false;
+	}
 }
 
 void IGFX::CoreDisplayClockFix::processFramebufferKext(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) {
@@ -875,6 +890,9 @@ void IGFX::HDMIDividersCalcFix::wrapComputeHdmiP0P1P2(AppleIntelFramebufferContr
 	context.minDeviation = UINT64_MAX;
 
 	for (auto divider : dividers) {
+		// Even dividers come first. As in skl_ddi_calculate_wrpll(), an odd one is only used when no even one fits
+		if ((divider % 2) != 0 && context.divider != 0 && context.divider % 2 == 0)
+			break;
 		for (auto central : centralFrequencies) {
 			// Calculate the current DCO frequency
 			uint64_t frequency = divider * afeClock;
@@ -987,7 +1005,7 @@ IOReturn IGFX::MaxPixelClockOverride::wrapConnectionProbe(IOService *that, unsig
 
 	// Update the max pixel clock in the IODisplayTimingRange structure
 	auto fbTimingRange = OSDynamicCast(OSData, that->getProperty(kIOFBTimingRangeKey));
-	if (fbTimingRange) {
+	if (fbTimingRange && fbTimingRange->getLength() >= sizeof(IODisplayTimingRangeV1)) {
 		auto displayTimingRange = const_cast<IODisplayTimingRangeV1 *>(reinterpret_cast<const IODisplayTimingRangeV1 *>(fbTimingRange->getBytesNoCopy()));
 		DBGLOG("igfx", "MPC: Changing max pixel clock from %llu Hz to %llu Hz", displayTimingRange->maxPixelClock, callbackIGFX->modMaxPixelClockOverride.maxPixelClockFrequency);
 		displayTimingRange->maxPixelClock = callbackIGFX->modMaxPixelClockOverride.maxPixelClockFrequency;

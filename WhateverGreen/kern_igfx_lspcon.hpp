@@ -312,6 +312,15 @@ public:
 	static void deleter(LSPCON *instance NONNULL) { delete instance; }
 
 	/**
+	 *  Use the instances of the current driver call from now on, as the display path may differ from call to call
+	 */
+	void update(void *controller, IORegistryEntry *framebuffer, void *displayPath) {
+		this->controller = controller;
+		this->framebuffer = framebuffer;
+		this->displayPath = displayPath;
+	}
+
+	/**
 	 *  Probe the onboard LSPCON chip
 	 *
 	 *  @return `kIOReturnSuccess` on success, errors otherwise

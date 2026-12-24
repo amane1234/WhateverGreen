@@ -75,6 +75,13 @@ IOReturn IGFX::AdvancedI2COverAUXSupport::wrapWriteI2COverAUX(void *that, IORegi
 }
 
 IOReturn IGFX::AdvancedI2COverAUXSupport::advSeekI2COverAUX(void *that, IORegistryEntry *framebuffer, void *displayPath, uint32_t address, uint32_t offset, uint8_t flags) {
+	// Guard: The LSPCON driver calls this even if the functions of the framebuffer driver could not be routed
+	auto &self = callbackIGFX->modAdvancedI2COverAUXSupport;
+	if (self.orgReadI2COverAUX == nullptr || self.orgWriteI2COverAUX == nullptr) {
+		SYSLOG("igfx", "I2C: AdvSeekI2COverAUX() Error: The I2C-over-AUX functions are not available.");
+		return kIOReturnUnsupported;
+	}
+
 	// No need to check the given `address` and `offset`
 	// if they are invalid, the underlying RunAUXCommand() will return an error
 	// First start the transaction by performing an empty write

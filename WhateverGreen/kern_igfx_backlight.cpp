@@ -90,25 +90,34 @@ void IGFX::BacklightRegistersFix::processFramebufferKext(KernelPatcher &patcher,
 	}
 }
 
+uint32_t IGFX::BacklightRegistersFix::getTargetBacklightFrequency(void *controller) {
+	// Preserve the hardware PWM frequency set by the system firmware on boot
+	// We'll need this to restore later after system sleep.
+	if (targetBacklightFrequency == 0) {
+		auto bootValue = callbackIGFX->nativeReadRegister32(controller, BXT_BLC_PWM_FREQ1);
+		if (bootValue == UINT32_MAX) {
+			SYSLOG("igfx", "BLR: [COMM] BXT_BLC_PWM_FREQ1 is unreadable. Will use the fallback frequency for now.");
+			return kFallbackTargetBacklightFrequency;
+		}
+		// Guard: The system should be initialized with a non-zero PWM frequency
+		if (bootValue != 0) {
+			DBGLOG("igfx", "BLR: [COMM] System initialized with BXT_BLC_PWM_FREQ1 = 0x%x, BXT_BLC_PWM_CTL1 = 0x%x.",
+				   bootValue, callbackIGFX->nativeReadRegister32(controller, BXT_BLC_PWM_CTL1));
+			targetBacklightFrequency = bootValue;
+		} else {
+			SYSLOG("igfx", "BLR: [COMM] System initialized with BXT_BLC_PWM_FREQ1 = ZERO. Will use the fallback frequency.");
+			targetBacklightFrequency = kFallbackTargetBacklightFrequency;
+		}
+	}
+	return targetBacklightFrequency;
+}
+
 void IGFX::BacklightRegistersFix::wrapKBLWriteRegisterPWMFreq1(void *controller, uint32_t reg, uint32_t value) {
 	DBGLOG("igfx", "BLR: [KBL ] WriteRegister32<BXT_BLC_PWM_FREQ1>: Called with register 0x%x and value 0x%x.", reg, value);
 	PANIC_COND(reg != BXT_BLC_PWM_FREQ1, "igfx", "Fatal Error: Register should be BXT_BLC_PWM_FREQ1.");
 	auto self = &callbackIGFX->modBacklightRegistersFix;
 	
-	// Preserve the hardware PWM frequency set by the system firmware on boot
-	// We'll need this to restore later after system sleep.
-	if (self->targetBacklightFrequency == 0) {
-		// Guard: The system should be initialized with a non-zero PWM frequency
-		if (auto bootValue = callbackIGFX->nativeReadRegister32(controller, BXT_BLC_PWM_FREQ1); bootValue != 0 && bootValue != UINT32_MAX) {
-			DBGLOG("igfx", "BLR: [KBL ] WriteRegister32<BXT_BLC_PWM_FREQ1>: System initialized with BXT_BLC_PWM_FREQ1 = 0x%x.", bootValue);
-			DBGLOG("igfx", "BLR: [KBL ] WriteRegister32<BXT_BLC_PWM_FREQ1>: System initialized with BXT_BLC_PWM_CTL1 = 0x%x.",
-				   callbackIGFX->nativeReadRegister32(controller, BXT_BLC_PWM_CTL1));
-			self->targetBacklightFrequency = bootValue;
-		} else {
-			SYSLOG("igfx", "BLR: [KBL ] WriteRegister32<BXT_BLC_PWM_FREQ1>: System initialized with BXT_BLC_PWM_FREQ1 = ZERO. Will use the fallback frequency.");
-			self->targetBacklightFrequency = kFallbackTargetBacklightFrequency;
-		}
-	}
+	const uint32_t targetFrequency = self->getTargetBacklightFrequency(controller);
 
 	// For the KBL driver, 0xc8254 (BLC_PWM_PCH_CTL2) controls the backlight intensity.
 	// High 16 of this write are the denominator (frequency), low 16 are the numerator (duty cycle).
@@ -116,13 +125,13 @@ void IGFX::BacklightRegistersFix::wrapKBLWriteRegisterPWMFreq1(void *controller,
 	uint16_t frequency = (value & 0xffff0000U) >> 16U;
 	uint16_t dutyCycle = value & 0xffffU;
 
-	uint32_t rescaledValue = frequency == 0 ? 0 : static_cast<uint32_t>((min(dutyCycle, frequency) * static_cast<uint64_t>(self->targetBacklightFrequency)) / static_cast<uint64_t>(frequency));
+	uint32_t rescaledValue = frequency == 0 ? 0 : static_cast<uint32_t>((min(dutyCycle, frequency) * static_cast<uint64_t>(targetFrequency)) / static_cast<uint64_t>(frequency));
 	DBGLOG("igfx", "BLR: [KBL ] WriteRegister32<BXT_BLC_PWM_FREQ1>: Write PWM_DUTY1 0x%x/0x%x, rescaled to 0x%x/0x%x.",
-		   dutyCycle, frequency, rescaledValue, self->targetBacklightFrequency);
+		   dutyCycle, frequency, rescaledValue, targetFrequency);
 
 	// Reset the hardware PWM frequency. Write the original system value if the driver-requested value is nonzero. If the driver requests
 	// zero, we allow that, since it's trying to turn off the backlight PWM for sleep.
-	callbackIGFX->writeRegister32(controller, BXT_BLC_PWM_FREQ1, frequency ? self->targetBacklightFrequency : 0);
+	callbackIGFX->writeRegister32(controller, BXT_BLC_PWM_FREQ1, frequency ? targetFrequency : 0);
 
 	// Finish by writing the duty cycle.
 	if (callbackIGFX->modBacklightSmoother.enabled) {
@@ -153,7 +162,8 @@ void IGFX::BacklightRegistersFix::wrapKBLWriteRegisterPWMCtrl1(void *controller,
 
 	if (value) {
 		// Set the PWM frequency before turning it on to avoid the 3 minute blackout bug
-		callbackIGFX->writeRegister32(controller, BXT_BLC_PWM_FREQ1, self->targetBacklightFrequency);
+		// The driver may turn the PWM on before it writes the frequency for the first time
+		callbackIGFX->writeRegister32(controller, BXT_BLC_PWM_FREQ1, self->getTargetBacklightFrequency(controller));
 
 		// Use the original hardware PWM control value.
 		if (self->targetPwmControl)
@@ -174,23 +184,12 @@ void IGFX::BacklightRegistersFix::wrapCFLWriteRegisterPWMFreq1(void *controller,
 		self->driverBacklightFrequency = value;
 	}
 
-	// Preserve the hardware PWM frequency set by the system firmware on boot
-	// We'll need this to restore later after system sleep.
-	if (self->targetBacklightFrequency == 0) {
-		// Guard: The system should be initialized with a non-zero PWM frequency
-		if (auto bootValue = callbackIGFX->nativeReadRegister32(controller, BXT_BLC_PWM_FREQ1); bootValue != 0 && bootValue != UINT32_MAX) {
-			DBGLOG("igfx", "BLR: [CFL+] WriteRegister32<BXT_BLC_PWM_FREQ1>: System initialized with BXT_BLC_PWM_FREQ1 = 0x%x.", bootValue);
-			self->targetBacklightFrequency = bootValue;
-		} else {
-			SYSLOG("igfx", "BLR: [CFL+] WriteRegister32<BXT_BLC_PWM_FREQ1>: System initialized with BXT_BLC_PWM_FREQ1 = ZERO. Will use the fallback frequency.");
-			self->targetBacklightFrequency = kFallbackTargetBacklightFrequency;
-		}
-	}
+	const uint32_t targetFrequency = self->getTargetBacklightFrequency(controller);
 
 	if (value) {
 		// Nonzero writes to this register need to use the original system value.
 		// Yet the driver can safely write zero to this register as part of system sleep.
-		value = self->targetBacklightFrequency;
+		value = targetFrequency;
 	}
 	
 	// Finish by writing the new value
@@ -212,16 +211,16 @@ void IGFX::BacklightRegistersFix::wrapCFLWriteRegisterPWMDuty1(void *controller,
 		wrapCFLWriteRegisterPWMFreq1(controller, BXT_BLC_PWM_FREQ1, selectedFreq);
 	}
 
-	if (self->driverBacklightFrequency && self->targetBacklightFrequency) {
+	if (self->driverBacklightFrequency) {
+		const uint32_t targetFrequency = self->getTargetBacklightFrequency(controller);
 		// Translate the PWM duty cycle between the driver scale value and the HW scale value
-		uint32_t rescaledValue = static_cast<uint32_t>((min(value, self->driverBacklightFrequency) * static_cast<uint64_t>(self->targetBacklightFrequency)) / static_cast<uint64_t>(self->driverBacklightFrequency));
+		uint32_t rescaledValue = static_cast<uint32_t>((min(value, self->driverBacklightFrequency) * static_cast<uint64_t>(targetFrequency)) / static_cast<uint64_t>(self->driverBacklightFrequency));
 		DBGLOG("igfx", "BLR: [CFL+] WriteRegister32<BXT_BLC_PWM_DUTY1>: Write PWM_DUTY1 0x%x/0x%x, rescaled to 0x%x/0x%x.",
-			   value, self->driverBacklightFrequency, rescaledValue, self->targetBacklightFrequency);
+			   value, self->driverBacklightFrequency, rescaledValue, targetFrequency);
 		value = rescaledValue;
 	} else {
-		// This should never happen, but in case it does we should log it at the very least.
-		SYSLOG("igfx", "BLR: [CFL+] WriteRegister32<BXT_BLC_PWM_DUTY1>: Write PWM_DUTY1 has zero frequency driver (%d) target (%d).",
-			   self->driverBacklightFrequency, self->targetBacklightFrequency);
+		// Only a zero duty cycle gets here before the driver requested a frequency
+		DBGLOG("igfx", "BLR: [CFL+] WriteRegister32<BXT_BLC_PWM_DUTY1>: Write PWM_DUTY1 0x%x before the first frequency.", value);
 	}
 	
 	if (callbackIGFX->modBacklightSmoother.enabled) {
@@ -310,8 +309,15 @@ void IGFX::BacklightRegistersAltFix::processFramebufferKext(KernelPatcher &patch
 		return;
 	}
 	
-	// Analyze and patch each function that contains an inlined invocation of `hwSetBacklight()`
-	for (auto descriptor = self->getFunctionDescriptors(); descriptor->name != nullptr; descriptor += 1) {
+	// Analyze each function that contains an inlined invocation of `hwSetBacklight()`
+	// Patch none of them unless all can be patched: Apple's own `hwSetBacklight()` does not do everything the replaced
+	// instructions did (e.g. turn on the PWM on KBL), so a function patched alone would leave the panel dark
+	static constexpr size_t kMaxFunctions = 4;
+	InvocationContext invocationContexts[kMaxFunctions];
+	const auto descriptors = self->getFunctionDescriptors();
+	size_t functions = 0;
+	for (auto descriptor = descriptors; descriptor->name != nullptr; descriptor += 1) {
+		PANIC_COND(functions >= kMaxFunctions, "igfx", "BLT: [COMM] Too many functions to patch.");
 		// Guard: Resolve the symbol of the current function
 		descriptor->address = patcher.solveSymbol(index, descriptor->symbol, address, size);
 		if (descriptor->address == 0) {
@@ -326,9 +332,20 @@ void IGFX::BacklightRegistersAltFix::processFramebufferKext(KernelPatcher &patch
 			SYSLOG("igfx", "BLT: [COMM] Error: Unable to find the position of the inlined invocation of hwSetBacklight() in %s().", descriptor->name);
 			return;
 		}
-		
+		if (invocationContext.end < invocationContext.start || invocationContext.freeSpace() < InvocationContext::kMinPatchSize) {
+			SYSLOG("igfx", "BLT: [COMM] Error: %s() does not have enough space to revert the inlined invocation.", descriptor->name);
+			return;
+		}
+		invocationContexts[functions++] = invocationContext;
+	}
+	
+	// Save the probe context which is needed by the hwSetBacklight wrapper
+	self->probeContext = probeContext;
+	
+	for (size_t i = 0; i < functions; i += 1) {
+		auto descriptor = &descriptors[i];
 		// Guard: Patch the function to invoke `hwSetBacklight()` explicitly
-		if (!descriptor->revert(probeContext, invocationContext, patcher, orgHwSetBacklight)) {
+		if (!descriptor->revert(probeContext, invocationContexts[i], patcher, orgHwSetBacklight)) {
 			SYSLOG("igfx", "BLT: [COMM] Error: Failed to patch the function %s().", descriptor->name);
 			return;
 		} else {
@@ -339,9 +356,6 @@ void IGFX::BacklightRegistersAltFix::processFramebufferKext(KernelPatcher &patch
 	// Guard: Replace the implementation of `hwSetBacklight()`
 	KernelPatcher::RouteRequest request(kHwSetBacklightSymbol, self->getHwSetBacklightWrapper());
 	SYSLOG_COND(!patcher.routeMultiple(index, &request, 1, address, size), "igfx", "BLT: [COMM] Error: Failed to route hwSetBacklight().");
-	
-	// Save the probe context which is needed by the hwSetBacklight wrapper
-	self->probeContext = probeContext;
 }
 
 bool IGFX::BacklightRegistersAltFix::revertInlinedInvocation(const FunctionDescriptor &descriptor,
@@ -473,20 +487,39 @@ bool IGFX::BacklightRegistersAltFix::revertInlinedInvocation(const FunctionDescr
 		//
 		// Notes:
 		//  - The offset is relative to the address of the next instruction
-		//  - The offset should not exceed 0xFF since `hwSetBacklight` is small enough to be inlined
+		//  - The offset is signed, so this form reaches at most 127 bytes forward
 		//
 		0xEB, 0x00
 	};
+	static constexpr uint8_t kJumpNear[] = {
+		//
+		// Template: jmp 0x???????? (32-bit offset)
+		//
+		// Notes:
+		//  - Used if the rest of the inlined invocation is longer than what the short form can skip
+		//
+		0xE9, 0x00, 0x00, 0x00, 0x00
+	};
 	
-	// The maximum number of bytes in the final patch
-	static constexpr size_t kMaxPatchSize = sizeof(kPreserve) + sizeof(kSetArg1_r12) + sizeof(kSetArg0) + sizeof(kCall) + sizeof(kRestore) + sizeof(kJump);
+	// Step 0 and 5.1: [Template] The 9 registers above take 72 bytes, but the stack must be aligned to 16 bytes at a call.
+	// Another register keeps it aligned. Left out if there is no space, as the callee can do without in practice
+	static constexpr uint8_t kAlign = 0x50;     // pushq %rax
+	static constexpr uint8_t kUnalign = 0x58;   // popq %rax
+	
+	// The number of bytes in the final patch: with the short jump and without the alignment, and with both long forms
+	static_assert(InvocationContext::kMinPatchSize == sizeof(kPreserve) + sizeof(kSetArg1_r12) + sizeof(kSetArg0) + sizeof(kCall) + sizeof(kRestore) + sizeof(kJump),
+				  "BLT: kMinPatchSize does not match the templates");
+	static constexpr size_t kAlignSize = sizeof(kAlign) + sizeof(kUnalign);
+	static constexpr size_t kMaxPatchSize = InvocationContext::kMinPatchSize - sizeof(kJump) + sizeof(kJumpNear) + kAlignSize;
 	
 	// Guard: Ensure that there is enough space to revert the inlined invocation
-	if (auto freeSpace = invocationContext.freeSpace(); freeSpace < kMaxPatchSize) {
+	const auto freeSpace = invocationContext.freeSpace();
+	if (freeSpace < InvocationContext::kMinPatchSize) {
 		SYSLOG("igfx", "BLT: [COMM] Error: %s() does not have enough space to revert the inlined invocation. Required = %zu; Free = %zu.",
-			   descriptor.name, kMaxPatchSize, freeSpace);
+			   descriptor.name, InvocationContext::kMinPatchSize, freeSpace);
 		return false;
 	}
+	const bool align = freeSpace >= InvocationContext::kMinPatchSize + kAlignSize;
 	
 	// Build the patch step by step
 	uint8_t patch[kMaxPatchSize] = {};
@@ -494,6 +527,10 @@ bool IGFX::BacklightRegistersAltFix::revertInlinedInvocation(const FunctionDescr
 	DBGLOG("igfx", "BLT: [COMM] Building the assembly patch for %s() at 0x%016llx to revert the inlined invocation of hwSetBacklight().", descriptor.name, descriptor.address);
 	DBGLOG("igfx", "BLT: [COMM] Invocation context: Start Offset = %zu, End Offset = %zu, Free Space = %zu Bytes, Framebuffer controller stored in register %s.",
 		   invocationContext.start, invocationContext.end, invocationContext.freeSpace(), registerName(invocationContext.registerController));
+	
+	// Step 0: Keep the stack aligned
+	if (align)
+		*current++ = kAlign;
 	
 	// Step 1: Preserve all caller-saved registers to avoid analyzing register liveness
 	lilu_os_memcpy(current, kPreserve, sizeof(kPreserve));
@@ -547,15 +584,20 @@ bool IGFX::BacklightRegistersAltFix::revertInlinedInvocation(const FunctionDescr
 	// Step 5: Restore all caller-saved registers
 	lilu_os_memcpy(current, kRestore, sizeof(kRestore));
 	current += sizeof(kRestore);
+	if (align)
+		*current++ = kUnalign;
 	
 	// Step 6: Jump to the first instruction after the inlined invocation of `hwSetBacklight()` returns
-	// Step 6.1: Copy the instruction
-	lilu_os_memcpy(current, kJump, sizeof(kJump));
-	current += sizeof(kJump);
-	// Step 6.2: Calculate and set the offset for the jump instruction
-	size_t offset = invocationContext.end - (invocationContext.start + current - patch);
-	PANIC_COND(offset > UINT8_MAX, "igfx", "BLT: [COMM] The offset for the jump instruction exceeds 255, which should not happen.");
-	*(current - sizeof(uint8_t)) = static_cast<uint8_t>(offset);
+	const size_t remaining = freeSpace - (current - patch);
+	if (remaining - sizeof(kJump) <= INT8_MAX) {
+		lilu_os_memcpy(current, kJump, sizeof(kJump));
+		current += sizeof(kJump);
+		*(current - sizeof(uint8_t)) = static_cast<uint8_t>(remaining - sizeof(kJump));
+	} else {
+		lilu_os_memcpy(current, kJumpNear, sizeof(kJumpNear));
+		current += sizeof(kJumpNear);
+		*reinterpret_cast<uint32_t*>(current - sizeof(uint32_t)) = static_cast<uint32_t>(remaining - sizeof(kJumpNear));
+	}
 	
 	// The patch has been built for the given function
 	size_t patchSize = current - patch;
@@ -966,7 +1008,7 @@ IOReturn IGFX::BacklightRegistersAltFixKBL::wrapHwSetBacklight(void *controller,
 		self->setBrightnessLevel(controller, brightness);
 
 	// Step 7: Update the PWM control register
-	self->writePWMControl(controller, brightness == 0 ? 0 : self->firmwareBacklightControl);
+	self->writePWMControl(controller, brightness == 0 ? 0 : (self->firmwareBacklightControl ? self->firmwareBacklightControl : kDefaultBacklightControl));
 	
 	// All done
 	DBGLOG("igfx", "BLT: [KBL ] The new brightness level 0x%x is now effective.", brightness);

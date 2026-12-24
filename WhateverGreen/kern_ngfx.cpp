@@ -113,7 +113,7 @@ bool NGFX::processKext(KernelPatcher &patcher, size_t index, mach_vm_address_t a
 	}
 
 	if (kextList[IndexGeForceWeb].loadIndex == index) {
-		KernelPatcher::RouteRequest request("__ZN19nvAcceleratorParent18SetAccelPropertiesEv", wrapSetAccelProperties, orgSetAccelProperties);
+		KernelPatcher::RouteRequest request("__ZN19nvAcceleratorParent18SetAccelPropertiesEv", wrapSetAccelPropertiesWeb, orgSetAccelPropertiesWeb);
 		patcher.routeMultiple(index, &request, 1, address, size);
 		return true;
 	}
@@ -182,7 +182,8 @@ void NGFX::restoreLegacyOptimisations(KernelPatcher &patcher, size_t index, mach
 			uint8_t uprologue[] {0xB0, 0x00, 0x90, 0x90};
 			if (!memcmp(reinterpret_cast<void *>(presubmit), prologue, sizeof(prologue))) {
 				patcher.routeBlock(presubmit, uprologue, sizeof(uprologue));
-				if (patcher.getError() == KernelPatcher::Error::NoError)
+				const bool replacedPrologue = patcher.getError() == KernelPatcher::Error::NoError;
+				if (replacedPrologue)
 					orgVaddrPreSubmit = reinterpret_cast<decltype(orgVaddrPreSubmit)>(patcher.routeFunction(presubmit + sizeof(prologue),
 						reinterpret_cast<mach_vm_address_t>(wrapVaddrPreSubmitTrampoline), true));
 				if (patcher.getError() == KernelPatcher::Error::NoError) {
@@ -191,6 +192,11 @@ void NGFX::restoreLegacyOptimisations(KernelPatcher &patcher, size_t index, mach
 				} else {
 					SYSLOG("ngfx", "failed to route nvVirtualAddressSpace::PreSubmit");
 					patcher.clearError();
+					// Without the route nothing runs the prologue that was replaced above
+					if (replacedPrologue) {
+						patcher.routeBlock(presubmit, prologue, sizeof(prologue));
+						patcher.clearError();
+					}
 				}
 			} else {
 				SYSLOG("ngfx", "prologue mismatch in nvVirtualAddressSpace::PreSubmit");
@@ -323,7 +329,8 @@ bool NGFX::wrapVaddrPreSubmit(void *that) {
 				return true;
 			}
 
-			callbackNGFX->orgFifoPrepare(fifo);
+			// The channel was prepared for a submission that failed: close it instead of preparing it again
+			callbackNGFX->orgFifoComplete(fifo);
 			return false;
 		}
 	}

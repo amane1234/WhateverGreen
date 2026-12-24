@@ -2133,6 +2133,7 @@ void IGFX::RPSControlPatch::publishTelemetry(const Event &event) {
 	}
 	if (dcHidden || now4[0] == UINT32_MAX) {
 		unpublish("weg-pwr-well");
+		unpublish("weg-pwr-well-raw");
 	} else {
 		describeWells(now4, wells, sizeof(wells));
 		publish("weg-pwr-well", wells);
@@ -2756,12 +2757,13 @@ void IGFX::PanelDRRS::activity() {
 	if (!routed)
 		return;
 	auto controller = callbackIGFX->defaultController();
-	IOSimpleLockLock(lock);
+	// The driver can move the cursor from its interrupt handler, also on the CPU that holds the lock
+	auto irq = IOSimpleLockLockDisableInterrupt(lock);
 	lastActivity = mach_absolute_time();
 	restore(controller);
 	if (!armed && !unsupported)
 		arm(lastActivity + drrsIdleTime());
-	IOSimpleLockUnlock(lock);
+	IOSimpleLockUnlockEnableInterrupt(lock, irq);
 }
 
 // A flip or cursor update: one of an external display does not change what the panel shows
@@ -2981,15 +2983,15 @@ void IGFX::PanelDRRS::idle(thread_call_param_t param0, thread_call_param_t) {
 	auto &self = *static_cast<PanelDRRS *>(param0);
 	if (!self.highClock && !self.unsupported && !self.readEDID()) {
 		// The display is not published yet: the next activity tries again
-		IOSimpleLockLock(self.lock);
+		auto irq = IOSimpleLockLockDisableInterrupt(self.lock);
 		self.armed = false;
-		IOSimpleLockUnlock(self.lock);
+		IOSimpleLockUnlockEnableInterrupt(self.lock, irq);
 		return;
 	}
 	auto controller = callbackIGFX->defaultController();
 	// A change after this counts as activity: it moves the deadline checked below, or restores the full rate
 	const bool allowed = !self.batteryOnly || self.unsupported || self.onBattery();
-	IOSimpleLockLock(self.lock);
+	auto irq = IOSimpleLockLockDisableInterrupt(self.lock);
 	const uint64_t deadline = self.lastActivity + drrsIdleTime();
 	if (self.unsupported) {
 		self.armed = false;
@@ -3005,7 +3007,7 @@ void IGFX::PanelDRRS::idle(thread_call_param_t param0, thread_call_param_t) {
 			callbackIGFX->endAccess();
 		}
 	}
-	IOSimpleLockUnlock(self.lock);
+	IOSimpleLockUnlockEnableInterrupt(self.lock, irq);
 	self.publish();
 	self.measure(controller);
 }
@@ -3031,14 +3033,14 @@ IOReturn IGFX::PanelDRRS::wrapSetPowerState(void *framebuffer, uint32_t state) {
 	auto &self = callbackIGFX->modPanelDRRS;
 	if (!self.routed)
 		return self.orgSetPowerState(framebuffer, state);
-	IOSimpleLockLock(self.lock);
+	auto irq = IOSimpleLockLockDisableInterrupt(self.lock);
 	++self.powerChanges;
-	IOSimpleLockUnlock(self.lock);
+	IOSimpleLockUnlockEnableInterrupt(self.lock, irq);
 	self.activity();
 	const IOReturn result = self.orgSetPowerState(framebuffer, state);
-	IOSimpleLockLock(self.lock);
+	irq = IOSimpleLockLockDisableInterrupt(self.lock);
 	--self.powerChanges;
-	IOSimpleLockUnlock(self.lock);
+	IOSimpleLockUnlockEnableInterrupt(self.lock, irq);
 	self.activity();
 	return result;
 }

@@ -2,6 +2,19 @@
 =======================
 #### v1.7.2
 - Added force modeset for eDP displays on Haswell via igfxhswpf=1, thx @Ampernic
+- Fixed `-igfxblt` crashing or looping when an inlined `hwSetBacklight()` is longer than 127 bytes after the patch, misaligning the stack for the call, and patching only some of the functions when one of them is not recognised (dark panel on Kaby Lake)
+- Fixed `-igfxblr` and `-igfxblt` turning the backlight PWM on with a frequency or control value of 0; an unreadable PWM frequency no longer fixes the fallback value until the next boot
+- Fixed `-igfxdvmt` patching the driver with a DVMT of 0 bytes on platforms other than Ice Lake, and `-igfxcdc` programming the Ice Lake display clock on them; both are ignored there now
+- Fixed `-igfxhdmidivs` preferring an odd divider although an even one fits, unlike i915
+- `-igfxmlr` uses the highest link rate that panel and driver both support when the driver does not know the panel's maximum, no longer mixes up two displays whose DPCD is read at the same time, and does not crash when a function is missing on Ice Lake
+- Fixed crashes of `-igfxlspcon` when the framebuffer functions it needs are missing, and its use of the display path of an earlier connection
+- Fixed connector patches on Comet Lake with a Kaby Lake framebuffer writing to the wrong offsets
+- `framebuffer-patchN-count` accepts 4 bytes like the other properties (it was ignored unless it had 8); patches for another framebuffer id apply even if the current id is not in the table
+- `framebuffer-conN-alldata` accepts the 24 byte connectors of Ice Lake the manual describes
+- `igfxhswpf=0` turns the panel fitter modeset off as expected
+- Fixed a possible deadlock of `-igfxdrrs` when the cursor moves from an interrupt
+- NVIDIA: fixed the hooks of the Apple and the Web driver overwriting each other when both are loaded, and a FIFO channel being prepared again instead of closed after a failed submission
+- AMD: fixed an endless loop with a damaged VBIOS record or a `connector-priority` of 250 bytes or more, an invalid `connectors` override changing the number of connectors, and display paths with an external encoder being read at the wrong offset
 - `igfxrpsc=6` treats a resume at the lowest frequency as low power again, as i915 does; it kept the high power zone and raised the frequency too early
 - `-igfxdrrs` counts screen and cursor updates of the internal panel only, so an active external display no longer keeps the panel at the full rate
 - `igfxrpsc` values above 6 are ignored with a message; they silently worked as `2` (always the maximum frequency)

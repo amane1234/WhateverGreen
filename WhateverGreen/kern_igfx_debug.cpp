@@ -113,13 +113,13 @@ static IOReturn fbdebugWrapSetAttribute(IOService *framebuffer, IOIndex connectI
 static IOReturn fbdebugWrapSetDisplayMode(IOService *framebuffer, IODisplayModeID displayMode, IOIndex depth) {
 	auto idxnum = OSDynamicCast(OSNumber, framebuffer->getProperty("IOFBDependentIndex"));
 	int idx = (idxnum != nullptr) ? (int) idxnum->unsigned32BitValue() : -1;
-	SYSLOG("igfx", "setDisplayMode %d %x start", idx, displayMode, depth);
+	SYSLOG("igfx", "setDisplayMode %d %x %d start", idx, displayMode, depth);
 	IOReturn ret = FunctionCast(fbdebugWrapSetDisplayMode, fbdebugOrgSetDisplayMode)(framebuffer, displayMode, depth);
-	SYSLOG("igfx", "setDisplayMode %d %x end - %x", idx, displayMode, depth, ret);
+	SYSLOG("igfx", "setDisplayMode %d %x %d end - %x", idx, displayMode, depth, ret);
 	return ret;
 }
 
-static IOReturn fbdebugWrapConnectionProbe(IOService *framebuffer, uint8_t unk1, uint8_t unk2) {
+static IOReturn fbdebugWrapConnectionProbe(IOService *framebuffer, uint32_t unk1, uint32_t unk2) {
 	auto idxnum = OSDynamicCast(OSNumber, framebuffer->getProperty("IOFBDependentIndex"));
 	int idx = (idxnum != nullptr) ? (int) idxnum->unsigned32BitValue() : -1;
 	SYSLOG("igfx", "connectionProbe %d %x %x start", idx, unk1, unk2);
@@ -155,7 +155,7 @@ static IOReturn fbdebugWrapDoSetPowerState(IOService *framebuffer, uint32_t stat
 	int idx = (idxnum != nullptr) ? (int) idxnum->unsigned32BitValue() : -1;
 	SYSLOG("igfx", "doSetPowerState %d %u start", idx, state);
 	IOReturn ret = FunctionCast(fbdebugWrapDoSetPowerState, fbdebugOrgDoSetPowerState)(framebuffer, state);
-	SYSLOG("igfx", "setDisplayMode %d %u end - %x", idx, state, ret);
+	SYSLOG("igfx", "doSetPowerState %d %u end - %x", idx, state, ret);
 	return ret;
 }
 
@@ -171,7 +171,7 @@ static IOReturn fbdebugWrapValidateDisplayMode(IOService *framebuffer, uint32_t 
 	SYSLOG("igfx", "validateDisplayMode %d %x start", idx, mode);
 	IOReturn ret = FunctionCast(fbdebugWrapValidateDisplayMode, fbdebugOrgValidateDisplayMode)(framebuffer, mode, modeDescription, timing);
 	int w = -1, h = -1;
-	if (ret == kIOReturnSuccess && timing && timing) {
+	if (ret == kIOReturnSuccess && timing && *timing) {
 		w = (int)(*timing)->horizontalActive;
 		h = (int)(*timing)->verticalActive;
 	}
