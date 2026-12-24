@@ -74,16 +74,16 @@ struct RPSGovernor {
 
 	/**
 	 *  One busy sample. load is the measured busy permille (UINT32_MAX when unavailable) and bound the
-	 *  RC6 upper bound of busy (UINT32_MAX when unavailable). rpn and rp0 are the fused ratios, rp1 the
-	 *  efficient (base) ratio (the kext passes 300 MHz rather than the fused RP1), ceiling
-	 *  the highest ratio the AC/thermal policy allows. Returns the ratio to request.
+	 *  RC6 upper bound of busy (UINT32_MAX when unavailable). rpn, rp1 and rp0 are the fused ratios, efficient the
+	 *  one the pcode reports (0: rp1, as i915 when the pcode does not answer), ceiling the highest ratio the AC/thermal
+	 *  policy allows. With -igfxnorpe the kext passes 300 MHz as rp1. Returns the ratio to request.
 	 */
-	uint32_t update(uint64_t now, uint32_t load, uint32_t bound, uint32_t rpn, uint32_t rp1, uint32_t rp0, uint32_t ceiling) {
+	uint32_t update(uint64_t now, uint32_t load, uint32_t bound, uint32_t rpn, uint32_t rp1, uint32_t rp0, uint32_t ceiling, uint32_t efficient = 0) {
 		const uint64_t previous = lastSample;
 		lastSample = now;
 		const uint32_t minF = rpn;
 		const uint32_t maxF = clamp(ceiling, rpn, rp0);
-		const uint32_t eff = clamp(rp1, minF, maxF);
+		const uint32_t eff = clamp(efficient ? efficient : rp1, minF, maxF);
 		if (!freq) {
 			freq = eff;
 			lastAdj = 0;

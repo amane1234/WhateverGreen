@@ -244,7 +244,7 @@ void IGFX::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 			 cpuGeneration == CPUInfo::CpuGeneration::CoffeeLake ||
 			 cpuGeneration == CPUInfo::CpuGeneration::CometLake);
 		if (powerCapable) {
-			// igfxpwr only adds experimental options. The Linux i915 defaults (FBC, coarse power gating, SAGV, two workaround bits)
+			// igfxpwr only adds experimental options. The Linux i915 defaults (see DefaultPowerOptions)
 			// are always on and have their own off switches; PSR, DC states and RC6 are not among them.
 			// The boot-arg wins over the "igfxpwr" IGPU property
 			if (!PE_parse_boot_argn("igfxpwr", &options, sizeof(options)))
@@ -271,6 +271,12 @@ void IGFX::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 			if (checkKernelArgument("-igfxnosagv") || propertyOn(info->videoBuiltin, "disable-sagv")) powerDisabled |= ManageSAGV | ForceSAGV;
 			if (checkKernelArgument("-igfxnodcprwa") || propertyOn(info->videoBuiltin, "disable-chicken-dcpr-workaround")) powerDisabled |= SetChickenDCPR;
 			if (checkKernelArgument("-igfxnorc6wa") || propertyOn(info->videoBuiltin, "disable-rc6-entry-latency-workaround")) powerDisabled |= SetRC6EntryLatency;
+			if (checkKernelArgument("-igfxnoipc") || propertyOn(info->videoBuiltin, "disable-ipc")) powerDisabled |= EnableIPC;
+			if (checkKernelArgument("-igfxnorc6cfg") || propertyOn(info->videoBuiltin, "disable-rc6-timers")) powerDisabled |= ConfigureRC6;
+			if (checkKernelArgument("-igfxnoring") || propertyOn(info->videoBuiltin, "disable-ring-frequency-table")) powerDisabled |= ProgramRing;
+			if (checkKernelArgument("-igfxnorpscfg") || propertyOn(info->videoBuiltin, "disable-rps-defaults")) powerDisabled |= ConfigureRPS;
+			if (checkKernelArgument("-igfxnotlb") || propertyOn(info->videoBuiltin, "disable-gpgpu-tlb-workaround")) powerDisabled |= RaiseTLB;
+			if (checkKernelArgument("-igfxnorpe") || propertyOn(info->videoBuiltin, "disable-efficient-frequency")) powerDisabled |= EfficientRatio;
 			powerDefaulted = !(options & PowerGating);
 			options |= DefaultPowerOptions;
 		}
@@ -1434,6 +1440,8 @@ uint32_t IGFX::MMIORegistersReadSupport::wrapReadRegister32(void *controller, ui
 			s.watchAwaitClock(epoch);
 		auto wake = s.systemWake ? __atomic_load_n(s.systemWake, __ATOMIC_ACQUIRE) : 0;
 		auto value = s.modMMIORegistersReadSupport.orgReadRegister32(controller, address);
+		if (address == RPSControlPatch::PcodeDataRegister)
+			return s.modRPSControlPatch.filterPcodeData(controller, value);
 		if ((epoch & 7) == AwaitClock && address == 0x46000 && value != UINT32_MAX && (value & 0x7ff)) {
 			void *owner = nullptr;
 			if (__atomic_compare_exchange_n(&s.powerController, &owner, controller, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) || owner == controller) {
@@ -1471,6 +1479,8 @@ uint32_t IGFX::MMIORegistersReadSupport::wrapReadRegister32(void *controller, ui
 	auto generation = (address == 0xA090 || address == 0xA01C) ? callbackIGFX->modRPSControlPatch.currentGeneration() : 0;
 #endif
 	uint32_t retVal = callbackIGFX->modMMIORegistersReadSupport.orgReadRegister32(controller, address);
+	if (address == RPSControlPatch::PcodeDataRegister)
+		retVal = s.modRPSControlPatch.filterPcodeData(controller, retVal);
 	if (s.lifecycle && s.token() != epoch)
 		return retVal;
 #ifdef DEBUG

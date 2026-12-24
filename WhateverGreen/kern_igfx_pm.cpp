@@ -64,6 +64,9 @@ constexpr uint32_t MCHBAR_MIRROR_BASE_SNB = 0x140000;
 constexpr uint32_t GEN6_RP_STATE_CAP = MCHBAR_MIRROR_BASE_SNB + 0x5998;
 
 [[maybe_unused]] constexpr uint32_t GEN6_RC_CTL_RC6_ENABLE = 1U << 18;
+// How the GT decides that it idled long enough for RC6: per evaluation interval (i915) or after a timeout
+constexpr uint32_t GEN6_RC_CTL_EI_MODE = 1U << 27;
+constexpr uint32_t GEN7_RC_CTL_TO_MODE = 1U << 28;
 constexpr uint32_t GEN6_GT_GFX_RC6 = 0x138108;
 // i915 gen9_enable_rc6: coarse power gating follows RC6, with 250 (x 1280 ns) as the idle hysteresis of both wells
 constexpr uint32_t GEN6_RC_CONTROL = 0xA090;
@@ -87,7 +90,7 @@ constexpr uint32_t PMWORK_GT3_FLOOR = 7;
 
 constexpr uint32_t GEN9_FREQUENCY_SHIFT = 23;
 constexpr uint32_t GEN9_FREQ_SCALER  = 3;
-// igfxrpsc=6 uses 300 MHz (in 50 MHz ratios) in place of the fused RP1 as its efficient (base) frequency:
+// With -igfxnorpe, igfxrpsc=6 uses 300 MHz (in 50 MHz ratios) in place of the pcode's efficient (base) frequency:
 // where it starts, where the down timeout falls to and the least it resumes at after idle
 constexpr uint32_t RPSGovernorBaseRatio = 300 / 50;
 
@@ -233,7 +236,19 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 	chickenDCPR.active = chickenDCPR.value.apply || (observe && available);
 	rc6Latency.active = rc6Latency.value.apply || (observe && available);
 	const bool workarounds = chickenDCPR.active || rc6Latency.active;
-	if (workarounds) {
+	// More i915 defaults. The RC6 and RPS registers belong to the GuC firmware when Apple's is loaded, as with gating
+	const uint32_t defaults = available ? callbackIGFX->powerOptions : 0;
+	const bool hostDriver = callbackIGFX->fwLoadMode != FW_APPLE;
+	rc6Defaults.set.apply = hostDriver && (defaults & ConfigureRC6);
+	rpsDefaults.set.apply = hostDriver && (defaults & ConfigureRPS);
+	tlbDefaults.set.apply = (defaults & RaiseTLB) != 0;
+	rc6Defaults.active = rc6Defaults.set.apply || (observe && available);
+	rpsDefaults.active = rpsDefaults.set.apply || (observe && available);
+	tlbDefaults.active = tlbDefaults.set.apply || (observe && available);
+	ringTable = (defaults & ProgramRing) != 0;
+	efficient = mode == 6 && (defaults & EfficientRatio);
+	ipc = (defaults & EnableIPC) != 0;
+	if (workarounds || gtDefaults()) {
 		nanoseconds_to_absolutetime(500ULL * 1000 * 1000, &workaroundRetry);
 		nanoseconds_to_absolutetime(10000ULL * 1000 * 1000, &workaroundRecheck);
 	}
@@ -250,7 +265,8 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 		}
 	}
 	// igfxpwr=16/32/64 filter the framebuffer's own PSR and DC state writes, so they need the write hook
-	displayPolicy = (callbackIGFX->powerOptions & (DisablePSR | ReportPSR | LimitDC5 | DisableDC | ReportSAGV | ReportLink | ManageSAGV | ForceSAGV)) != 0 || observe;
+	displayPolicy = (callbackIGFX->powerOptions & (DisablePSR | ReportPSR | LimitDC5 | DisableDC | ReportSAGV | ReportLink | ManageSAGV | ForceSAGV)) != 0 || observe ||
+		ringTable || efficient || ipc;
 	sagv = available && (callbackIGFX->powerOptions & (ManageSAGV | ForceSAGV)) != 0;
 	gating = available && (callbackIGFX->powerOptions & PowerGating) != 0 && callbackIGFX->fwLoadMode != FW_APPLE;
 	{
@@ -271,7 +287,7 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 			SYSLOG(log, "DMC firmware loading is on, the firmware file is %s", dmcPath);
 		}
 	}
-	if (rc6Fix || diagnostics || mode >= 3 || workarounds || gating || sagv || dmc) {
+	if (rc6Fix || diagnostics || mode >= 3 || workarounds || gating || sagv || dmc || linuxDefaults()) {
 		lastWake = reinterpret_cast<const uint64_t *>(patcher.solveSymbol(KernelPatcher::KernelID, "_gIOLastWakeAbsTime"));
 		if (!lastWake)
 			patcher.clearError();
@@ -288,9 +304,9 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 	if (displayPolicy)
 		enabled = true;
 	// Only ever set here, as on master: without -igfxrc6fix or an igfxpwr display policy nothing changes
-	if (rc6Fix || displayPolicy || mode >= 3 || gating || sagv || dmc || workarounds)
+	if (rc6Fix || displayPolicy || mode >= 3 || gating || sagv || dmc || workarounds || linuxDefaults())
 		requiresMMIORegistersWriteAccess = true;
-	if (gating || sagv || dmc || workarounds)
+	if (gating || sagv || dmc || workarounds || linuxDefaults())
 		enabled = true;
 
 	// Submissions closer together than this mean the GPU is under sustained load
@@ -307,7 +323,7 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 	}
 
 	if (enabled) {
-		if ((mode >= 3 || gtFloorCap || rc6Fix || diagnostics || displayPolicy || gating || sagv || dmc || workarounds) && info->videoBuiltin && !igpu) {
+		if ((mode >= 3 || gtFloorCap || rc6Fix || diagnostics || displayPolicy || gating || sagv || dmc || workarounds || linuxDefaults()) && info->videoBuiltin && !igpu) {
 			igpu = info->videoBuiltin;
 			igpu->retain();
 		}
@@ -465,7 +481,7 @@ void IGFX::RPSControlPatch::processFramebufferKext(KernelPatcher &patcher, size_
 		}
 	}
 	// The power gating report, the SAGV management, the DMC firmware load and the workaround bits ride on the same notification
-	if (mode != 0 || rc6Fix || diagnostics || gating || sagv || dmc || chickenDCPR.active || rc6Latency.active) {
+	if (mode != 0 || rc6Fix || diagnostics || gating || sagv || dmc || chickenDCPR.active || rc6Latency.active || linuxDefaults()) {
 		KernelPatcher::RouteRequest routeRequest = {
 			"__ZL15pmNotifyWrapperjjPyPj",
 			wrapPmNotifyWrapper,
@@ -479,6 +495,8 @@ void IGFX::RPSControlPatch::processFramebufferKext(KernelPatcher &patcher, size_
 			sagv = false; // SAGV is managed from this notification
 			dmc = false;
 			chickenDCPR.active = chickenDCPR.value.apply = rc6Latency.active = false;
+			ringTable = efficient = ipc = false;
+			rc6Defaults.active = rpsDefaults.active = tlbDefaults.active = false;
 			if (rc6LogCall && !orgPmNotifyWrapper) {
 				thread_call_free(static_cast<thread_call_t>(rc6LogCall));
 				rc6LogCall = nullptr;
@@ -523,7 +541,7 @@ void IGFX::RPSControlPatch::processFramebufferKext(KernelPatcher &patcher, size_
 		// The filter passes every write through unless igfxpwr=32/64 is on; the Debug observation counts them
 		if ((callbackIGFX->powerOptions & (LimitDC5 | DisableDC)) || observe)
 			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dDCState);
-		if ((callbackIGFX->powerOptions & (ReportSAGV | ManageSAGV | ForceSAGV)) || observe) {
+		if ((callbackIGFX->powerOptions & (ReportSAGV | ManageSAGV | ForceSAGV)) || observe || ringTable || efficient || ipc) {
 			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dPcodeMailbox);
 			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dPcodeData);
 			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dPcodeData1);
@@ -542,8 +560,15 @@ void IGFX::RPSControlPatch::processFramebufferKext(KernelPatcher &patcher, size_
 		chickenDCPRRegistered = true;
 		callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dChickenDCPR);
 	}
+	if (ipc && !ipcRegistered) {
+		ipcRegistered = true;
+		callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dDisplayArbiter2);
+		callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dPlaneWatermarkA);
+		callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dPlaneWatermarkB);
+		callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dPlaneWatermarkC);
+	}
 	if (mode < 3 && !gtFloorCap && !rc6Fix && !diagnostics && !displayPolicy && !gating && !sagv && !dmc &&
-		!chickenDCPR.active && !rc6Latency.active)
+		!chickenDCPR.active && !rc6Latency.active && !linuxDefaults())
 		OSSafeReleaseNULL(igpu);
 }
 
@@ -640,6 +665,18 @@ int IGFX::RPSControlPatch::wrapPmNotifyWrapper(unsigned int a0, unsigned int a1,
 	}
 	if (self.rc6Latency.active)
 		self.reportWorkaround(self.rc6Latency);
+	if (self.rc6Defaults.active)
+		self.reportGTDefaults(self.rc6Defaults);
+	if (self.rpsDefaults.active)
+		self.reportGTDefaults(self.rpsDefaults);
+	if (self.tlbDefaults.active)
+		self.reportGTDefaults(self.tlbDefaults);
+	if (self.ringTable)
+		self.programRingTable();
+	if (self.efficient)
+		self.readEfficientRatio();
+	if (self.ipc)
+		self.manageIPC();
 	if (self.mode == 0 || !freq || ret != 0)
 		return ret;
 	unsigned tier = 2;
@@ -870,8 +907,12 @@ unsigned IGFX::RPSControlPatch::hardwareBusy(uint64_t now, uint32_t heldMask) {
 			const auto ceiling = __atomic_load_n(&policyLimit, __ATOMIC_RELAXED) & ~BatteryPolicy;
 			if (rp0 && rpn && ceiling) {
 				const uint32_t top = ceiling >= 2 ? rp0 : rpn + (rp0 - rpn) / 2;
-				// The base ratio stands in for RP1; the governor keeps it within RPn and the ceiling
-				governorRatio = governor.update(now, load, bound, rpn, RPSGovernorBaseRatio, rp0, top);
+				// i915: the efficient frequency of the pcode, the fused RP1 until it answered or if it does not. With
+				// -igfxnorpe the base ratio stands in for both. The governor keeps them within RPn and the ceiling
+				const uint32_t fused = (caps >> 8) & 0xFF, known = __atomic_load_n(&efficientRatio, __ATOMIC_ACQUIRE);
+				const uint32_t base = efficient && fused ? fused : RPSGovernorBaseRatio;
+				governorRatio = governor.update(now, load, bound, rpn, base, rp0, top,
+					efficient && (known & RatioKnown) ? max(known & 0xFFU, rpn) : 0);
 				governorStrict = load != UINT32_MAX || governor.parked;
 				governorAt = now;
 			} else {
@@ -1388,6 +1429,345 @@ void IGFX::RPSControlPatch::keepChickenDCPR(void *controller, uint32_t address, 
 	callbackIGFX->writeRegister32(controller, address, value | callbackIGFX->modRPSControlPatch.chickenDCPR.value.bit);
 }
 
+// i915 gen9_rc6_enable(), gen9_rps_enable() and gtt_write_workarounds() program these registers at every boot and resume,
+// the last one also after a GT reset. Runs while the driver holds the blitter ForceWake domain, at once after a wake or
+// reset and then every 10 s, because Apple's driver may program its own values again. No logging here (see checkWorkaround).
+void IGFX::RPSControlPatch::checkGTDefaults() {
+	const uint64_t now = mach_absolute_time();
+	const auto epoch = callbackIGFX->token();
+	const uint64_t key = powerKey(epoch);
+	const bool rc6Due = rc6Defaults.active && rc6Defaults.set.due(now, key);
+	const bool rpsDue = rpsDefaults.active && rpsDefaults.set.due(now, key);
+	const bool tlbDue = tlbDefaults.active && tlbDefaults.set.due(now, key);
+	if (!rc6Due && !rpsDue && !tlbDue)
+		return;
+	uint32_t idle = 0;
+	if (!__atomic_compare_exchange_n(&gtDefaultsBusy, &idle, 1U, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+		return;
+	auto &org = callbackIGFX->modMMIORegistersReadSupport.orgReadRegister32;
+	auto controller = callbackIGFX->defaultController();
+	if (controller && org && callbackIGFX->modMMIORegistersWriteSupport.orgWriteRegister32 &&
+		callbackIGFX->beginAccess(controller, epoch)) {
+		auto read = [&](uint32_t reg) { return org(controller, reg); };
+		auto write = [&](uint32_t reg, uint32_t value) { callbackIGFX->writeRegister32(controller, reg, value); };
+		auto run = [&](GTDefaults &group, bool ready) {
+			if (group.set.run(now, key, workaroundRetry, workaroundRecheck, ready, read, write))
+				__atomic_fetch_add(&group.reports, 1U, __ATOMIC_RELAXED);
+		};
+		if (rc6Due) {
+			const uint32_t rc = read(GEN6_RC_CONTROL);
+			const bool ready = rc != UINT32_MAX && (rc & GEN6_RC_CTL_RC6_ENABLE) && (rc & (GEN6_RC_CTL_EI_MODE | GEN7_RC_CTL_TO_MODE));
+			if (ready) {
+				// The threshold means something else in timeout mode: 37500 would keep the GT out of RC6 for 48 ms after
+				// all work. Apple's driver chose the mode, so its threshold stays then
+				const bool intervals = !(rc & GEN7_RC_CTL_TO_MODE);
+				rc6CountMode = intervals ? 1 : 2;
+				if (intervals)
+					rc6Defaults.set.entries[RC6ThresholdEntry].use = true;
+				else
+					rc6Defaults.set.withdraw(RC6ThresholdEntry, read, write);
+			}
+			run(rc6Defaults, ready);
+		}
+		if (rpsDue) {
+			const uint32_t rp1 = (readCaps(controller) >> 8) & 0xFF;
+			rpsDefaults.set.entries[0].value = I915::gen9Frequency(rp1);
+			run(rpsDefaults, rp1 != 0);
+		}
+		if (tlbDue)
+			run(tlbDefaults, true);
+		callbackIGFX->endAccess();
+	}
+	__atomic_store_n(&gtDefaultsBusy, 0U, __ATOMIC_RELEASE);
+}
+
+// Logged from the PM notification, which runs on an ordinary thread
+void IGFX::RPSControlPatch::reportGTDefaults(GTDefaults &group) {
+	if (__atomic_load_n(&group.reports, __ATOMIC_RELAXED) == __atomic_load_n(&group.reported, __ATOMIC_RELAXED))
+		return;
+	uint32_t idle = 0;
+	if (!__atomic_compare_exchange_n(&gtDefaultsBusy, &idle, 1U, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+		return;
+	__atomic_store_n(&group.reported, __atomic_load_n(&group.reports, __ATOMIC_RELAXED), __ATOMIC_RELAXED);
+	RegisterSet::Entry entries[RegisterSet::MaxEntries] {};
+	const unsigned count = group.set.count;
+	for (unsigned i = 0; i < count; ++i)
+		entries[i] = group.set.entries[i];
+	const uint32_t state = group.set.state, writes = group.set.writes, countMode = rc6CountMode;
+	// Something that keeps changing the values back would otherwise fill the log
+	const bool print = group.logged < 16;
+	if (print)
+		++group.logged;
+	__atomic_store_n(&gtDefaultsBusy, 0U, __ATOMIC_RELEASE);
+	static const char * const text[] {
+		"not read yet", "waiting: unreadable, or Apple's driver has RC6 off", "already as in i915",
+		"not as in i915, reported only", "set by WhateverGreen", "skipped: a register does not take the write"
+	};
+	if (print) {
+		SYSLOG(log, "%s: %s (%u writes)", group.name, text[state], writes);
+		if (state >= RegisterSet::AlreadySet) {
+			for (unsigned i = 0; i < count; ++i) {
+				if (entries[i].use)
+					SYSLOG(log, "%s: 0x%x: 0x%x -> 0x%x (i915: 0x%x)", group.name, entries[i].reg, entries[i].before, entries[i].after, entries[i].value);
+			}
+			if (&group == &rc6Defaults && countMode == 2)
+				SYSLOG(log, "%s: Apple's driver uses the RC6 timeout mode, its threshold is left alone", group.name);
+		}
+	}
+	publish(group.property, text[state]);
+}
+
+// i915 gen6_update_ring_freq(): one pcode write for every GT ratio from RP0 down to RPn. Runs from the PM notification, a
+// few ratios at a time. A ratio the pcode rejects is skipped, as in i915, which does not look at the result.
+void IGFX::RPSControlPatch::programRingTable() {
+	if (__atomic_load_n(&ringFailed, __ATOMIC_RELAXED))
+		return;
+	const uint64_t now = mach_absolute_time();
+	const auto epoch = callbackIGFX->token();
+	const uint64_t key = powerKey(epoch);
+	if (__atomic_load_n(&ringKey, __ATOMIC_ACQUIRE) == key &&
+		(__atomic_load_n(&ringDone, __ATOMIC_ACQUIRE) || now < __atomic_load_n(&ringNext, __ATOMIC_RELAXED)))
+		return;
+	uint32_t idle = 0;
+	if (!__atomic_compare_exchange_n(&ringBusy, &idle, 1U, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+		return;
+	uint64_t soon, later;
+	nanoseconds_to_absolutetime(50ULL * 1000 * 1000, &soon);
+	nanoseconds_to_absolutetime(1000ULL * 1000 * 1000, &later);
+	auto controller = callbackIGFX->defaultController();
+	if (controller && callbackIGFX->beginAccess(controller, epoch)) {
+		if (ringKey != key) {
+			ringRatio = ringRejected = ringTimeouts = 0;
+			__atomic_store_n(&ringDone, 0U, __ATOMIC_RELEASE);
+			__atomic_store_n(&ringKey, key, __ATOMIC_RELEASE);
+		}
+		const uint32_t caps = readCaps(controller), rp0 = caps & 0xFF, rpn = (caps >> 16) & 0xFF;
+		const char *status = nullptr;
+		uint64_t wait = 0;
+		// The table entry of the highest ratio before and after, for the log: the ring ratio is in bits 15:8
+		auto entry = [&]() {
+			uint32_t data = rp0;
+			return pcodeRequest(controller, PcodeReadRingTable, data)[0] == 'o' ? (data >> 8) & 0xFF : UINT32_MAX;
+		};
+		if (!caps) {
+			wait = later;
+		} else if (rp0 <= rpn) {
+			status = "not needed: the GT has one frequency"; // i915 leaves the table alone as well
+		} else {
+			if (!ringRatio) {
+				ringRatio = rp0;
+				ringBefore = entry();
+			}
+			for (unsigned n = 0; n < 4 && ringRatio >= rpn && !status && !wait; ++n) {
+				uint32_t data = I915::ringRequest(ringRatio);
+				const char *result = pcodeRequest(controller, PcodeWriteRingTable, data);
+				if (result[0] == 'b') {
+					wait = soon; // Apple's driver uses the mailbox: the same ratio again
+				} else if (result[0] == 'u') {
+					__atomic_store_n(&ringFailed, true, __ATOMIC_RELAXED);
+					status = "not supported by the pcode";
+				} else if (result[0] == 't') {
+					if (++ringTimeouts >= 3)
+						status = "gave up: the pcode does not answer";
+					wait = later;
+				} else {
+					if (result[0] == 'r')
+						++ringRejected;
+					--ringRatio;
+				}
+			}
+			if (!status && ringRatio < rpn)
+				status = ringRejected > rp0 - rpn ? "rejected by the pcode" : "set by WhateverGreen";
+		}
+		if (status) {
+			if (ringLogged < 16) {
+				++ringLogged;
+				const uint32_t after = rp0 > rpn && !ringFailed ? entry() : UINT32_MAX;
+				SYSLOG(log, "ring frequency table: %s (GT %u to %u MHz, %u ratios rejected; ring at %u MHz: %d -> %d MHz)", status,
+					rpn * 50, rp0 * 50, ringRejected, rp0 * 50, ringBefore == UINT32_MAX ? -1 : static_cast<int>(ringBefore * 100),
+					after == UINT32_MAX ? -1 : static_cast<int>(after * 100));
+			}
+			publish("weg-ring-frequency-table", status);
+			__atomic_store_n(&ringDone, 1U, __ATOMIC_RELEASE);
+		}
+		__atomic_store_n(&ringNext, wait ? now + wait : 0, __ATOMIC_RELAXED);
+		callbackIGFX->endAccess();
+	}
+	__atomic_store_n(&ringBusy, 0U, __ATOMIC_RELEASE);
+}
+
+// i915 gen6_rps_init(): HSW_PCODE_DYNAMIC_DUTY_CYCLE_CONTROL answers the efficient ratio (50 MHz units) in bits 15:8. The
+// value belongs to the chip, so one answer is enough
+void IGFX::RPSControlPatch::readEfficientRatio() {
+	const uint64_t now = mach_absolute_time();
+	if (__atomic_load_n(&efficientRatio, __ATOMIC_ACQUIRE) || now < __atomic_load_n(&efficientNext, __ATOMIC_RELAXED))
+		return;
+	uint32_t idle = 0;
+	if (!__atomic_compare_exchange_n(&efficientBusy, &idle, 1U, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+		return;
+	uint64_t retry;
+	nanoseconds_to_absolutetime(100ULL * 1000 * 1000, &retry);
+	__atomic_store_n(&efficientNext, now + retry, __ATOMIC_RELAXED);
+	auto controller = callbackIGFX->defaultController();
+	const auto epoch = callbackIGFX->token();
+	if (!__atomic_load_n(&efficientRatio, __ATOMIC_ACQUIRE) && controller && callbackIGFX->beginAccess(controller, epoch)) {
+		uint32_t data = 0;
+		const char *result = pcodeRequest(controller, PcodeEfficientRatio, data);
+		const uint32_t rp1 = (readCaps(controller) >> 8) & 0xFF;
+		if (result[0] == 'o') {
+			const uint32_t ratio = (data >> 8) & 0xFF;
+			SYSLOG(log, "efficient frequency: %u MHz from the pcode, the fused RP1 is %u MHz", ratio * 50, rp1 * 50);
+			publish("weg-rps-efficient-mhz", ratio * 50);
+			__atomic_store_n(&efficientRatio, RatioKnown | ratio, __ATOMIC_RELEASE);
+		} else if (result[0] == 'u' || result[0] == 'r' || (result[0] == 't' && ++efficientTimeouts >= 3)) {
+			SYSLOG(log, "efficient frequency: no answer of the pcode (%s), using the fused RP1 of %u MHz", result, rp1 * 50);
+			__atomic_store_n(&efficientRatio, static_cast<uint32_t>(RatioFailed), __ATOMIC_RELEASE);
+		}
+		callbackIGFX->endAccess();
+	}
+	__atomic_store_n(&efficientBusy, 0U, __ATOMIC_RELEASE);
+}
+
+// i915 skl_dram_get_channels_info(). The memory does not change while the system runs, not even over a sleep.
+// Returns 0 while the registers are unreadable, 1 for symmetric channels, 2 otherwise
+uint32_t IGFX::RPSControlPatch::memoryChannels(void *controller) {
+	uint32_t known = __atomic_load_n(&ipcMemory, __ATOMIC_ACQUIRE);
+	if (!known) {
+		const uint32_t channel0 = callbackIGFX->nativeReadRegister32(controller, MemoryChannel0);
+		const uint32_t channel1 = callbackIGFX->nativeReadRegister32(controller, MemoryChannel1);
+		if (channel0 != UINT32_MAX && channel1 != UINT32_MAX && (channel0 || channel1)) {
+			known = I915::symmetricMemory(channel0, channel1) ? 1 : 2;
+			__atomic_store_n(&ipcMemory, known, __ATOMIC_RELEASE);
+		}
+	}
+	return known;
+}
+
+// Display WA #1141: with IPC every watermark must tolerate 4 us more. Apple's driver computes its watermarks from the
+// memory latency it reads from the pcode, so it gets the higher value there. Without equal memory channels IPC stays off
+// and nothing is changed.
+uint32_t IGFX::RPSControlPatch::filterPcodeData(void *controller, uint32_t value) {
+	const uint32_t request = __atomic_load_n(&latencyRequest, __ATOMIC_ACQUIRE);
+	if (!ipc || !request || value == UINT32_MAX || memoryChannels(controller) != 1)
+		return value;
+	// The answer counts once the pcode is done and reports no error
+	const uint32_t mailbox = callbackIGFX->nativeReadRegister32(controller, PcodeMailbox);
+	if (mailbox & ((1U << 31) | 0xFF))
+		return value;
+	const bool first = request == 1;
+	if (first)
+		__atomic_store_n(&latencyZeroStart, (value & 0xFF) ? 0U : 1U, __ATOMIC_RELEASE);
+	const uint32_t raised = I915::raiseLatency(value, first, __atomic_load_n(&latencyZeroStart, __ATOMIC_ACQUIRE));
+	__atomic_fetch_or(&latencyRaised, request, __ATOMIC_ACQ_REL);
+	return raised;
+}
+
+// Level 0 of the first plane, which every enabled plane has: the framebuffer programs the pipe with its own watermarks
+void IGFX::RPSControlPatch::observeWatermark(void *controller, uint32_t address, uint32_t value) {
+	auto &self = callbackIGFX->modRPSControlPatch;
+	callbackIGFX->writeRegister32(controller, address, value);
+	if ((value & (1U << 31)) && __atomic_load_n(&self.latencyRaised, __ATOMIC_ACQUIRE) == 3)
+		__atomic_fetch_or(&self.ipcPipes, 1U << ((address - PlaneWatermarkA) / 0x1000), __ATOMIC_ACQ_REL);
+}
+
+// Passes Apple's write of DISP_ARB_CTL2 through with the IPC bit WhateverGreen decided on
+void IGFX::RPSControlPatch::keepIPC(void *controller, uint32_t address, uint32_t value) {
+	const uint32_t want = __atomic_load_n(&callbackIGFX->modRPSControlPatch.ipcWant, __ATOMIC_ACQUIRE);
+	if (want == 1)
+		value |= DisplayArbiter2IPC;
+	else if (want == 2)
+		value &= ~DisplayArbiter2IPC;
+	callbackIGFX->writeRegister32(controller, address, value);
+}
+
+// The pipe the eDP transcoder is fed from, TRANS_DDI_FUNC_CTL_EDP bits 14:12: 0 and 4 pipe A, 5 pipe B, 6 pipe C.
+// 3 if it cannot be told
+static unsigned edpTranscoderPipe(uint32_t func) {
+	const uint32_t input = (func >> 12) & 7;
+	return func == UINT32_MAX ? 3 : (input == 0 || input == 4 ? 0 : (input == 5 ? 1 : (input == 6 ? 2 : 3)));
+}
+
+// i915 skl_watermark_ipc_init() and skl_watermark_ipc_update(). Runs from the PM notification: once a second while it
+// waits for Apple's watermarks, at once after a wake or GT reset and then every 10 s, as the display can lose the register.
+void IGFX::RPSControlPatch::manageIPC() {
+	const uint64_t now = mach_absolute_time();
+	const auto epoch = callbackIGFX->token();
+	const uint64_t key = powerKey(epoch);
+	if (now < __atomic_load_n(&ipcNext, __ATOMIC_RELAXED) && key == __atomic_load_n(&ipcKey, __ATOMIC_ACQUIRE))
+		return;
+	uint32_t idle = 0;
+	if (!__atomic_compare_exchange_n(&ipcBusy, &idle, 1U, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+		return;
+	auto controller = callbackIGFX->defaultController();
+	const char *status = nullptr;
+	static const char * const on = "on, set by WhateverGreen", * const refused = "skipped: DISP_ARB_CTL2 does not take the write";
+	bool settled = false;
+	if (controller && callbackIGFX->beginAccess(controller, epoch)) {
+		if (key != ipcKey) {
+			ipcFailed = false;
+			__atomic_store_n(&ipcKey, key, __ATOMIC_RELEASE);
+		}
+		const uint32_t memory = memoryChannels(controller);
+		const uint32_t arbiter = callbackIGFX->readRegister32(controller, DisplayArbiter2);
+		if (!memory || arbiter == UINT32_MAX) {
+			status = "waiting: the memory configuration or DISP_ARB_CTL2 is unreadable";
+		} else if (memory == 2) {
+			__atomic_store_n(&ipcWant, 2U, __ATOMIC_RELEASE);
+			settled = true;
+			if (arbiter & DisplayArbiter2IPC) {
+				callbackIGFX->writeRegister32(controller, DisplayArbiter2, arbiter & ~DisplayArbiter2IPC);
+				ipcOurs = true;
+			}
+			status = ipcOurs ? "off: Apple's driver had it on, but the memory channels are not equal" : "off: the memory channels are not equal, as in i915";
+		} else if (arbiter & DisplayArbiter2IPC) {
+			settled = true;
+			status = ipcOurs ? on : "on, set by Apple's driver or the firmware";
+		} else if (ipcFailed) {
+			settled = true;
+			status = refused;
+		} else if (__atomic_load_n(&latencyRaised, __ATOMIC_ACQUIRE) != 3) {
+			status = "waiting: Apple's driver has not read the memory latency from the pcode";
+		} else {
+			// Every pipe that is on needs watermarks written after the higher latency was read. One the firmware left on
+			// still has the firmware's
+			static const uint32_t pipeConf[] {PipeConfA, PipeConfB, PipeConfC, PipeConfEDP};
+			const uint32_t ready = __atomic_load_n(&ipcPipes, __ATOMIC_ACQUIRE);
+			bool safe = true;
+			for (unsigned i = 0; i < 4 && safe; ++i) {
+				const uint32_t conf = callbackIGFX->readRegister32(controller, pipeConf[i]);
+				if (conf == UINT32_MAX) {
+					safe = false;
+				} else if (conf & (1U << 31)) {
+					const unsigned pipe = i < 3 ? i : edpTranscoderPipe(callbackIGFX->readRegister32(controller, 0x6F400));
+					safe = pipe < 3 && (ready & (1U << pipe));
+				}
+			}
+			if (!safe) {
+				status = "waiting: Apple's driver has not written watermarks for the active pipes";
+			} else {
+				__atomic_store_n(&ipcWant, 1U, __ATOMIC_RELEASE);
+				callbackIGFX->writeRegister32(controller, DisplayArbiter2, arbiter | DisplayArbiter2IPC);
+				const uint32_t after = callbackIGFX->readRegister32(controller, DisplayArbiter2);
+				settled = true;
+				ipcOurs = after != UINT32_MAX && (after & DisplayArbiter2IPC);
+				ipcFailed = !ipcOurs;
+				status = ipcOurs ? on : refused;
+			}
+		}
+		callbackIGFX->endAccess();
+	}
+	uint64_t wait;
+	nanoseconds_to_absolutetime((settled ? 10ULL : 1ULL) * 1000 * 1000 * 1000, &wait);
+	__atomic_store_n(&ipcNext, now + wait, __ATOMIC_RELAXED);
+	if (status && status != ipcLogged) {
+		ipcLogged = status;
+		SYSLOG(log, "IPC: %s (memory channels 0x%x and 0x%x)", status, callbackIGFX->readRegister32(controller, MemoryChannel0),
+			callbackIGFX->readRegister32(controller, MemoryChannel1));
+		publish("weg-ipc-state", status);
+	}
+	__atomic_store_n(&ipcBusy, 0U, __ATOMIC_RELEASE);
+}
+
 // igfxpwr=16: the framebuffer enables PSR1/PSR2 with bit 31 of EDP_PSR_CTL/EDP_PSR2_CTL. Clearing it keeps
 // the rest of the configuration the driver wrote, so the link stays as the driver set it up; PSR is never
 // entered. Writes that disable PSR go through unchanged.
@@ -1420,6 +1800,9 @@ void IGFX::RPSControlPatch::observePcode(void *controller, uint32_t address, uin
 		const uint32_t command = value & 0xFF;
 		if (command < 64)
 			__atomic_fetch_or(&self.pcodeSeen, 1ULL << command, __ATOMIC_RELAXED);
+		// GEN9_PCODE_READ_MEM_LATENCY: the data asks for the levels 0 to 3 (0) or 4 to 7 (1)
+		const uint32_t set = __atomic_load_n(&self.pcodeData, __ATOMIC_RELAXED);
+		__atomic_store_n(&self.latencyRequest, command == PcodeReadMemLatency && set < 2 ? set + 1 : 0U, __ATOMIC_RELEASE);
 		if (command == 0x22) {
 			const uint32_t data = __atomic_load_n(&self.pcodeData, __ATOMIC_RELAXED);
 			if (__atomic_fetch_add(&self.dc6Mailbox[data == 0 ? 0 : (data == 1 ? 1 : 2)], 1U, __ATOMIC_RELAXED) == 0)
@@ -1665,15 +2048,12 @@ void IGFX::RPSControlPatch::manageSAGV() {
 					interlaced = true;
 			}
 		}
-		// The watermark check needs the pipe: transcoders A, B, C sit on their own pipe, the eDP transcoder's input
-		// is selected in TRANS_DDI_FUNC_CTL_EDP (0x6F400) bits 14:12 (0 and 4 pipe A, 5 pipe B, 6 pipe C)
+		// The watermark check needs the pipe: transcoders A, B, C sit on their own pipe
 		bool wmAllow = true, wmUnknown = false;
 		if (!unknown && active == 1 && !interlaced) {
 			unsigned pipe = activeIndex, level = 0, latency = 0;
-			if (activeIndex == 3) {
-				const uint32_t func = callbackIGFX->readRegister32(controller, 0x6F400), sel = (func >> 12) & 7;
-				pipe = func == UINT32_MAX ? 3 : (sel == 0 || sel == 4 ? 0 : (sel == 5 ? 1 : (sel == 6 ? 2 : 3)));
-			}
+			if (activeIndex == 3)
+				pipe = edpTranscoderPipe(callbackIGFX->readRegister32(controller, 0x6F400));
 			const WmCheck check = pipe > 2 ? WmUnknown : sagvWatermarks(controller, pipe, level, latency);
 			wmUnknown = check == WmUnknown;
 			wmAllow = check == WmAllow;
@@ -2362,6 +2742,8 @@ void IGFX::RPSControlPatch::wakeRequest(bool set, uint32_t domains, uint32_t con
 	// FBC_LLC_READ_CTRL (0x9044) is in the same range (i915 __gen9_fw_ranges: 0x8d00-0x93ff)
 	if (set && rc6Latency.active)
 		checkWorkaround(rc6Latency);
+	if (set && gtDefaults())
+		checkGTDefaults();
 #ifdef DEBUG
 	if (!set && observe && callbackIGFX->modMMIORegistersReadSupport.orgReadRegister32) {
 		auto controller = callbackIGFX->defaultController();

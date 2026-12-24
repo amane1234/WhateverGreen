@@ -125,7 +125,27 @@ static void testFuzzStaysInRange() {
 	}
 }
 
+// The pcode's efficient ratio is the base for the start and the down timeout; without one RP1 is, as in i915
+static void testEfficientRatio() {
+	static const uint32_t ratios[] {0, 9};
+	for (uint32_t efficient : ratios) {
+		auto g = make();
+		const uint32_t base = efficient ? efficient : 12U;
+		uint64_t now = 1000;
+		uint32_t f = g.update(now, 700, NONE, RPN, 12, RP0, RP0, efficient);
+		CHECK(f == base, "started at %u instead of %u", f, base);
+		while (f != RP0 && now < 10000)
+			f = g.update(now += 20, 1000, NONE, RPN, 12, RP0, RP0, efficient);
+		for (int i = 0; i < 20; ++i)
+			g.update(now += 20, NONE, 0, RPN, 12, RP0, RP0, efficient);
+		for (int i = 0; i < 400 && g.freq > base; ++i)
+			g.update(now += 20, NONE, i & 1 ? 0 : 100, RPN, 12, RP0, RP0, efficient);
+		CHECK(g.freq == base, "idle fell to %u instead of %u", g.freq, base);
+	}
+}
+
 int main() {
+	testEfficientRatio();
 	testSteadyHighLoadReachesRP0();
 	testSteadyMiddleLoadHolds();
 	testIdleFallsToMinimum();

@@ -17,6 +17,7 @@ Intel 내장 GPU의 **FBC(Frame Buffer Compression)** 와 **동적 FBC(Dynamic F
 - PSR/eDP 보고는 PSR을 지원하지 않는 eDP 1.2 패널의 노트북에서 확인했습니다.
 - Comet Lake-U MacBookPro16,3에서 DC5/DC6 진입 횟수를 확인했습니다.
 - DRRS는 MacBookPro16,3(60/48Hz 패널, Debug 빌드)에서 유휴 시 48Hz, 화면 갱신 시 60Hz, S3 복귀 뒤 재개를 확인했습니다. 해상도 변경과 장시간 사용은 확인하지 않았습니다.
+- IPC, RC6 타이머, 링 클럭 표, RPS 기본값, TLB 몫, 효율 클럭은 Linux i915 소스를 보고 만든 것이고, 실제 Mac에서 확인하지 않았습니다.
 - FBC 강제, 두 workaround 비트, 이후의 SAGV·깨우기 수정은 실기 확인 기록이 없습니다. 절전 효과는 측정하지 않았습니다.
 
 ### 기본으로 켜져 있음
@@ -28,13 +29,19 @@ Intel 내장 GPU의 **FBC(Frame Buffer Compression)** 와 **동적 FBC(Dynamic F
 | SAGV (`8192`) | Kaby/Coffee/Comet Lake | `-igfxnosagv` 또는 `disable-sagv` |
 | WaEnableChickenDCPR (`32768`): `0x46430` 비트 13이 꺼져 있으면 켬 | Kaby/Coffee/Comet Lake | `-igfxnodcprwa` 또는 `disable-chicken-dcpr-workaround` |
 | WAC6entrylatency (`65536`): `0x9044` 비트 30이 꺼져 있으면 켬 | Kaby/Coffee/Comet Lake | `-igfxnorc6wa` 또는 `disable-rc6-entry-latency-workaround` |
+| IPC (`131072`): 디스플레이 메모리 요청 우선순위 제어. 두 메모리 채널의 구성이 같을 때만 켬 | Kaby/Coffee/Comet Lake | `-igfxnoipc` 또는 `disable-ipc` |
+| RC6 타이머 (`262144`): `0xA09C`, `0xA0A8`, `0xA0AC`, `0xA0B8`를 i915 값으로 | Kaby/Coffee/Comet Lake. Apple GuC 사용 시 동작하지 않음 | `-igfxnorc6cfg` 또는 `disable-rc6-timers` |
+| 링 클럭 표 (`524288`): GPU 클럭마다 링 클럭을 2배로 pcode에 등록 | Kaby/Coffee/Comet Lake | `-igfxnoring` 또는 `disable-ring-frequency-table` |
+| RPS 기본값 (`1048576`): 영상용 클럭 `0xA00C`=RP1, 유휴 대기 `0xA070`=10 | Kaby/Coffee/Comet Lake. Apple GuC 사용 시 동작하지 않음 | `-igfxnorpscfg` 또는 `disable-rps-defaults` |
+| GPGPU용 TLB 몫 (`2097152`): `0x4DD4`=`0x67F1427F` | Kaby/Coffee/Comet Lake | `-igfxnotlb` 또는 `disable-gpgpu-tlb-workaround` |
+| 효율 클럭 (`4194304`): `igfxrpsc=6`의 기준 클럭을 pcode에서 읽음 | `igfxrpsc=6`을 쓸 때만 | `-igfxnorpe`(예전처럼 300MHz) 또는 `disable-efficient-frequency` |
 | 하이버네이트 디스플레이 사이클 (`-igfxs4cycle`) | Skylake 이상 | `-igfxnos4fix` |
 | DP→HDMI 커넥터 패치(디지털 오디오) | Sandy Bridge 이상, 프레임버퍼 패치를 직접 하지 않을 때 | `-igfxnohdmi` 또는 `disable-hdmi-patches` |
 | 외부 디스플레이 complete modeset | Kaby Lake 이상 (Skylake는 `igfxfcms=1`을 줘야 함) | `igfxfcms`로 조정, `igfxpwr=128`로 끔 |
 | ForceWake 타임아웃 우회 | Kaby/Coffee Lake | — |
 | WhateverGreen 자체 | macOS 26까지 | `-wegoff` (그 이후 버전은 `-wegbeta`가 있어야 켜짐) |
 
-- 앞의 다섯 가지(FBC, 파워 게이팅, SAGV, 두 workaround 비트)는 `igfxpwr` 값과 상관없이 켜지며, `igfxpwr=0`으로는 끌 수 없습니다.
+- FBC부터 효율 클럭까지 앞의 열한 가지는 `igfxpwr` 값과 상관없이 켜지며, `igfxpwr=0`으로는 끌 수 없습니다.
 - Release 빌드에서는 `weg-*` IORegistry 속성과 igfx 정보 로그가 나오지 않습니다(Debug 빌드에서만 나옴). 실패 로그는 남습니다.
 
 ### 기본으로 꺼져 있음 (직접 켜야 함)
@@ -96,9 +103,19 @@ PSR, DC 상태, RC6는 이 브랜치에서 켤 수 없고 Apple 드라이버가 
 | `igfxpwr=8192` | **기본으로 켜져 있습니다.** SAGV(시스템 에이전트 전압/주파수 조절)를 Linux i915처럼 pcode 메일박스로 켭니다. 활성 파이프가 1개 이하이고 인터레이스가 아닐 때 켜고, 그렇지 않으면 끕니다. Linux처럼 워터마크 검사도 합니다. Apple 드라이버가 켠 워터마크 레벨 중 모든 플레인이 공통으로 켠 가장 높은 레벨의 메모리 지연(pcode)이 30 µs 이상일 때만 켜고, 아니거나 읽을 수 없으면 켜지 않습니다. Apple의 워터마크는 i915의 것과 다르므로 화면 언더런이나 깜빡임이 생길 수 있습니다. `-igfxnosagv`로 끌 수 있습니다. 프레임버퍼가 파이프를 켜기 직전에 SAGV를 먼저 끄고, 1초 뒤부터 조건이 맞으면 다시 켭니다. 잠자기에서 깨어나면 다시 설정합니다. 프레임버퍼가 SAGV 제어를 직접 쓰거나 pcode에 SAGV 명령이 없으면 손대지 않습니다. 로그는 `SAGV:`로 시작합니다. |
 | `igfxpwr=1024` | **기본으로 켜져 있습니다**(`-igfxnopg`로 끔). Apple 드라이버가 RC6를 켠 경우에 한해 render/media 파워 게이팅(`GEN9_PG_ENABLE` 0xA210, 유휴 히스테리시스 250)을 켭니다. Linux i915처럼 GT 등급과 무관하게 적용합니다. Apple GuC 사용 시에는 동작하지 않습니다. 결과는 시스템 로그(`igfx_pm`)의 `power gating:` 줄에 남습니다. |
 
+### 추가된 Linux 기본값
+
+모두 기본으로 켜져 있습니다. 결과는 시스템 로그(`igfx_pm`)에 남고, 잠자기에서 깨어나거나 GPU가 리셋되면 다시 적용합니다. 문제가 생기면 위 표의 boot-arg로 하나씩 꺼서 원인을 찾을 수 있습니다.
+
+- **IPC** (`IPC:`): Linux처럼 메모리 두 채널의 구성이 같을 때만 켭니다. 램이 한 장이거나 두 장의 구성이 다르면 꺼 둡니다. IPC를 쓰려면 워터마크가 메모리 지연 4µs를 더 견뎌야 하므로, Apple 드라이버가 pcode에서 읽는 메모리 지연값에 4µs를 더해 줍니다. Apple 드라이버가 그 값을 읽고 켜져 있는 화면의 워터마크를 새로 쓴 것을 확인하기 전에는 IPC를 켜지 않습니다. `waiting:`이 계속 나오면 이 Mac에서는 그 과정을 볼 수 없어서 꺼진 채로 둔 것입니다. 화면이 깜빡이면 `-igfxnoipc`로 끄세요.
+- **RC6 타이머** (`RC6 timers:`): Apple 드라이버가 RC6를 켰을 때만 씁니다. 진입 기준(`0xA0B8`)은 평가 주기 방식일 때만 바꿉니다. Apple 드라이버가 타임아웃 방식을 쓰면 같은 숫자의 뜻이 달라져 RC6에 늦게 들어가므로 Apple 값을 그대로 둡니다.
+- **링 클럭 표** (`ring frequency table:`): 성능에는 도움이 될 수 있지만 부하가 있을 때 전력을 더 쓸 수 있습니다.
+- **RPS 기본값** (`RPS defaults:`)과 **TLB 몫** (`GPGPU TLB share:`)은 값이 다를 때만 씁니다.
+- **효율 클럭** (`efficient frequency:`): `igfxrpsc=6`을 켰을 때만 씁니다. pcode가 답하지 않으면 Linux처럼 RP1을 씁니다.
+
 전력 측정 방법은 [Manual/MeasuringPower.md](Manual/MeasuringPower.md)를 참고하세요.
 
-Linux i915의 기본값에 맞춰 FBC, 파워 게이팅, SAGV와 두 workaround 비트(`32768`, `65536`)는 `igfxpwr`와 상관없이 항상 켜집니다(Kaby/Coffee/Comet Lake). 끄는 boot-arg는 각각 `-igfxnofbc`, `-igfxnopg`, `-igfxnosagv`, `-igfxnodcprwa`, `-igfxnorc6wa`이고, IGPU 프로퍼티 `disable-fbc`, `disable-power-gating`, `disable-sagv`, `disable-chicken-dcpr-workaround`, `disable-rc6-entry-latency-workaround`(값이 0이 아니면 끔, 0이면 그대로 켜 둠)로도 끌 수 있습니다. `igfxfbc`도 같은 이름의 IGPU 프로퍼티(4바이트 Data)로 줄 수 있고 boot-arg가 우선합니다. `igfxpwr`는 boot-arg 대신 IGPU의 `igfxpwr` 프로퍼티(4바이트 Data, 예: `igfxpwr` = `<02000000>`은 `igfxpwr=2`)로도 줄 수 있고, 둘 다 있으면 boot-arg가 우선합니다. `igfxpwr`는 실험 옵션만 추가하므로 `igfxpwr=0`으로는 더 이상 끌 수 없습니다. 끄는 boot-arg는 `igfxpwr`와 `igfxfbc`보다 우선하며, `-igfxnofbc`가 있으면 `igfxfbc`는 무시됩니다. PSR, DC 상태, RC6는 Apple 드라이버가 요청한 것보다 낮추거나 보고만 할 수 있어서 기본값에 넣지 않았습니다. 실기에서 확인한 범위는 [확인 범위](#확인-범위)를 참고하세요. `igfxpwr=1024`는 RC6 자체를 켜지는 않습니다.
+Linux i915의 기본값에 맞춰 FBC, 파워 게이팅, SAGV, 두 workaround 비트(`32768`, `65536`)와 [추가된 Linux 기본값](#추가된-linux-기본값)은 `igfxpwr`와 상관없이 항상 켜집니다(Kaby/Coffee/Comet Lake). 끄는 boot-arg는 각각 `-igfxnofbc`, `-igfxnopg`, `-igfxnosagv`, `-igfxnodcprwa`, `-igfxnorc6wa`이고(추가된 것은 [위의 표](#기본으로-켜져-있음)), IGPU 프로퍼티 `disable-fbc`, `disable-power-gating`, `disable-sagv`, `disable-chicken-dcpr-workaround`, `disable-rc6-entry-latency-workaround`(값이 0이 아니면 끔, 0이면 그대로 켜 둠)로도 끌 수 있습니다. `igfxfbc`도 같은 이름의 IGPU 프로퍼티(4바이트 Data)로 줄 수 있고 boot-arg가 우선합니다. `igfxpwr`는 boot-arg 대신 IGPU의 `igfxpwr` 프로퍼티(4바이트 Data, 예: `igfxpwr` = `<02000000>`은 `igfxpwr=2`)로도 줄 수 있고, 둘 다 있으면 boot-arg가 우선합니다. `igfxpwr`는 실험 옵션만 추가하므로 `igfxpwr=0`으로는 더 이상 끌 수 없습니다. 끄는 boot-arg는 `igfxpwr`와 `igfxfbc`보다 우선하며, `-igfxnofbc`가 있으면 `igfxfbc`는 무시됩니다. PSR, DC 상태, RC6는 Apple 드라이버가 요청한 것보다 낮추거나 보고만 할 수 있어서 기본값에 넣지 않았습니다. 실기에서 확인한 범위는 [확인 범위](#확인-범위)를 참고하세요. `igfxpwr=1024`는 RC6 자체를 켜지는 않습니다.
 
 예:
 
