@@ -36,6 +36,8 @@ void IGFX::DVMTCalcFix::processKernel(KernelPatcher &patcher, DeviceInfo *info) 
 	// Guard: Disable the patch if it is not available on the current Intel platforms
 	if (!available) {
 		SYSLOG("igfx", "DVMT: This fix is not available on the current platform and has been disabled.");
+		// Left on, it would patch the driver with a DVMT of 0 bytes
+		enabled = false;
 		return;
 	}
 	
@@ -52,7 +54,7 @@ void IGFX::DVMTCalcFix::processKernel(KernelPatcher &patcher, DeviceInfo *info) 
 	// Disable the fix if the GMS value can be calculated by Apple's formula correctly
 	// Reference: 10th Generation Intel Processor Families: Datasheet, Volume 2, Section 4.1.28
 	// https://www.intel.com/content/www/us/en/products/docs/processors/core/10th-gen-core-families-datasheet-vol-2.html
-	if (gms < 0x10) {
+	if (gms <= 0x10) {
 		dvmt = gms * 32;
 		enabled = false;
 		DBGLOG("igfx", "DVMT: GMS value is supported by the driver. The fix has been disabled.");

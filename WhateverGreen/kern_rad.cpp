@@ -696,31 +696,33 @@ void RAD::updateConnectorsInfo(void *atomutils, t_getAtomObjectTableForType gett
 			auto consPtr = consData->getBytesNoCopy();
 			auto consSize = consData->getLength();
 
-			uint32_t consCount;
-			if (WIOKit::getOSDataValue(ctrl, "connector-count", consCount)) {
-				*sz = consCount;
-				DBGLOG("rad", "getConnectorsInfo got size override to %u", *sz);
-			}
+			// The detected count stays unless the override as a whole is valid: the driver reads that many connectors
+			uint32_t consCount = *sz;
+			if (WIOKit::getOSDataValue(ctrl, "connector-count", consCount))
+				DBGLOG("rad", "getConnectorsInfo got size override to %u", consCount);
 
-			if (consPtr && consSize > 0 && *sz > 0 && RADConnectors::valid(consSize, *sz)) {
+			if (consPtr && consSize > 0 && consCount > 0 && consCount <= UINT8_MAX && RADConnectors::valid(consSize, static_cast<uint8_t>(consCount))) {
+				*sz = static_cast<uint8_t>(consCount);
 				RADConnectors::copy(connectors, *sz, static_cast<const RADConnectors::Connector *>(consPtr), consSize);
 				DBGLOG("rad", "getConnectorsInfo installed %u connectors", *sz);
 				applyPropertyFixes(ctrl, *sz);
 			} else {
-				DBGLOG("rad", "getConnectorsInfo conoverrides have invalid size %u for %u num", consSize, *sz);
+				DBGLOG("rad", "getConnectorsInfo conoverrides have invalid size %u for %u num", consSize, consCount);
 			}
 		} else {
 			DBGLOG("rad", "getConnectorsInfo conoverrides have invalid type");
 		}
 	} else {
-		if (atomutils) {
+		if (atomutils && gettable) {
 			DBGLOG("rad", "getConnectorsInfo attempting to autofix connectors");
 			uint8_t sHeader = 0, displayPathNum = 0, connectorObjectNum = 0;
-			auto baseAddr = static_cast<uint8_t *>(gettable(atomutils, AtomObjectTableType::Common, &sHeader)) - sizeof(uint32_t);
+			auto commonTable = static_cast<uint8_t *>(gettable(atomutils, AtomObjectTableType::Common, &sHeader));
 			auto displayPaths = static_cast<AtomDisplayObjectPath *>(gettable(atomutils, AtomObjectTableType::DisplayPath, &displayPathNum));
 			auto connectorObjects = static_cast<AtomConnectorObject *>(gettable(atomutils, AtomObjectTableType::ConnectorObject, &connectorObjectNum));
-			if (displayPathNum == connectorObjectNum)
-				autocorrectConnectors(baseAddr, displayPaths, displayPathNum, connectorObjects, connectorObjectNum, connectors, *sz);
+			if (!commonTable || !displayPaths || !connectorObjects)
+				DBGLOG("rad", "getConnectorsInfo found no atom object tables");
+			else if (displayPathNum == connectorObjectNum)
+				autocorrectConnectors(commonTable - sizeof(uint32_t), displayPaths, displayPathNum, connectorObjects, connectorObjectNum, connectors, *sz);
 			else
 				DBGLOG("rad", "getConnectorsInfo found different displaypaths %u and connectors %u", displayPathNum, connectorObjectNum);
 		}
@@ -733,7 +735,7 @@ void RAD::updateConnectorsInfo(void *atomutils, t_getAtomObjectTableForType gett
 		auto priData = OSDynamicCast(OSData, ctrl->getProperty("connector-priority"));
 		if (priData) {
 			senseList = static_cast<const uint8_t *>(priData->getBytesNoCopy());
-			senseNum = static_cast<uint8_t>(priData->getLength());
+			senseNum = static_cast<uint8_t>(min(priData->getLength(), static_cast<unsigned>(UINT8_MAX)));
 			DBGLOG("rad", "getConnectorInfo found %u senses in connector-priority", senseNum);
 			reprioritiseConnectors(senseList, senseNum, connectors, *sz);
 		} else {
@@ -747,14 +749,23 @@ void RAD::updateConnectorsInfo(void *atomutils, t_getAtomObjectTableForType gett
 
 void RAD::autocorrectConnectors(uint8_t *baseAddr, AtomDisplayObjectPath *displayPaths, uint8_t displayPathNum, AtomConnectorObject *connectorObjects,
 								uint8_t connectorObjectNum, RADConnectors::Connector *connectors, uint8_t sz) {
+	auto nextPath = reinterpret_cast<uint8_t *>(displayPaths);
 	for (uint8_t i = 0; i < displayPathNum; i++) {
-		if (!isEncoder(displayPaths[i].usGraphicObjIds)) {
-			DBGLOG("rad", "autocorrectConnectors not encoder %X at %u", displayPaths[i].usGraphicObjIds, i);
+		// A path with an external encoder lists more than one object and is longer: usSize leads to the next one
+		auto &path = *reinterpret_cast<AtomDisplayObjectPath *>(nextPath);
+		if (path.usSize < sizeof(AtomDisplayObjectPath)) {
+			DBGLOG("rad", "autocorrectConnectors invalid path size %u at %u", path.usSize, i);
+			break;
+		}
+		nextPath += path.usSize;
+
+		if (!isEncoder(path.usGraphicObjIds)) {
+			DBGLOG("rad", "autocorrectConnectors not encoder %X at %u", path.usGraphicObjIds, i);
 			continue;
 		}
 
 		uint8_t txmit = 0, enc = 0;
-		if (!getTxEnc(displayPaths[i].usGraphicObjIds, txmit, enc))
+		if (!getTxEnc(path.usGraphicObjIds, txmit, enc))
 			continue;
 
 		uint8_t sense = getSenseID(baseAddr + connectorObjects[i].usRecordOffset);
@@ -765,7 +776,7 @@ void RAD::autocorrectConnectors(uint8_t *baseAddr, AtomDisplayObjectPath *displa
 
 		DBGLOG("rad", "autocorrectConnectors found txmit %02X enc %02X sense %02X for %u connector", txmit, enc, sense, i);
 
-		autocorrectConnector(getConnectorID(displayPaths[i].usConnObjectId), sense, txmit, enc, connectors, sz);
+		autocorrectConnector(getConnectorID(path.usConnObjectId), sense, txmit, enc, connectors, sz);
 	}
 }
 
@@ -830,7 +841,7 @@ void RAD::reprioritiseConnectors(const uint8_t *senseList, uint8_t senseNum, RAD
 	// Automatically detected connectors have equal priority (0), which often results in black screen
 	// This allows to change this firstly by user-defined list, then by type list.
 	//TODO: priority is ignored for 5xxx and 6xxx GPUs, should we manually reorder items?
-	for (uint8_t i = 0; i < senseNum + typeNum + 1; i++) {
+	for (size_t i = 0; i < static_cast<size_t>(senseNum) + typeNum + 1; i++) {
 		for (uint8_t j = 0; j < sz; j++) {
 			auto reorder = [&](auto &con) {
 				if (i == senseNum + typeNum) {
@@ -1063,8 +1074,9 @@ OSObject *RAD::wrapGetProperty(IORegistryEntry *that, const char *aKey) {
 					auto newProps = OSDynamicCast(OSDictionary, rawProps);
 					if (newProps) {
 						callbackRAD->mergeProperties(newProps, prefix, provider);
-						that->setProperty(aKey, newProps);
-						obj = newProps;
+						// Only the registry keeps the new dictionary alive after the release below
+						if (that->setProperty(aKey, newProps))
+							obj = newProps;
 					}
 					rawProps->release();
 				}

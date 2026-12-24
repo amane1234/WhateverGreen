@@ -123,6 +123,9 @@ IOReturn LSPCON::setModeIfNecessary(Mode newMode) {
 
 IOReturn LSPCON::wakeUpNativeAUX() {
 	uint8_t byte;
+	// GetDPCDInfo can be routed while the symbol of ReadAUX was not found
+	if (IGFX::callbackIGFX->modLSPCONDriverSupport.orgReadAUX == nullptr)
+		return kIOReturnUnsupported;
 	IOReturn retVal = IGFX::callbackIGFX->modLSPCONDriverSupport.orgReadAUX(controller, framebuffer, 0x00000, 1, &byte, displayPath);
 	if (retVal != kIOReturnSuccess)
 		SYSLOG("igfx", "SC: LSPCON::wakeUpNativeAUX() Error: [FB%d] Failed to wake up the native AUX channel. RV = 0x%llx.", index, retVal);
@@ -205,6 +208,10 @@ void IGFX::LSPCONDriverSupport::setupLSPCON(void *that, IORegistryEntry *framebu
 		SYSLOG("igfx", "SC: fbSetupLSPCON() Error: Failed to retrieve the framebuffer index.");
 		return;
 	}
+	if (index >= arrsize(lspcons)) {
+		SYSLOG("igfx", "SC: fbSetupLSPCON() Error: The framebuffer index %u is out of range.", index);
+		return;
+	}
 	DBGLOG("igfx", "SC: fbSetupLSPCON() DInfo: [FB%d] called with controller at 0x%llx and framebuffer at 0x%llx.", index, that, framebuffer);
 
 	// Retrieve the user preference
@@ -226,6 +233,7 @@ void IGFX::LSPCONDriverSupport::setupLSPCON(void *that, IORegistryEntry *framebu
 	if (hasLSPCONInitialized(index)) {
 		// Already initialized
 		lspcon = getLSPCON(index);
+		lspcon->update(that, framebuffer, displayPath);
 		DBGLOG("igfx", "SC: fbSetupLSPCON() DInfo: [FB%d] LSPCON driver (at 0x%llx) has already been initialized for this framebuffer.", index, lspcon);
 		// Confirm that the adapter is running in preferred mode
 		if (lspcon->setModeIfNecessary(pmode) != kIOReturnSuccess) {

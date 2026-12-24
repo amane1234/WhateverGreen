@@ -1,7 +1,23 @@
  WhateverGreen Changelog
 =======================
 #### v1.7.1
+- Fixed `-igfxblt` crashing or looping when an inlined `hwSetBacklight()` is longer than 127 bytes after the patch, misaligning the stack for the call, and patching only some of the functions when one of them is not recognised (dark panel on Kaby Lake)
+- Fixed `-igfxblr` and `-igfxblt` turning the backlight PWM on with a frequency or control value of 0; an unreadable PWM frequency no longer fixes the fallback value until the next boot
+- Fixed `-igfxdvmt` patching the driver with a DVMT of 0 bytes on platforms other than Ice Lake, and `-igfxcdc` programming the Ice Lake display clock on them; both are ignored there now
+- Fixed `-igfxhdmidivs` preferring an odd divider although an even one fits, unlike i915
+- `-igfxmlr` uses the highest link rate that panel and driver both support when the driver does not know the panel's maximum, no longer mixes up two displays whose DPCD is read at the same time, and does not crash when a function is missing on Ice Lake
+- Fixed crashes of `-igfxlspcon` when the framebuffer functions it needs are missing, and its use of the display path of an earlier connection
+- Fixed connector patches on Comet Lake with a Kaby Lake framebuffer writing to the wrong offsets
+- `framebuffer-patchN-count` accepts 4 bytes like the other properties (it was ignored unless it had 8); patches for another framebuffer id apply even if the current id is not in the table
+- `framebuffer-conN-alldata` accepts the 24 byte connectors of Ice Lake the manual describes
+- Fixed a possible deadlock of `-igfxdrrs` when the cursor moves from an interrupt
+- NVIDIA: fixed the hooks of the Apple and the Web driver overwriting each other when both are loaded, and a FIFO channel being prepared again instead of closed after a failed submission
+- AMD: fixed an endless loop with a damaged VBIOS record or a `connector-priority` of 250 bytes or more, an invalid `connectors` override changing the number of connectors, and display paths with an external encoder being read at the wrong offset
 - `igfxrpsc=6` treats a resume at the lowest frequency as low power again, as i915 does; it kept the high power zone and raised the frequency too early
+- `-igfxdrrs` counts screen and cursor updates of the internal panel only, so an active external display no longer keeps the panel at the full rate
+- `igfxrpsc` values above 6 are ignored with a message; they silently worked as `2` (always the maximum frequency)
+- `-igfxdmc` logs a missing firmware file once instead of every 30 seconds
+- `build-experimental.sh` clones this branch when it runs outside a checkout; the `experimental` branch no longer exists
 - Fixed coarse power gating and SAGV not being set again after a sleep without `-igfxpmlifecycle`
 - SAGV is turned off before the framebuffer enables a pipe instead of up to a second later; a pcode error other than an unknown command is retried instead of giving SAGV up until the next boot
 - Fixed requests of WhateverGreen and of Apple's driver mixing in the pcode mailbox
@@ -33,7 +49,6 @@
 - Added `igfxfbc=1` (force FBC) and `igfxfbc=2` (force FBC and dynamic FBC): the platform flags are set and the compressed buffer is reserved, and the DVMT budget, the dynamic FBC prerequisite checks and the FBC supervision veto no longer switch FBC off (they only log). Experimental; see `Manual/IntelPowerExperiments.md`
 - Added `igfxpwr=512` (report whether the framebuffer ever enables PSR; changes nothing) and `igfxpwr=1024` (coarse render/media power gating on top of Apple's RC6, GT1/GT2 host-driver only). Experimental; see `Manual/IntelPowerExperiments.md`
 - Release builds no longer publish any `weg-*` IORegistry property (including the boot-time confirmation properties) or print informational igfx messages (hibernate display cycle, GT floor requests, FBC turned off, FBC timer guard installed); these are Debug-only, and failures are still logged
-- Added support for routing IOReg getProperty in other kexts
 - Fixed the backlight smoother fading the backlight off asynchronously during display/system sleep and raising it to `backlight-smoother-lowerbound` instead of turning it off
 - Fixed `-igfxmlr` overwriting a valid maximum link rate with 0 on panels older than eDP 1.4 (division by zero it is meant to prevent)
 - Fixed `-igfxmlr` modifying the DPCD buffer after a failed AUX read
@@ -65,6 +80,7 @@
 - `-igfxbls` schedules fade steps with a timer instead of sleeping on the workloop and coalesces identical pending requests. See `Manual/IntelPowerExperiments.md`
 - Unknown `igfxpwr` bits and `igfxrpsc=3..6` on unsupported CPUs are now reported in the log instead of being ignored silently
 - AC/battery notifications invalidate the `igfxrpsc=5/6` policy only when the AC state really changes
+- Added support for routing IOReg getProperty in other kexts
 
 #### v1.7.0
 - Added constants for macOS 26 support

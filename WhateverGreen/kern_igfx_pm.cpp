@@ -184,9 +184,13 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 			SYSLOG(log, "igfxrpsc=3 only measures and exists in Debug builds, the option is ignored");
 			rpsc = 0;
 		}
+		if (rpsc > 6) {
+			SYSLOG(log, "igfxrpsc=%u is not valid (1 to 6), the option is ignored", rpsc);
+			rpsc = 0;
+		}
 		enabled = rpsc > 0 && available;
 		mode = min(rpsc, 2U);
-		if (rpsc >= 3 && rpsc <= 6) {
+		if (rpsc >= 3) {
 			auto cpu = BaseDeviceInfo::get().cpuGeneration;
 			mode = available && (cpu == CPUInfo::CpuGeneration::KabyLake ||
 				cpu == CPUInfo::CpuGeneration::CoffeeLake || cpu == CPUInfo::CpuGeneration::CometLake) ? rpsc : 0;
@@ -1776,7 +1780,11 @@ void IGFX::RPSControlPatch::readDMC(void *param0, void *) {
 	auto image = FileIO::readFileToBuffer(self.dmcPath, size);
 	const char *error = image ? self.parseDMC(image, size) : "the firmware file cannot be read";
 	if (error) {
-		SYSLOG(log, "DMC firmware: %s (%s)", error, self.dmcPath);
+		// Only one reading at a time, so nothing else touches dmcReadLogged
+		if (error != self.dmcReadLogged) {
+			self.dmcReadLogged = error;
+			SYSLOG(log, "DMC firmware: %s (%s)%s", error, self.dmcPath, image ? "" : ", trying again every 30 s");
+		}
 		if (image)
 			Buffer::deleter(image);
 		uint64_t period;
@@ -2124,6 +2132,7 @@ void IGFX::RPSControlPatch::publishTelemetry(const Event &event) {
 	}
 	if (dcHidden || now4[0] == UINT32_MAX) {
 		unpublish("weg-pwr-well");
+		unpublish("weg-pwr-well-raw");
 	} else {
 		describeWells(now4, wells, sizeof(wells));
 		publish("weg-pwr-well", wells);
@@ -2722,12 +2731,20 @@ void IGFX::PanelDRRS::activity() {
 	if (!routed)
 		return;
 	auto controller = callbackIGFX->defaultController();
-	IOSimpleLockLock(lock);
+	// The driver can move the cursor from its interrupt handler, also on the CPU that holds the lock
+	auto irq = IOSimpleLockLockDisableInterrupt(lock);
 	lastActivity = mach_absolute_time();
 	restore(controller);
 	if (!armed && !unsupported)
 		arm(lastActivity + drrsIdleTime());
-	IOSimpleLockUnlock(lock);
+	IOSimpleLockUnlockEnableInterrupt(lock, irq);
+}
+
+// A flip or cursor update: one of an external display does not change what the panel shows
+void IGFX::PanelDRRS::screenUpdate(void *framebuffer) {
+	auto panel = __atomic_load_n(&panelFramebuffer, __ATOMIC_ACQUIRE);
+	if (!panel || !framebuffer || framebuffer == panel)
+		activity();
 }
 
 void IGFX::PanelDRRS::restore(void *controller) {
@@ -2789,6 +2806,13 @@ bool IGFX::PanelDRRS::readEDID() {
 		auto property = display->copyProperty("IODisplayEDID");
 		if (auto data = OSDynamicCast(OSData, property)) {
 			found = true;
+			// IOFramebuffer <- IODisplayConnect <- AppleBacklightDisplay
+			for (auto provider = display->getProvider(); provider; provider = provider->getProvider())
+				if (provider->metaCast("IOFramebuffer")) {
+					__atomic_store_n(&panelFramebuffer, static_cast<void *>(provider), __ATOMIC_RELEASE);
+					break;
+				}
+			SYSLOG_COND(!panelFramebuffer, "igfx", "DRRS: the framebuffer of the panel is unknown, updates of every display count");
 			uint32_t high = 0, lower = 0;
 			if (drrsFindModes(static_cast<const uint8_t *>(data->getBytesNoCopy()), data->getLength(), high, lower)) {
 				highClock = high;
@@ -2837,13 +2861,13 @@ void IGFX::PanelDRRS::idle(thread_call_param_t param0, thread_call_param_t) {
 	auto &self = *static_cast<PanelDRRS *>(param0);
 	if (!self.highClock && !self.unsupported && !self.readEDID()) {
 		// The display is not published yet: the next activity tries again
-		IOSimpleLockLock(self.lock);
+		auto irq = IOSimpleLockLockDisableInterrupt(self.lock);
 		self.armed = false;
-		IOSimpleLockUnlock(self.lock);
+		IOSimpleLockUnlockEnableInterrupt(self.lock, irq);
 		return;
 	}
 	auto controller = callbackIGFX->defaultController();
-	IOSimpleLockLock(self.lock);
+	auto irq = IOSimpleLockLockDisableInterrupt(self.lock);
 	const uint64_t deadline = self.lastActivity + drrsIdleTime();
 	if (self.unsupported) {
 		self.armed = false;
@@ -2857,7 +2881,7 @@ void IGFX::PanelDRRS::idle(thread_call_param_t param0, thread_call_param_t) {
 			callbackIGFX->endAccess();
 		}
 	}
-	IOSimpleLockUnlock(self.lock);
+	IOSimpleLockUnlockEnableInterrupt(self.lock, irq);
 	self.publish();
 	self.measure(controller);
 }
@@ -2868,13 +2892,13 @@ void IGFX::PanelDRRS::registerWritten(void *, uint32_t, uint32_t) {
 
 IOReturn IGFX::PanelDRRS::wrapPerformFlip(void *framebuffer, void *transaction, unsigned long long id, void *params) {
 	auto &self = callbackIGFX->modPanelDRRS;
-	self.activity();
+	self.screenUpdate(framebuffer);
 	return self.orgPerformFlip(framebuffer, transaction, id, params);
 }
 
 uintptr_t IGFX::PanelDRRS::wrapSetCursorState(void *controller, void *framebuffer, int x, int y, bool visible, bool force) {
 	auto &self = callbackIGFX->modPanelDRRS;
-	self.activity();
+	self.screenUpdate(framebuffer);
 	return self.orgSetCursorState(controller, framebuffer, x, y, visible, force);
 }
 
@@ -2883,14 +2907,14 @@ IOReturn IGFX::PanelDRRS::wrapSetPowerState(void *framebuffer, uint32_t state) {
 	auto &self = callbackIGFX->modPanelDRRS;
 	if (!self.routed)
 		return self.orgSetPowerState(framebuffer, state);
-	IOSimpleLockLock(self.lock);
+	auto irq = IOSimpleLockLockDisableInterrupt(self.lock);
 	++self.powerChanges;
-	IOSimpleLockUnlock(self.lock);
+	IOSimpleLockUnlockEnableInterrupt(self.lock, irq);
 	self.activity();
 	const IOReturn result = self.orgSetPowerState(framebuffer, state);
-	IOSimpleLockLock(self.lock);
+	irq = IOSimpleLockLockDisableInterrupt(self.lock);
 	--self.powerChanges;
-	IOSimpleLockUnlock(self.lock);
+	IOSimpleLockUnlockEnableInterrupt(self.lock, irq);
 	self.activity();
 	return result;
 }
