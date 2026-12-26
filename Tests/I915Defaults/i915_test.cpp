@@ -126,6 +126,18 @@ int main() {
 	CHECK(I915::raiseLatency(0x05000505, true, false) == 0x00000909); // no level after one that is off
 	CHECK(I915::raiseLatency(0, false, false) == 0 && I915::raiseLatency(0xFFFDFCFB, false, false) == 0xFFFFFFFF);
 	CHECK(I915::ringRequest(23) == 0x170017 && I915::gen9Frequency(6) == 18U << 23);
+	// display clocks: skl_cdclk_decimal(), the select bits and a limit that is not above the clock
+	for (uint32_t mhz = 0; mhz < 1000; ++mhz) {
+		auto clock = I915::displayClock(mhz);
+		CHECK((clock != nullptr) == (mhz == 337 || mhz == 450 || mhz == 540));
+		if (!clock)
+			continue;
+		const uint32_t khz = mhz == 337 ? 337500 : mhz * 1000;
+		CHECK((clock->control & 0x7FF) == (khz - 1000) / 500 && !(clock->control & ~0x0C0007FFU));
+		CHECK(I915::reportedClock(clock->control) / 1000000 == mhz);
+		CHECK(clock->limit <= khz * 1000 && clock->limit > khz * 1000 - 2000000);
+	}
+	CHECK(I915::reportedClock(201327940) == 675000000);
 	std::puts("ok");
 	return 0;
 }

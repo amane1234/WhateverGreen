@@ -1230,6 +1230,35 @@ private:
 	} modCoreDisplayClockFix;
 	
 	/**
+	 *  igfxcdclk=337/450/540 or `cdclk-freq`: a fixed core display clock below 675 MHz on KBL, CFL and CML.
+	 *
+	 *  Apple's initDisplayEngine() programs 675 MHz every time it brings the display engine up. Its dynamic clock works
+	 *  with Apple's own panel controllers (Camellia, Banksia) only. This replaces the constant, so that the driver's own
+	 *  sequence, with the voltage request to the pcode, sets the lower clock, and limits the modes to what it can feed.
+	 */
+	class CoreDisplayClockLimit: public PatchSubmodule {
+		/**
+		 *  The requested clock, nullptr if none
+		 */
+		const I915::DisplayClock *clock {nullptr};
+		
+		/**
+		 *  Replaces AppleIntelFramebufferController::GetCurrentCDClk, which only the checks of a pixel clock and of a
+		 *  scaled mode use. Modes are checked at boot already, while the clock of the firmware may still be higher.
+		 *
+		 *  @note There is no original to call: Lilu copies the first instructions of a function for that, and here they
+		 *        address memory relative to where they are.
+		 */
+		static void wrapGetCurrentCDClk(void *controller, uint64_t *frequency);
+		
+	public:
+		// MARK: Patch Submodule IMP
+		void init() override;
+		void processKernel(KernelPatcher &patcher, DeviceInfo *info) override;
+		void processFramebufferKext(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) override;
+	} modCoreDisplayClockLimit;
+	
+	/**
 	 *  A submodule to fix the calculation of HDMI dividers to avoid the infinite loop
 	 */
 	class HDMIDividersCalcFix: public PatchSubmodule {
@@ -3200,10 +3229,11 @@ private:
 	/**
 	 *  A collection of submodules
 	 */
-	PatchSubmodule *submodules[23] = {
+	PatchSubmodule *submodules[24] = {
 		&modDVMTCalcFix,
 		&modDPCDMaxLinkRateFix,
 		&modCoreDisplayClockFix,
+		&modCoreDisplayClockLimit,
 		&modHDMIDividersCalcFix,
 		&modLSPCONDriverSupport,
 		&modAdvancedI2COverAUXSupport,

@@ -162,6 +162,7 @@ The options of this fork are described in detail in [IntelPowerExperiments](./Ma
 | `igfxrpsc=2`-`6` | `rps-control` property on IGPU | Additional RPS control modes. `2` always boosts to the maximum, `3` only measures (DEBUG binaries), `5` and `6` follow AC/battery and temperature limits |
 | `-igfxvblboost` | N/A | With `igfxrpsc=5`, boost shortly before the predicted VBL |
 | `igfxgtfloor=MHz` | `gt-floor-freq` property on IGPU | Lower the minimum GPU frequency requested with Apple GuC |
+| `igfxcdclk=337`, `450`, `540` | `cdclk-freq` property on IGPU (MHz) | Fixed display clock (CDCLK) instead of 675 MHz on Kaby, Coffee and Comet Lake, from the first display sleep and wake on. Modes the clock cannot feed are rejected. **Not tested on hardware.** See "Display clock" in `Manual/IntelPowerExperiments.md` |
 | `-igfxrc6fix` | `enable-rc6-fix` property on IGPU | Report the RC6 setup (DEBUG binaries) |
 | `-igfxfreqprofile` | N/A | With `igfxpwr=1`, record a GT frequency histogram (DEBUG binaries) |
 | `dc6config=0`-`3` | `dc6config` property on IGPU | DC6 setting read by the Apple framebuffer (Apple boot argument, default 3) |
@@ -185,7 +186,7 @@ Add the values to combine them: `igfxpwr=107522` (`2+1024+8192+32768+65536`) tur
 |---	|---	|---	|
 | `1` | `enable-power-diagnose` | Observe power states, change nothing (DEBUG binaries) |
 | `2` | `enable-fbc` | Frame buffer compression |
-| `4` | `enable-dynamic-cdclk` | Dynamic CDCLK |
+| `4` | `enable-dynamic-cdclk` | Dynamic CDCLK, only on platforms with an Apple panel controller (Camellia, Banksia) |
 | `8` | `enable-epp-boost` | Let the CPU HWP EPP steer the RPS boost |
 | `16` | `disable-psr` | Turn PSR off |
 | `32` | `limit-dc5` | Limit DC states to DC5 |
@@ -207,7 +208,7 @@ Add the values to combine them: `igfxpwr=107522` (`2+1024+8192+32768+65536`) tur
 | `2097152` | `enable-gpgpu-tlb-workaround` | i915 WaIncreaseDefaultTLBEntries, for compute performance |
 | `4194304` | `enable-efficient-frequency` | With `igfxrpsc=6`: base frequency from the pcode instead of 300 MHz |
 
-The `enable-*`, `disable-*`, `limit-*`, `report-*` and `force-*` properties are on for any non-zero value. Numeric properties (`igfxpwr`, `igfxfbc`, `rps-control`, `gt-floor-freq`, `dc6config`, `hibernate-display-cycle-delay`) need 4 bytes of little-endian Data. A boot argument wins over the property of the same setting.
+The `enable-*`, `disable-*`, `limit-*`, `report-*` and `force-*` properties are on for any non-zero value. Numeric properties (`igfxpwr`, `igfxfbc`, `rps-control`, `gt-floor-freq`, `cdclk-freq`, `dc6config`, `hibernate-display-cycle-delay`) need 4 bytes of little-endian Data. A boot argument wins over the property of the same setting.
 
 ##### Backlight
 
