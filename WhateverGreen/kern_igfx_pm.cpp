@@ -1258,6 +1258,8 @@ void IGFX::RPSControlPatch::sampleTelemetry(void *controller) {
 	static constexpr uint32_t dcRegisters[6] {0x45504, 0x80030, 0x8002C, 0x8F004, 0x8F074, 0x45520};
 	for (unsigned i = 0; i < 6; ++i)
 		__atomic_store_n(&dcSample[i], callbackIGFX->readRegister32(controller, dcRegisters[i]), __ATOMIC_RELAXED);
+	// CDCLK_CTL: Apple's driver may never read it after boot (weg-power-cdclk-control-raw), so read it here. Nothing is written
+	__atomic_store_n(&cdclkSample, callbackIGFX->readRegister32(controller, 0x46000), __ATOMIC_RELAXED);
 	// Power wells (HSW_PWR_WELL_CTL1..4): DC5 and DC6 need the display's wells down, so which wells are still up while
 	// DC_STATE_EN allows a DC state tells what holds the DMC back
 	for (unsigned i = 0; i < 4; ++i)
@@ -2496,6 +2498,17 @@ void IGFX::RPSControlPatch::publishTelemetry(const Event &event) {
 			unpublish(dcNames[i]);
 		else
 			publish(dcNames[i], value);
+	}
+	{
+		// Bits 10:0 of CDCLK_CTL hold the clock in 0.5 MHz steps minus 1 MHz (i915 skl_cdclk_decimal), 0x2A1 = 337.5 MHz
+		const uint32_t cdclk = __atomic_load_n(&cdclkSample, __ATOMIC_RELAXED);
+		if (dcHidden || cdclk == UINT32_MAX || !(cdclk & 0x7ff)) {
+			unpublish("weg-cdclk-ctl");
+			unpublish("weg-cdclk-khz");
+		} else {
+			publish("weg-cdclk-ctl", cdclk);
+			publish("weg-cdclk-khz", (cdclk & 0x7ff) * 500 + 1000);
+		}
 	}
 	// What Apple's framebuffer asked for: a count per request in bits 1:0 of DC_STATE_EN (0 none, 1 DC5, 2 DC6)
 	char writes[80];
