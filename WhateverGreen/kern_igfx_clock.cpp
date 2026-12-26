@@ -684,6 +684,108 @@ uint32_t IGFX::CoreDisplayClockFix::wrapProbeCDClockFrequency(AppleIntelFramebuf
 	return retVal;
 }
 
+// MARK: - Core Display Clock Limit
+
+void IGFX::CoreDisplayClockLimit::init() {
+	// We only need to patch the framebuffer driver
+	requiresPatchingFramebuffer = true;
+	
+	// Requires read access to MMIO registers
+	requiresMMIORegistersReadAccess = true;
+}
+
+void IGFX::CoreDisplayClockLimit::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
+	uint32_t mhz = 0;
+	if (!PE_parse_boot_argn("igfxcdclk", &mhz, sizeof(mhz)))
+		WIOKit::getOSDataValue(info->videoBuiltin, "cdclk-freq", mhz);
+	if (!mhz)
+		return;
+	
+	auto generation = BaseDeviceInfo::get().cpuGeneration;
+	clock = I915::displayClock(mhz);
+	if (!clock)
+		SYSLOG("igfx", "CDL: igfxcdclk=%u is not valid (337, 450 or 540), the option is ignored", mhz);
+	else if (info->reportedFramebufferIsConnectorLess ||
+		(generation != CPUInfo::CpuGeneration::KabyLake && generation != CPUInfo::CpuGeneration::CoffeeLake &&
+		 generation != CPUInfo::CpuGeneration::CometLake))
+		SYSLOG("igfx", "CDL: igfxcdclk=%u is ignored: it needs a Kaby, Coffee or Comet Lake GPU with a display framebuffer", mhz);
+	else
+		enabled = true;
+}
+
+void IGFX::CoreDisplayClockLimit::processFramebufferKext(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) {
+	auto kext = callbackIGFX->getRealFramebuffer(index);
+	
+	// mov edx, CDCLK_CTL in initDisplayEngine: 675 MHz, and 540 MHz with the platform flag 0x400
+	static constexpr size_t MaxFunctionSize = 0x800;
+	const uint8_t find675[] = {0xBA, 0x44, 0x05, 0x00, 0x0C};
+	const uint8_t find540[] = {0xBA, 0x36, 0x04, 0x00, 0x04};
+	uint8_t replace[] = {0xBA, 0, 0, 0, 0};
+	for (unsigned i = 0; i < 4; ++i)
+		replace[i + 1] = static_cast<uint8_t>(clock->control >> (8 * i));
+	
+	// The key of FeatureControl that turns Apple's dynamic clock on. With it the driver takes 675 MHz for granted when
+	// it checks a mode, whatever the clock is
+	const char findKey[] = "SupportDynamicCDClk", replaceKey[] = "SupportDynamicCDClx";
+	
+	auto matches = [](const void *pattern, size_t length, mach_vm_address_t start, size_t range) {
+		size_t offset = 0, count = 0;
+		while (count < 2 && KernelPatcher::findPattern(pattern, nullptr, length, reinterpret_cast<void *>(start), range, &offset)) {
+			++count;
+			++offset;
+		}
+		return count;
+	};
+	
+	// Everything is looked up before anything is changed
+	auto function = patcher.solveSymbol(index, "__ZN31AppleIntelFramebufferController17initDisplayEngineEv", address, size);
+	if (!function || function < address || function - address >= size) {
+		patcher.clearError();
+		SYSLOG("igfx", "CDL: Failed to find initDisplayEngine, the display clock is not changed");
+		return;
+	}
+	const size_t range = min(MaxFunctionSize, static_cast<size_t>(address + size - function));
+	if (matches(find675, sizeof(find675), function, range) != 1 || matches(find540, sizeof(find540), function, range) != 1 ||
+		matches(findKey, sizeof(findKey), address, size) != 1) {
+		SYSLOG("igfx", "CDL: This framebuffer driver is not known, the display clock is not changed");
+		return;
+	}
+	
+	// The limit of the modes comes first: a lower clock without it could light up a mode the clock cannot feed
+	KernelPatcher::RouteRequest request("__ZN31AppleIntelFramebufferController15GetCurrentCDClkEPy", wrapGetCurrentCDClk);
+	if (!patcher.routeMultiple(index, &request, 1, address, size)) {
+		patcher.clearError();
+		SYSLOG("igfx", "CDL: Failed to route GetCurrentCDClk, the display clock is not changed");
+		return;
+	}
+	
+	auto apply = [&](const void *find, const void *with, size_t length, mach_vm_address_t start, size_t bytes) {
+		KernelPatcher::LookupPatch patch {kext, static_cast<const uint8_t *>(find), static_cast<const uint8_t *>(with), length, 1};
+		patcher.applyLookupPatch(&patch, reinterpret_cast<uint8_t *>(start), bytes);
+		if (patcher.getError() == KernelPatcher::Error::NoError)
+			return true;
+		patcher.clearError();
+		return false;
+	};
+	if (!apply(findKey, replaceKey, sizeof(findKey), address, size)) {
+		SYSLOG("igfx", "CDL: Failed to turn the dynamic display clock off, the display clock is not changed");
+		return;
+	}
+	// The 540 MHz of the platform flag 0x400 stays only if it is what was asked for
+	if ((clock->mhz < 540 && !apply(find540, replace, sizeof(replace), function, range)) ||
+		!apply(find675, replace, sizeof(replace), function, range)) {
+		SYSLOG("igfx", "CDL: Failed to patch initDisplayEngine");
+		return;
+	}
+	SYSLOG("igfx", "CDL: the display clock will be %u MHz from the next start of the display engine (display sleep or wake)", clock->mhz);
+}
+
+void IGFX::CoreDisplayClockLimit::wrapGetCurrentCDClk(void *controller, uint64_t *frequency) {
+	const uint32_t limit = callbackIGFX->modCoreDisplayClockLimit.clock->limit;
+	const uint32_t control = callbackIGFX->readRegister32(controller, ICL_REG_CDCLK_CTL);
+	*frequency = control == UINT32_MAX ? limit : min(limit, I915::reportedClock(control));
+}
+
 // MARK: - HDMI Dividers Calculation Fix
 
 // MARK: Constant Definitions

@@ -1,6 +1,7 @@
  WhateverGreen Changelog
 =======================
 #### v1.7.1
+- Added `igfxcdclk=337`, `450` or `540` / `cdclk-freq` (off by default, Kaby, Coffee and Comet Lake, not tested on hardware): a fixed display clock below the 675 MHz of Apple's driver, with the modes limited to what it can feed
 - Added six more defaults of Linux i915, on by default for Kaby, Coffee and Comet Lake (not tested on hardware): isochronous priority control with equal memory channels (`igfxpwr=131072`, `-igfxnoipc`), the RC6 timers (`262144`, `-igfxnorc6cfg`), the ring frequency table of the pcode (`524288`, `-igfxnoring`), the video frequency and RP idle hysteresis (`1048576`, `-igfxnorpscfg`), the GPGPU TLB share (`2097152`, `-igfxnotlb`), and for `igfxrpsc=6` the efficient frequency of the pcode instead of 300 MHz (`4194304`, `-igfxnorpe`)
 - Fixed `-igfxblt` crashing or looping when an inlined `hwSetBacklight()` is longer than 127 bytes after the patch, misaligning the stack for the call, and patching only some of the functions when one of them is not recognised (dark panel on Kaby Lake)
 - Fixed `-igfxblr` and `-igfxblt` turning the backlight PWM on with a frequency or control value of 0; an unreadable PWM frequency no longer fixes the fallback value until the next boot

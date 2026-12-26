@@ -122,6 +122,37 @@ struct RegisterSet {
 
 namespace I915 {
 	/**
+	 *  A core display clock of the 8100 MHz PLL below the 675 MHz of Apple's KBL and CFL framebuffers.
+	 *  intel_cdclk.c, skl_set_cdclk(): the clock select in bits 27:26 and the clock in bits 10:0 of CDCLK_CTL.
+	 */
+	struct DisplayClock {
+		uint32_t mhz;		///< the value of igfxcdclk
+		uint32_t control;	///< CDCLK_CTL
+		uint32_t limit;		///< the fastest pixel rate in Hz, from Apple's CalculateOptimalCDClk
+	};
+
+	/**
+	 *  @return nullptr if there is no such clock
+	 */
+	inline const DisplayClock *displayClock(uint32_t mhz) {
+		static constexpr DisplayClock clocks[] {
+			{337, 0x080002A1, 337000000}, {450, 0x00000382, 449000000}, {540, 0x04000436, 539000000}
+		};
+		for (auto &clock : clocks)
+			if (clock.mhz == mhz)
+				return &clock;
+		return nullptr;
+	}
+
+	/**
+	 *  The clock in Hz Apple's GetCurrentCDClk reports for a value of CDCLK_CTL
+	 */
+	inline uint32_t reportedClock(uint32_t control) {
+		static constexpr uint32_t clocks[] {450000000, 540000000, 337000000, 675000000};
+		return clocks[(control >> 26) & 3];
+	}
+
+	/**
 	 *  intel_dram.c, skl_dram_get_channel_info(): one half of MAD_DIMM_CHn, the larger DIMM in bits 15:0 and the smaller
 	 *  one in bits 31:16. Size in bits 5:0 (8 Gbit), width in bits 9:8 (8, 16, 32; 3 is unknown), ranks - 1 in bit 10.
 	 *  An empty slot has no width and no ranks.

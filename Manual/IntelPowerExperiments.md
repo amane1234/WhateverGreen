@@ -125,6 +125,20 @@ AppleIntelKBLGraphicsFramebuffer and AppleIntelCFLGraphicsFramebuffer (macOS 15.
 
 The TCON drivers (Banksia, Camellia) copy the value in `InitTconSW`: 0 leaves their DC6 flag off, anything else turns it on, and a constant is 51000 (0xC738) for 3 and 200000 (0x30D40) otherwise; its unit was not determined.
 
+## Display clock (`igfxcdclk=337`, `450`, `540` or `cdclk-freq`)
+
+Off by default, Kaby, Coffee and Comet Lake with the KBL or CFL framebuffer. **Not tested on hardware.** Read from the disassembly of AppleIntelCFLGraphicsFramebuffer (macOS 15.8.2, 24H232):
+
+* `initDisplayEngine` writes CDCLK_CTL (0x46000) = `0xC000544`, 675 MHz, whenever it brings the display engine up (540 MHz with the platform flag `0x400`, which also changes the backlight PWM). It leaves the clock of the firmware alone if the display engine already runs, as at boot.
+* Apple's dynamic clock (`igfxpwr=4`) cannot lower it on other panels: `CalculateOptimalCDClk` and `UpdateCDClkFreq` need the object of an Apple panel controller, which exists only for the Camellia versions 2 and 3 of the platform table.
+
+`igfxcdclk` replaces the two constants, so Apple's own sequence sets the clock and requests the matching voltage from the pcode. It applies from the first time the display engine starts again: let the display sleep and wake once. `cdclk-freq` is Data of exactly 4 bytes in MHz (540 is `<1C020000>`, 450 `<C2010000>`, 337 `<51010000>`); the boot-arg wins.
+
+* The checks of a mode (`ValidatePixelClock`, `isSupportedByScaler`) see the lower clock from boot on, so modes it cannot feed are rejected: the pixel rate, times the downscaling of a scaled (HiDPI) mode, may be 539, 449 or 337 MHz at most. 4K at 60 Hz needs 675 MHz. Do not use a clock below the pixel clock of the internal panel: its native mode would be rejected.
+* Apple's dynamic clock is turned off (the driver no longer finds `SupportDynamicCDClk`), because with it the driver checks modes against 675 MHz.
+* i915 keeps at least 432 MHz for DisplayPort audio with 4 lanes of HBR2. This is not checked here: use 450 or 540 with such a display.
+* A driver whose code differs is left alone and the log says so. Look for `CDL:` in the log. `weg-cdclk-khz` (Debug build, `igfxpwr=1`) shows the clock.
+
 ## DMC firmware (`-igfxdmc` or `enable-dmc-load`)
 
 DC5 and DC6 are carried out by the DMC firmware of the display engine. On the Comet Lake Mac this was tested on, DMC_SSP_BASE (0x8F074) and DMC_HTP_SKL (0x8F004) read `0x2FC0` and `0xB40068` after boot, which are the values the Linux file `i915/kbl_dmc_ver1_04.bin` programs, and read `0` after the display slept: the firmware was gone and nothing put it back.

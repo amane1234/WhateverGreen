@@ -46,7 +46,7 @@ Intel 내장 GPU의 **FBC(Frame Buffer Compression)** 와 **동적 FBC(Dynamic F
 
 ### 기본으로 꺼져 있음 (직접 켜야 함)
 
-device property는 IGPU 디바이스에 넣습니다. 켜고 끄는 항목(`enable-*`, `disable-*`, `report-*` 등 이름 property 전부)은 값이 0이면 꺼지고 0이 아닌 값이면 켜집니다. 값 없이 키만 있는 빈 Data는 켜짐으로 봅니다. Data는 길이와 상관없이 바이트 하나라도 0이 아니면 켜짐이므로 `<01>`이나 `<01000000>`을 쓰면 됩니다. 숫자를 받는 항목(`igfxpwr`, `igfxfbc`, `rps-control`, `gt-floor-freq`, `igfxfw`)은 길이가 정확히 4바이트인 Data(리틀 엔디언, 예: 2는 `<02000000>`)만 읽습니다. Number 타입은 읽지 못합니다. boot-arg와 property가 둘 다 있으면 boot-arg가 우선합니다.
+device property는 IGPU 디바이스에 넣습니다. 켜고 끄는 항목(`enable-*`, `disable-*`, `report-*` 등 이름 property 전부)은 값이 0이면 꺼지고 0이 아닌 값이면 켜집니다. 값 없이 키만 있는 빈 Data는 켜짐으로 봅니다. Data는 길이와 상관없이 바이트 하나라도 0이 아니면 켜짐이므로 `<01>`이나 `<01000000>`을 쓰면 됩니다. 숫자를 받는 항목(`igfxpwr`, `igfxfbc`, `rps-control`, `gt-floor-freq`, `cdclk-freq`, `igfxfw`)은 길이가 정확히 4바이트인 Data(리틀 엔디언, 예: 2는 `<02000000>`)만 읽습니다. Number 타입은 읽지 못합니다. boot-arg와 property가 둘 다 있으면 boot-arg가 우선합니다.
 
 | 옵션 | IGPU device property | 내용 |
 | --- | --- | --- |
@@ -55,7 +55,8 @@ device property는 IGPU 디바이스에 넣습니다. 켜고 끄는 항목(`enab
 | `-igfxfbctimerguard` | `enable-fbc-timer-guard` | FBC 타이머 보호 |
 | `-igfxpmlifecycle` | `enable-pm-lifecycle` | 전원 상태 추적과 FBC 검증 (24H232 CFL) |
 | `-igfxdrrs` | `enable-drrs` | 내장 패널이 1초 동안 그대로면 EDID의 낮은 주사율(예: 60→48Hz)로 낮춤. 꺼져 있음([확인 범위](#확인-범위)) |
-| `igfxpwr=4` | `enable-dynamic-cdclk` | 동적 CDCLK 요청 |
+| `igfxpwr=4` | `enable-dynamic-cdclk` | 동적 CDCLK 요청. Apple의 패널 컨트롤러(Camellia, Banksia)가 있는 플랫폼에서만 동작 |
+| `igfxcdclk=540`, `450`, `337` | `cdclk-freq` (숫자, MHz) | 디스플레이 클럭(CDCLK)을 675MHz 대신 이 값으로 고정 (Kaby/Coffee/Comet Lake). 화면이 한 번 꺼졌다 켜진 뒤부터 적용. 클럭이 감당하지 못하는 해상도는 목록에서 빠짐. **실기에서 확인하지 않음.** `Manual/IntelPowerExperiments.md`의 Display clock 항목 참고 |
 | `igfxpwr=8` | `enable-epp-boost` | CPU의 HWP EPP를 부스트에 반영 |
 | `igfxpwr=16`, `32`, `64` | `disable-psr`, `limit-dc5`, `disable-dc-states` | PSR 끔, DC 상태를 DC5로 제한, DC5/DC6 끔 |
 | `igfxpwr=128` | `disable-forced-complete-modeset` | 강제 complete modeset 끔 |
