@@ -1640,6 +1640,8 @@ private:
 		uint32_t seenDisplay {0};
 		// DC_STATE_EN, the DMC DC3->DC5 / DC5->DC6 counters, DMC_HTP_SKL and DMC_SSP_BASE, read by WhateverGreen itself (Apple's driver does not read them)
 		[[maybe_unused]] uint32_t dcSample[6] {UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX};
+		// CDCLK_CTL, read by WhateverGreen itself with the registers above
+		[[maybe_unused]] uint32_t cdclkSample {UINT32_MAX};
 		// HSW_PWR_WELL_CTL1..4 (BIOS, driver, KVMR, debug) now and the last time DC_STATE_EN allowed DC5/DC6
 		[[maybe_unused]] uint32_t pwSample[4] {UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX};
 		[[maybe_unused]] uint32_t pwAllowed[4] {UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX};
