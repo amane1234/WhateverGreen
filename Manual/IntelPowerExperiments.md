@@ -145,7 +145,7 @@ As in i915 the clock is chosen when a mode is set, not by load: 337.5, 450, 540 
 
 * The clock of this generation can change only while no pipe is on. `initDisplayEngine` starts with 337.5 MHz, and when the first display enables its clocks (`EnableClocks`) the clock is set for it: a request to the pcode, CDCLK_CTL with Display WA #1183, then the voltage level, as i915 `skl_set_cdclk()`. If the pcode is not ready nothing changes.
 * If a new mode of the only active display needs another clock, `hwRegsNeedUpdate` answers that a complete modeset is needed, so the display blinks once. The same happens on the panel when an external display is connected or removed.
-* If an external display is lit up while the panel is on and the clock is too slow, the displays are turned off and on once through the display wrangler, as `-igfxs4cycle` does. This needs that submodule: with `-igfxnos4fix` let the display sleep and wake by hand. At most three times for one connection.
+* If an external display is lit up while the panel is on and the clock is too slow, the displays are turned off and on once through the display wrangler, as `-igfxs4cycle` does. This needs that submodule: with `-igfxnos4fix` let the display sleep and wake by hand. At most three times in a row; the count starts again after a minute without one.
 * The picture of the firmware is left alone at boot: a lower clock comes with the first display sleep or the first complete modeset.
 * Nothing is hooked if a function is missing or starts with other code than expected (log: `CDL: Failed to install the dynamic display clock`). Each change is logged as `CDL: display clock 675 -> 337 MHz`.
 * The rules are in `DisplayClockPolicy` (`kern_igfx_i915.hpp`) and run on the host in `Tests/I915Defaults`.

@@ -138,6 +138,18 @@ void displayClockScenarios() {
 		d.mode(0, HiDPI945);
 		CHECK(d.mhz() == 540 && d.fed());
 	}
+	{ // three cycles in a row, also when the count of external displays reads 0 in between
+		I915::DisplayClockPolicy p;
+		constexpr uint64_t Start = 3600000000000ULL, Step = 3000000000ULL, Quiet = I915::DisplayClockPolicy::QuietTime;
+		uint64_t now = Start;
+		for (unsigned i = 0; i < 3; ++i, now += Step) {
+			CHECK(p.mayCycle(now));
+			p.cycled(now);
+			p.modeset(HiDPI720, 0, I915::displayClock(337)->control, true, false);
+		}
+		const uint64_t last = now - Step;
+		CHECK(!p.mayCycle(now) && !p.mayCycle(last + Quiet - 1) && p.mayCycle(last + Quiet));
+	}
 	{ // any order of events ends with a clock that is fast enough
 		uint32_t seed = 7;
 		auto next = [&] { seed = seed * 1664525 + 1013904223; return seed >> 8; };
