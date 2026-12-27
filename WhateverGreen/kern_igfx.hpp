@@ -1247,9 +1247,8 @@ private:
 		 *  igfxpwr=4. The hooks do nothing before `installed`. Everything below runs in the driver's modesets, one at a time
 		 */
 		bool automatic {false}, installed {false};
-		static constexpr uint32_t MaxCycles = 3; // for one connection of an external display
 		I915::DisplayClockPolicy policy;
-		uint32_t logged {0}, cycles {0};
+		uint32_t logged {0};
 		
 		/**
 		 *  Functions of AppleIntelFramebufferController that are only called

@@ -182,6 +182,23 @@ namespace I915 {
 
 		bool external {false};	///< an external display was there at the last look that can be trusted
 		bool started {false};	///< the driver has lit up a display itself, so it can do so again
+		uint32_t cycles {0};	///< displays off and on since the last quiet time
+		uint64_t lastCycle {0};	///< when the last of them was, in ns
+
+		static constexpr uint32_t MaxCycles = 3;
+		static constexpr uint64_t QuietTime = 60000000000ULL; // ns
+
+		// Not reset by the count of external displays: it reads 0 for a moment during a wake, which a cycle causes itself
+		bool mayCycle(uint64_t now) {
+			if (now - lastCycle >= QuietTime)
+				cycles = 0;
+			return cycles < MaxCycles;
+		}
+
+		void cycled(uint64_t now) {
+			++cycles;
+			lastCycle = now;
+		}
 
 		const DisplayClock *target(uint64_t rate) const {
 			return external ? &DisplayClocks[DisplayClockCount - 1] : displayClockForRate(rate);

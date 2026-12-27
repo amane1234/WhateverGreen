@@ -829,8 +829,10 @@ uintptr_t IGFX::CoreDisplayClockLimit::wrapEnableClocks(void *controller, void *
 			}
 		} else if (action == I915::DisplayClockPolicy::Cycle) {
 			// The next start uses a clock that is fast enough, so this is not expected to repeat
-			const bool cycled = self.cycles < MaxCycles && callbackIGFX->modHibernateDisplayCycle.cycleSoon();
-			self.cycles += cycled;
+			const uint64_t now = mach_absolute_time(); // ns on Intel
+			const bool cycled = self.policy.mayCycle(now) && callbackIGFX->modHibernateDisplayCycle.cycleSoon();
+			if (cycled)
+				self.policy.cycled(now);
 			SYSLOG("igfx", "CDL: %u MHz is too slow for a pixel rate of %llu kHz while another display is on, %s", mhz, rate / 1000,
 				cycled ? "turning the displays off and on" : "let the display sleep and wake");
 		}
@@ -845,11 +847,8 @@ bool IGFX::CoreDisplayClockLimit::needsModeset(void *controller, void *framebuff
 	if (control == UINT32_MAX)
 		return false;
 	const bool others = pipes(controller, true) != 0;
-	const bool needed = policy.modeset(pixelRate(controller, framebuffer, displayPath, crtParams), externalPorts(controller), control,
+	return policy.modeset(pixelRate(controller, framebuffer, displayPath, crtParams), externalPorts(controller), control,
 		!others && pipes(controller, false), others);
-	if (!policy.external)
-		cycles = 0;
-	return needed;
 }
 
 bool IGFX::CoreDisplayClockLimit::wrapHwRegsNeedUpdate(void *controller, IORegistryEntry *framebuffer, void *displayPath, void *crtParams, void *detailedInfo) {
