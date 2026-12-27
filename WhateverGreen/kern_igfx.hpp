@@ -14,6 +14,7 @@
 #include "kern_igfx_rpsgov.hpp"
 #include "kern_igfx_regbit.hpp"
 #include "kern_igfx_i915.hpp"
+#include "kern_igfx_dpst.hpp"
 #include "kern_igfx_pcode.hpp"
 
 #include <Headers/kern_patcher.hpp>
@@ -1900,7 +1901,10 @@ private:
 		MMIOWriteInjectionDescriptor dPlaneWatermarkB {PlaneWatermarkB, observeWatermark};
 		MMIOWriteInjectionDescriptor dPlaneWatermarkC {PlaneWatermarkC, observeWatermark};
 		// Any of the options above that needs the pcode mailbox or a notification
-		bool linuxDefaults() const { return gtDefaults() || ringTable || efficient || ipc; }
+		// igfxdpst looks at the picture after the GPU worked, which the PM notification tells
+		bool dpst {false};
+		// Everything else that needs the PM notification and the register access of this submodule
+		bool linuxDefaults() const { return gtDefaults() || ringTable || efficient || ipc || dpst; }
 		static void filterPSR(void *controller, uint32_t address, uint32_t value);
 		// Debug observation (igfxpwr=1): how often the framebuffer wrote each DC_STATE_EN request (bits 1:0) and the last full value
 		uint32_t dcApple[4] {}, dcAppleLast {UINT32_MAX};
@@ -3038,6 +3042,68 @@ private:
 	} modBacklightSmoother;
 	
 	/**
+	 *  igfxdpst / `dpst-level` (off by default, Kaby, Coffee and Comet Lake): content adaptive backlight, as Intel's
+	 *  Display Power Saving Technology. The histogram of pipe A tells how bright the picture is. A picture without many
+	 *  bright pixels keeps its look with a dimmer backlight and brighter pixels, which the enhancement table of the pipe
+	 *  makes. Level 1 only measures and changes nothing that can be seen, 2 and more reduce the backlight.
+	 */
+	class DisplayPowerSaving: public PatchSubmodule {
+		uint32_t level {0};
+		bool installed {false};
+		IORegistryEntry *device {nullptr};
+		void *call {nullptr};
+		uint32_t pending {0};
+		uint64_t lastActivity {0};
+		
+		// lock guards everything below and the registers of the engine
+		IOSimpleLock *lock {nullptr};
+		DPST::Engine engine;
+		uint64_t appleWrote {0};
+		uint32_t appleWrites {0};
+		
+		// Only used by the worker
+		uint64_t lastLook {0}, lastPublish {0}, lastReport {0}, weighted {0}, weight {0};
+		uint32_t possible {0};
+		const char *status {nullptr}, *logged {nullptr};
+		
+		uint32_t most() const { return level < 2 ? 0 : (level - 1) * 10; }
+		const char *look(void *controller, bool &seen);
+		void report(uint64_t now);
+		
+		// Register access of the engine, without coming back through the injectors
+		struct Access {
+			void *controller;
+			uint32_t operator()(uint32_t reg) const { return callbackIGFX->nativeReadRegister32(controller, reg); }
+			void operator()(uint32_t reg, uint32_t value) const { callbackIGFX->writeRegister32(controller, reg, value); }
+		};
+		static void work(void *param0, void *param1);
+		
+		static void controlWritten(void *controller, uint32_t address, uint32_t value);
+		static void binWritten(void *controller, uint32_t address, uint32_t value);
+		static void dutyWritten(void *controller, uint32_t address, uint32_t value);
+		MMIOWriteInjectionDescriptor dControl {DPST::Control, controlWritten};
+		MMIOWriteInjectionDescriptor dBin {DPST::Bin, binWritten};
+		MMIOWriteInjectionDescriptor dDuty {DPST::Duty, dutyWritten};
+		
+	public:
+		/**
+		 *  @return the requested level, 0 if it is off or does not apply. Does not depend on processKernel()
+		 */
+		static uint32_t requestedLevel(DeviceInfo *info);
+		
+		/**
+		 *  The GPU did something, so the picture may have changed. Can be called from any context.
+		 */
+		void activity();
+		
+		// MARK: Patch Submodule IMP
+		void init() override;
+		void deinit() override;
+		void processKernel(KernelPatcher &patcher, DeviceInfo *info) override;
+		void processFramebufferKext(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) override;
+	} modDisplayPowerSaving;
+	
+	/**
 	 *  A submodule to provide support for debugging the framebuffer driver
 	 */
 	class FramebufferDebugSupport: public PatchSubmodule {
@@ -3271,7 +3337,7 @@ private:
 	/**
 	 *  A collection of submodules
 	 */
-	PatchSubmodule *submodules[24] = {
+	PatchSubmodule *submodules[25] = {
 		&modDVMTCalcFix,
 		&modDPCDMaxLinkRateFix,
 		&modCoreDisplayClockFix,
@@ -3291,6 +3357,7 @@ private:
 		&modBacklightRegistersFix,
 		&modBacklightRegistersAltFix,
 		&modBacklightSmoother,
+		&modDisplayPowerSaving,
 		&modFramebufferDebugSupport,
 		&modMaxPixelClockOverride,
 		&modDisplayDataBufferEarlyOptimizer,

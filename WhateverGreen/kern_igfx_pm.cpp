@@ -269,6 +269,7 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 	displayPolicy = (callbackIGFX->powerOptions & (DisablePSR | ReportPSR | LimitDC5 | DisableDC | ReportSAGV | ReportLink | ManageSAGV | ForceSAGV)) != 0 || observe ||
 		ringTable || efficient || ipc;
 	sagv = available && (callbackIGFX->powerOptions & (ManageSAGV | ForceSAGV)) != 0;
+	dpst = available && DisplayPowerSaving::requestedLevel(info) != 0;
 	gating = available && (callbackIGFX->powerOptions & PowerGating) != 0 && callbackIGFX->fwLoadMode != FW_APPLE;
 	{
 		auto cpu = BaseDeviceInfo::get().cpuGeneration;
@@ -500,7 +501,7 @@ void IGFX::RPSControlPatch::processFramebufferKext(KernelPatcher &patcher, size_
 			sagv = false; // SAGV is managed from this notification
 			dmc = false;
 			chickenDCPR.active = chickenDCPR.value.apply = rc6Latency.active = false;
-			ringTable = efficient = ipc = false;
+			ringTable = efficient = ipc = dpst = false;
 			rc6Defaults.active = rpsDefaults.active = tlbDefaults.active = false;
 			if (rc6LogCall && !orgPmNotifyWrapper) {
 				thread_call_free(static_cast<thread_call_t>(rc6LogCall));
@@ -664,6 +665,8 @@ int IGFX::RPSControlPatch::wrapPmNotifyWrapper(unsigned int a0, unsigned int a1,
 		self.manageSAGV();
 	if (self.dmc)
 		self.manageDMC();
+	if (self.dpst)
+		callbackIGFX->modDisplayPowerSaving.activity();
 	if (self.chickenDCPR.active) {
 		self.checkWorkaround(self.chickenDCPR);
 		self.reportWorkaround(self.chickenDCPR);

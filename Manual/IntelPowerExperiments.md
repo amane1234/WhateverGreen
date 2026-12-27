@@ -153,6 +153,22 @@ As in i915 the clock is chosen when a mode is set, not by load: 337.5, 450, 540 
 * Nothing is hooked if a function is missing or starts with other code than expected (log: `CDL: Failed to install the dynamic display clock`). Each change is logged as `CDL: display clock 675 -> 337 MHz`.
 * The rules are in `DisplayClockPolicy` (`kern_igfx_i915.hpp`) and run on the host in `Tests/I915Defaults`.
 
+## Content adaptive backlight (`igfxdpst` or `dpst-level`)
+
+Off by default, Kaby, Coffee and Comet Lake, internal LCD panel on pipe A only. **Not tested on hardware.** Like Intel's Display Power Saving Technology: a picture without many bright pixels keeps its look with a dimmer backlight and brighter pixels. Level 0 to 4 as the boot-arg or as 4 bytes of Data:
+
+| Level | |
+| --- | --- |
+| `1` | Only measures. Reads the histogram and reports how much the backlight could be reduced. The picture and the backlight are not changed. |
+| `2`, `3`, `4` | Reduce the backlight by up to 10, 20 or 30%. CFL framebuffer only, and not with `-igfxblr`, `-igfxblt` or `-igfxbls`: otherwise it only measures. |
+
+* Start with `1` and use the machine as usual. Debug builds publish `weg-dpst-status`, `weg-dpst-possible-percent` (now, at most 30), `weg-dpst-average-permille` (since boot, by the time each picture was shown), `weg-dpst-cut-percent` and `weg-dpst-apple-writes`; every build logs the average every ten minutes of use (`DPST:`). With an average of a few percent there is nothing to gain: a white page allows 0%.
+* Up to 3% of the pixels may be brighter than what can be made up for. They lose at most as much light as the backlight, and their shades stay apart.
+* The histogram (DPST_CTL 0x490C0, DPST_BIN 0x490C4) is read ten times a second while the GPU works (once a second at level 1) and not while the picture stands still. A brighter picture takes the reduction back within about 0.3 s, a darker one has to stay for half a second and then dims by 1% per step.
+* The bits are from Intel's proposed DPST patches for i915, which were posted for newer GPUs. Apple's driver writes the same registers for a constant offset (`hwSetImageEnhancementFactor`); while a reduction is on its writes are kept aside, and they are put back when the panel goes off.
+* **Risk:** flicker, a wrong brightness or colors, if the hardware behaves differently from what is assumed. Remove the boot-arg. Do not use it for work with colors.
+* The rules and the register order are in `kern_igfx_dpst.hpp` and run on the host in `Tests/DPST`.
+
 ## DMC firmware (`-igfxdmc` or `enable-dmc-load`)
 
 DC5 and DC6 are carried out by the DMC firmware of the display engine. On the Comet Lake Mac this was tested on, DMC_SSP_BASE (0x8F074) and DMC_HTP_SKL (0x8F004) read `0x2FC0` and `0xB40068` after boot, which are the values the Linux file `i915/kbl_dmc_ver1_04.bin` programs, and read `0` after the display slept: the firmware was gone and nothing put it back.
