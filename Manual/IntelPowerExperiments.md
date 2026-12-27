@@ -14,7 +14,7 @@ The options that change behaviour publish nothing at runtime. In a Debug build a
 | --- | --- |
 | `igfxpwr=1` | Observe: GT RC6 residency and the display registers the Apple framebuffer already reads. No new timer. Changes nothing. |
 | `igfxpwr=2` | Or `enable-fbc`. Request native FBC (`0x4`) and reserve its compressed buffer, after the same DVMT check Apple's driver makes (see below). |
-| `igfxpwr=4` | Request native dynamic CDCLK (`0x200000`). |
+| `igfxpwr=4` | Dynamic CDCLK: the slowest display clock that can feed the mode, chosen at every modeset as in i915 (see "Display clock"). On Macs with Apple firmware it only requests Apple's own dynamic clock (`0x200000`). |
 | `igfxpwr=8` | With `igfxrpsc=1`, `4` or `5`, follow the CPU's HWP EPP (see below). |
 | `igfxpwr=16` | PSR off: the enable bit is cleared from the framebuffer's PSR1/PSR2 control writes. |
 | `igfxpwr=32` | DC states limited to DC5: a DC6 request is written as DC5. |
@@ -50,7 +50,7 @@ The options that change behaviour publish nothing at runtime. In a Debug build a
 | `-igfxfreqprofile` | With observation (`igfxpwr=1`), a 50 MHz GT frequency histogram from Apple's own RPSTAT1 reads. Testing only. |
 | `igfxfcms=0` | Existing independent option with the same modeset effect as `igfxpwr=128`; `igfxfcms` and `complete-modeset` take precedence. |
 
-Add the `igfxpwr` values to combine them. Try one policy change per boot. The display options merge flags into the selected platform entry only; an explicit enabled `framebuffer-flags` patch takes precedence. Existing platform capabilities, panel support, and driver policy still apply. CDCLK additionally depends on Apple's `SupportDynamicCDClk=1` and `dc6config=3`. This experiment manipulates neither PLLs nor watermark registers; IPC (`131072`) raises the memory latency Apple's driver computes its watermarks from.
+Add the `igfxpwr` values to combine them. Try one policy change per boot. The display options merge flags into the selected platform entry only; an explicit enabled `framebuffer-flags` patch takes precedence. Existing platform capabilities, panel support, and driver policy still apply. On Macs with Apple firmware CDCLK additionally depends on Apple's `SupportDynamicCDClk=1` and `dc6config=3`. This experiment manipulates neither PLLs nor watermark registers; IPC (`131072`) raises the memory latency Apple's driver computes its watermarks from.
 
 ## Properties set once at boot
 
@@ -128,21 +128,21 @@ AppleIntelKBLGraphicsFramebuffer and AppleIntelCFLGraphicsFramebuffer (macOS 15.
 
 The TCON drivers (Banksia, Camellia) copy the value in `InitTconSW`: 0 leaves their DC6 flag off, anything else turns it on, and a constant is 51000 (0xC738) for 3 and 200000 (0x30D40) otherwise; its unit was not determined.
 
-## Display clock (`igfxcdclk=1`, `337`, `450`, `540` or `cdclk-freq`)
+## Display clock (`igfxpwr=4`, or `igfxcdclk=337`, `450`, `540`)
 
-Off by default, Kaby, Coffee and Comet Lake with the KBL or CFL framebuffer. `igfxcdclk=337` was tested on one Comet Lake laptop with its 1920x1080 panel at a scaled 1280x720 only: `weg-cdclk-khz` showed 337500 after a display sleep. The power saving was not measured. **`igfxcdclk=1` and external displays are not tested on hardware.** Read from the disassembly of AppleIntelCFLGraphicsFramebuffer (macOS 15.8.2, 24H232):
+Off by default. `igfxpwr=4` or `enable-dynamic-cdclk` is automatic. `igfxcdclk` or `cdclk-freq` sets a fixed clock instead and wins over it; 0 is off and 1 the same as `igfxpwr=4`. `-igfxnocdclk` or `disable-dynamic-cdclk` turns the automatic clock off. Kaby, Coffee and Comet Lake with the KBL or CFL framebuffer. `igfxcdclk=337` was tested on one Comet Lake laptop with its 1920x1080 panel at a scaled 1280x720 only: `weg-cdclk-khz` showed 337500 after a display sleep. The power saving was not measured. **`igfxpwr=4` and external displays are not tested on hardware.** Read from the disassembly of AppleIntelCFLGraphicsFramebuffer (macOS 15.8.2, 24H232):
 
 * `initDisplayEngine` writes CDCLK_CTL (0x46000) = `0xC000544`, 675 MHz, whenever it brings the display engine up (540 MHz with the platform flag `0x400`, which also changes the backlight PWM). It leaves the clock of the firmware alone if the display engine already runs, as at boot.
-* Apple's dynamic clock (`igfxpwr=4`) cannot lower it on other panels: `CalculateOptimalCDClk` and `UpdateCDClkFreq` need the object of an Apple panel controller, which exists only for the Camellia versions 2 and 3 of the platform table.
+* Apple's own dynamic clock (platform flag `0x200000`) cannot lower it on other panels: `CalculateOptimalCDClk` and `UpdateCDClkFreq` need the object of an Apple panel controller, which exists only for the Camellia versions 2 and 3 of the platform table.
 
-`igfxcdclk=337`, `450` or `540` replaces the two constants, so Apple's own sequence sets the clock and requests the matching voltage from the pcode. It applies from the first time the display engine starts again: let the display sleep and wake once. `cdclk-freq` is Data of exactly 4 bytes in MHz (540 is `<1C020000>`, 450 `<C2010000>`, 337 `<51010000>`, automatic `<01000000>`); the boot-arg wins.
+`igfxcdclk=337`, `450` or `540` replaces the two constants, so Apple's own sequence sets the clock and requests the matching voltage from the pcode. It applies from the first time the display engine starts again: let the display sleep and wake once. `cdclk-freq` is Data of exactly 4 bytes in MHz (540 is `<1C020000>`, 450 `<C2010000>`, 337 `<51010000>`); the boot-arg wins.
 
 * The checks of a mode (`ValidatePixelClock`, `isSupportedByScaler`) see the lower clock from boot on, so modes it cannot feed are rejected: the pixel rate, times the downscaling of a scaled (HiDPI) mode, may be 539, 449 or 337 MHz at most. 4K at 60 Hz needs 675 MHz. Do not use a clock below the pixel clock of the internal panel: its native mode would be rejected.
 * Apple's dynamic clock is turned off (the driver no longer finds `SupportDynamicCDClk`), because with it the driver checks modes against 675 MHz.
 * i915 keeps at least 432 MHz for DisplayPort audio with 4 lanes of HBR2. This is not checked here: use 450 or 540 with such a display.
 * A driver whose code differs is left alone and the log says so. Look for `CDL:` in the log. `weg-cdclk-khz` (Debug build, `igfxpwr=1`) shows the clock.
 
-### Automatic (`igfxcdclk=1`)
+### Automatic (`igfxpwr=4` or `enable-dynamic-cdclk`)
 
 As in i915 the clock is chosen when a mode is set, not by load: 337.5, 450, 540 or 675 MHz, the slowest one that can feed the pixel rate with the downscaling of a HiDPI mode (337, 449 and 539 MHz are the limits, from Apple's `CalculateOptimalCDClk`). An external display asks for 675 MHz, as in Apple's code. All modes stay available.
 
@@ -150,7 +150,7 @@ As in i915 the clock is chosen when a mode is set, not by load: 337.5, 450, 540 
 * If a new mode of the only active display needs another clock, `hwRegsNeedUpdate` answers that a complete modeset is needed, so the display blinks once. The same happens on the panel when an external display is connected or removed.
 * If an external display is lit up while the panel is on and the clock is too slow, the displays are turned off and on once through the display wrangler, as `-igfxs4cycle` does. This needs that submodule: with `-igfxnos4fix` let the display sleep and wake by hand. At most three times for one connection.
 * The picture of the firmware is left alone at boot: a lower clock comes with the first display sleep or the first complete modeset.
-* Nothing is hooked if a function is missing or starts with other code than expected (log: `CDL: Failed to install igfxcdclk=1`). Each change is logged as `CDL: display clock 675 -> 337 MHz`.
+* Nothing is hooked if a function is missing or starts with other code than expected (log: `CDL: Failed to install the dynamic display clock`). Each change is logged as `CDL: display clock 675 -> 337 MHz`.
 * The rules are in `DisplayClockPolicy` (`kern_igfx_i915.hpp`) and run on the host in `Tests/I915Defaults`.
 
 ## DMC firmware (`-igfxdmc` or `enable-dmc-load`)

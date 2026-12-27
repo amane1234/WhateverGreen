@@ -282,6 +282,7 @@ void IGFX::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 			if (checkKernelArgument("-igfxnorpscfg") || propertyOn(info->videoBuiltin, "disable-rps-defaults")) powerDisabled |= ConfigureRPS;
 			if (checkKernelArgument("-igfxnotlb") || propertyOn(info->videoBuiltin, "disable-gpgpu-tlb-workaround")) powerDisabled |= RaiseTLB;
 			if (checkKernelArgument("-igfxnorpe") || propertyOn(info->videoBuiltin, "disable-efficient-frequency")) powerDisabled |= EfficientRatio;
+			if (checkKernelArgument("-igfxnocdclk") || propertyOn(info->videoBuiltin, "disable-dynamic-cdclk")) powerDisabled |= RequestCDCLK;
 		}
 		// igfxfbc=1: force FBC, igfxfbc=2: force FBC and dynamic FBC
 		uint32_t forceLevel = 0;
@@ -326,7 +327,8 @@ void IGFX::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 			if (!framebufferPatchFlags.bits.FPFFlags) {
 				if (options & RequestDynamicFBC)
 					diagProperty(info->videoBuiltin, "weg-dynamic-fbc-policy", "native only");
-				if (options & RequestCDCLK)
+				// Apple's own dynamic clock needs the panel controller of a Mac. Elsewhere modCoreDisplayClockLimit does it
+				if ((options & RequestCDCLK) && info->firmwareVendor == DeviceInfo::FirmwareVendor::Apple)
 					powerFlagMask |= 0x200000; // FBEnableDynamicCDCLK
 			}
 		}
@@ -1698,7 +1700,7 @@ bool IGFX::ForceCompleteModeset::wrapHwRegsNeedUpdate(void *controller, IORegist
 	if (callbackIGFX->modForceCompleteModeset.legacy)
 		return true;
 
-	// The display clock has to change (igfxcdclk=1)
+	// The display clock has to change (igfxpwr=4)
 	if (callbackIGFX->modCoreDisplayClockLimit.needsModeset(controller, framebuffer, displayPath, crtParams))
 		return true;
 

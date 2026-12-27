@@ -696,8 +696,10 @@ void IGFX::CoreDisplayClockLimit::init() {
 
 void IGFX::CoreDisplayClockLimit::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 	uint32_t mhz = 0;
-	if (!PE_parse_boot_argn("igfxcdclk", &mhz, sizeof(mhz)))
-		WIOKit::getOSDataValue(info->videoBuiltin, "cdclk-freq", mhz);
+	if (!PE_parse_boot_argn("igfxcdclk", &mhz, sizeof(mhz)) &&
+		!WIOKit::getOSDataValue(info->videoBuiltin, "cdclk-freq", mhz))
+		// igfxpwr=4. A Mac can have the panel controller Apple's own dynamic clock is made for
+		mhz = (callbackIGFX->powerOptions & RequestCDCLK) && info->firmwareVendor != DeviceInfo::FirmwareVendor::Apple;
 	if (!mhz)
 		return;
 	
@@ -705,7 +707,7 @@ void IGFX::CoreDisplayClockLimit::processKernel(KernelPatcher &patcher, DeviceIn
 	automatic = mhz == 1;
 	clock = I915::displayClock(automatic ? 337 : mhz);
 	if (!clock || clock->mhz == 675)
-		SYSLOG("igfx", "CDL: igfxcdclk=%u is not valid (1, 337, 450 or 540), the option is ignored", mhz);
+		SYSLOG("igfx", "CDL: igfxcdclk=%u is not valid (337, 450 or 540), the option is ignored", mhz);
 	else if (info->reportedFramebufferIsConnectorLess ||
 		(generation != CPUInfo::CpuGeneration::KabyLake && generation != CPUInfo::CpuGeneration::CoffeeLake &&
 		 generation != CPUInfo::CpuGeneration::CometLake))
@@ -894,9 +896,9 @@ void IGFX::CoreDisplayClockLimit::processFramebufferKext(KernelPatcher &patcher,
 		return;
 	}
 	
-	// Without the hooks of igfxcdclk=1 nothing could raise the clock again
+	// Without the hooks of igfxpwr=4 nothing could raise the clock again
 	if (automatic && !installAutomatic(patcher, index, address, size)) {
-		SYSLOG("igfx", "CDL: Failed to install igfxcdclk=1, the display clock is not changed");
+		SYSLOG("igfx", "CDL: Failed to install the dynamic display clock (igfxpwr=4), the display clock is not changed");
 		return;
 	}
 	
@@ -935,7 +937,7 @@ void IGFX::CoreDisplayClockLimit::processFramebufferKext(KernelPatcher &patcher,
 
 void IGFX::CoreDisplayClockLimit::wrapGetCurrentCDClk(void *controller, uint64_t *frequency) {
 	auto &self = callbackIGFX->modCoreDisplayClockLimit;
-	// igfxcdclk=1 raises the clock for a mode that needs it
+	// igfxpwr=4 raises the clock for a mode that needs it
 	const uint32_t limit = self.automatic ? 675000000 : self.clock->limit;
 	const uint32_t control = self.installed ? UINT32_MAX : callbackIGFX->readRegister32(controller, ICL_REG_CDCLK_CTL);
 	*frequency = control == UINT32_MAX ? limit : min(limit, I915::reportedClock(control));
