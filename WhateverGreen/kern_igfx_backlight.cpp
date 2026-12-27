@@ -1634,3 +1634,229 @@ void IGFX::BacklightSmoother::smoothCFLWriteRegisterPWMDuty1(void *controller, u
 	submitRequest(controller, address, value, 0xFFFFFFFF);
 	DBGLOG("igfx", "BLS: [CFL+] WriteRegister32<BXT_BLC_PWM_DUTY1>: The brightness request has been submitted.");
 }
+
+// MARK: - Display Power Saving (content adaptive backlight)
+
+uint32_t IGFX::DisplayPowerSaving::requestedLevel(DeviceInfo *info) {
+	const auto generation = BaseDeviceInfo::get().cpuGeneration;
+	uint32_t level = 0;
+	if (!info->videoBuiltin || info->reportedFramebufferIsConnectorLess || callbackIGFX->disableAccel ||
+		(generation != CPUInfo::CpuGeneration::KabyLake && generation != CPUInfo::CpuGeneration::CoffeeLake &&
+		 generation != CPUInfo::CpuGeneration::CometLake))
+		return 0;
+	if (!PE_parse_boot_argn("igfxdpst", &level, sizeof(level)))
+		WIOKit::getOSDataValue(info->videoBuiltin, "dpst-level", level);
+	return level <= 4 ? level : 0;
+}
+
+void IGFX::DisplayPowerSaving::init() {
+	requiresPatchingFramebuffer = true;
+	requiresGlobalFramebufferControllersAccess = true;
+	requiresMMIORegistersReadAccess = true;
+	requiresMMIORegistersWriteAccess = true;
+}
+
+void IGFX::DisplayPowerSaving::processKernel(KernelPatcher &, DeviceInfo *info) {
+	level = requestedLevel(info);
+	enabled = level != 0;
+	if (!enabled)
+		return;
+	device = info->videoBuiltin;
+	lock = IOSimpleLockAlloc();
+	call = thread_call_allocate(work, this);
+	if (!lock || !call) {
+		SYSLOG("igfx", "DPST: out of memory, off");
+		deinit();
+		enabled = false;
+	}
+}
+
+void IGFX::DisplayPowerSaving::deinit() {
+	__atomic_store_n(&installed, false, __ATOMIC_RELEASE);
+	if (call) {
+		auto worker = static_cast<thread_call_t>(call);
+		thread_call_cancel(worker);
+		while (!thread_call_free(worker))
+			IOSleep(1);
+		call = nullptr;
+	}
+	if (lock) {
+		IOSimpleLockFree(lock);
+		lock = nullptr;
+	}
+}
+
+void IGFX::DisplayPowerSaving::processFramebufferKext(KernelPatcher &, size_t index, mach_vm_address_t, size_t) {
+	const auto framebuffer = callbackIGFX->getRealFramebuffer(index);
+	if (framebuffer != &kextIntelKBLFb && framebuffer != &kextIntelCFLFb) {
+		SYSLOG("igfx", "DPST: only the KBL and CFL framebuffers are supported, off");
+		return;
+	}
+	auto &writes = callbackIGFX->modMMIORegistersWriteSupport.replacerList;
+	// The KBL driver packs the backlight into other registers, and the backlight options replace the same writes
+	if (level > 1 && (framebuffer != &kextIntelCFLFb || writes.getInjector(DPST::Duty) || callbackIGFX->modBacklightRegistersFix.enabled ||
+		callbackIGFX->modBacklightRegistersAltFix.enabled || callbackIGFX->modBacklightSmoother.enabled)) {
+		SYSLOG("igfx", "DPST: igfxdpst=%u needs the CFL framebuffer without -igfxblr, -igfxblt and -igfxbls, it only measures", level);
+		level = 1;
+	}
+	writes.add(&dControl);
+	writes.add(&dBin);
+	if (level > 1)
+		writes.add(&dDuty);
+	__atomic_store_n(&installed, true, __ATOMIC_RELEASE);
+	SYSLOG("igfx", "DPST: level %u, the backlight is reduced by up to %u%%", level, most());
+}
+
+void IGFX::DisplayPowerSaving::controlWritten(void *controller, uint32_t, uint32_t value) {
+	auto &self = callbackIGFX->modDisplayPowerSaving;
+	auto irq = IOSimpleLockLockDisableInterrupt(self.lock);
+	self.appleWrote = mach_absolute_time();
+	++self.appleWrites;
+	self.engine.controlWritten(value, Access {controller}, Access {controller});
+	IOSimpleLockUnlockEnableInterrupt(self.lock, irq);
+}
+
+void IGFX::DisplayPowerSaving::binWritten(void *controller, uint32_t, uint32_t value) {
+	auto &self = callbackIGFX->modDisplayPowerSaving;
+	auto irq = IOSimpleLockLockDisableInterrupt(self.lock);
+	self.appleWrote = mach_absolute_time();
+	self.engine.binWritten(value, Access {controller});
+	IOSimpleLockUnlockEnableInterrupt(self.lock, irq);
+}
+
+void IGFX::DisplayPowerSaving::dutyWritten(void *controller, uint32_t, uint32_t value) {
+	auto &self = callbackIGFX->modDisplayPowerSaving;
+	auto irq = IOSimpleLockLockDisableInterrupt(self.lock);
+	self.engine.dutyWritten(value, Access {controller}, Access {controller});
+	IOSimpleLockUnlockEnableInterrupt(self.lock, irq);
+}
+
+// Requires the lock
+const char *IGFX::DisplayPowerSaving::look(void *controller, bool &seen) {
+	const Access access {controller};
+	const uint32_t conf = access(0x7F008), func = access(0x6F400);
+	if (conf == UINT32_MAX || !(conf & (1U << 31)))
+		return "waiting: the panel is off";
+	const uint32_t input = (func >> 12) & 7;
+	if (func == UINT32_MAX || (input != 0 && input != 4))
+		return "off: the panel is not on pipe A";
+	if (access(DPST::Control) == UINT32_MAX)
+		return "waiting: the histogram is unreadable";
+	uint32_t histogram[DPST::Bins] {};
+	if (!engine.histogram(histogram, access, access))
+		return "waiting for the histogram";
+	uint64_t total = 0;
+	for (auto count : histogram)
+		total += count;
+	if (!total)
+		return "waiting: the histogram is empty";
+	possible = DPST::possibleCut(histogram, DPST::MaxCut);
+	seen = true;
+	if (level < 2)
+		return "measuring";
+	const uint32_t frequency = access(DPST::Frequency), duty = engine.requested;
+	// Below 5% there is little left to save, and the panel may not follow
+	const bool usable = frequency != UINT32_MAX && duty <= frequency && duty >= frequency / 20 && duty;
+	engine.ramp.look(usable ? DPST::possibleCut(histogram, most()) : 0);
+	return usable ? "on" : "waiting: the backlight is very low or not known yet";
+}
+
+void IGFX::DisplayPowerSaving::activity() {
+	if (!__atomic_load_n(&installed, __ATOMIC_ACQUIRE))
+		return;
+	const uint64_t now = mach_absolute_time();
+	__atomic_store_n(&lastActivity, now, __ATOMIC_RELEASE);
+	if (__atomic_exchange_n(&pending, 1U, __ATOMIC_ACQ_REL))
+		return;
+	uint64_t delay;
+	nanoseconds_to_absolutetime((level > 1 ? 50ULL : 1000ULL) * 1000 * 1000, &delay);
+	thread_call_enter_delayed(static_cast<thread_call_t>(call), now + delay);
+}
+
+// Runs only for a moment after the GPU worked: a still picture needs no second look
+void IGFX::DisplayPowerSaving::work(void *param0, void *) {
+	auto &self = *static_cast<DisplayPowerSaving *>(param0);
+	auto ms = [](uint64_t count) {
+		uint64_t time;
+		nanoseconds_to_absolutetime(count * 1000 * 1000, &time);
+		return time;
+	};
+	const uint64_t period = ms(self.level > 1 ? 100 : 1000);
+	auto controller = callbackIGFX->defaultController();
+	const auto epoch = callbackIGFX->token();
+	bool looked = false, seen = false, moving = false, retry = false;
+	const uint32_t before = self.possible;
+	if (controller && callbackIGFX->beginAccess(controller, epoch)) {
+		auto irq = IOSimpleLockLockDisableInterrupt(self.lock);
+		const uint64_t now = mach_absolute_time();
+		if (now - self.appleWrote < ms(5)) {
+			// Apple's driver may be in the middle of writing the table
+			retry = true;
+		} else {
+			auto &engine = self.engine;
+			const Access access {controller};
+			// The steps of a change follow each other faster than the looks
+			looked = !engine.ramp.moving() || now - self.lastLook >= period;
+			if (looked)
+				self.status = self.look(controller, seen);
+			// The panel may have been off and on since the last step
+			engine.checkLost(access, access);
+			if (engine.ramp.moving() && engine.requested && (!looked || seen))
+				engine.step(access, access);
+			moving = engine.ramp.moving() && engine.requested && (!looked || seen);
+		}
+		IOSimpleLockUnlockEnableInterrupt(self.lock, irq);
+		callbackIGFX->endAccess();
+		if (seen) {
+			// What was on the screen since the last look counts for as long as it was there, up to ten minutes
+			if (self.lastLook) {
+				const uint64_t shown = now - self.lastLook, longest = ms(600000);
+				self.weighted += (shown < longest ? shown : longest) / ms(1) * before;
+				self.weight += (shown < longest ? shown : longest) / ms(1);
+			}
+			self.lastLook = now;
+		} else if (looked) {
+			self.lastLook = 0;
+		}
+		self.report(now);
+	}
+	
+	const uint64_t now = mach_absolute_time();
+	auto again = [&](uint64_t delay) { thread_call_enter_delayed(static_cast<thread_call_t>(self.call), now + delay); };
+	if (retry || moving)
+		return again(moving ? ms(20) : ms(10));
+	// Two more looks after the last activity: the last picture may come up later than the notification, and a darker one
+	// has to stay for a few looks
+	const uint64_t trail = period * (DPST::Ramp::Settle + 2);
+	if (now - __atomic_load_n(&self.lastActivity, __ATOMIC_ACQUIRE) < trail)
+		return again(period);
+	__atomic_store_n(&self.pending, 0U, __ATOMIC_RELEASE);
+	if (now - __atomic_load_n(&self.lastActivity, __ATOMIC_ACQUIRE) < trail && !__atomic_exchange_n(&self.pending, 1U, __ATOMIC_ACQ_REL))
+		again(period);
+}
+
+void IGFX::DisplayPowerSaving::report(uint64_t now) {
+	if (status != logged) {
+		// "waiting" comes with every display sleep
+		if (status && status[0] != 'w')
+			SYSLOG("igfx", "DPST: %s", status);
+		logged = status;
+	}
+	uint64_t since;
+	absolutetime_to_nanoseconds(now - lastPublish, &since);
+	const uint32_t average = weight ? static_cast<uint32_t>(weighted * 10 / weight) : 0;
+	if (since >= 5ULL * 1000 * 1000 * 1000) {
+		lastPublish = now;
+		if (status)
+			diagProperty(device, "weg-dpst-status", status);
+		diagProperty(device, "weg-dpst-possible-percent", possible, 32);
+		diagProperty(device, "weg-dpst-average-permille", average, 32);
+		diagProperty(device, "weg-dpst-cut-percent", engine.ramp.cut, 32);
+		diagProperty(device, "weg-dpst-apple-writes", appleWrites, 32);
+	}
+	absolutetime_to_nanoseconds(now - lastReport, &since);
+	if (weight && since >= 600ULL * 1000 * 1000 * 1000) {
+		lastReport = now;
+		SYSLOG("igfx", "DPST: the picture allows %u%% less backlight now and %u.%u%% on average", possible, average / 10, average % 10);
+	}
+}

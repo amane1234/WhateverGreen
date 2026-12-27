@@ -47,7 +47,7 @@ Intel 내장 GPU의 **FBC(Frame Buffer Compression)** 와 **동적 FBC(Dynamic F
 
 ### 기본으로 꺼져 있음 (직접 켜야 함)
 
-device property는 IGPU 디바이스에 넣습니다. 켜고 끄는 항목(`enable-*`, `disable-*`, `report-*` 등 이름 property 전부)은 값이 0이면 꺼지고 0이 아닌 값이면 켜집니다. 값 없이 키만 있는 빈 Data는 켜짐으로 봅니다. Data는 길이와 상관없이 바이트 하나라도 0이 아니면 켜짐이므로 `<01>`이나 `<01000000>`을 쓰면 됩니다. 숫자를 받는 항목(`igfxpwr`, `igfxfbc`, `rps-control`, `gt-floor-freq`, `cdclk-freq`, `igfxfw`)은 길이가 정확히 4바이트인 Data(리틀 엔디언, 예: 2는 `<02000000>`)만 읽습니다. Number 타입은 읽지 못합니다. boot-arg와 property가 둘 다 있으면 boot-arg가 우선합니다.
+device property는 IGPU 디바이스에 넣습니다. 켜고 끄는 항목(`enable-*`, `disable-*`, `report-*` 등 이름 property 전부)은 값이 0이면 꺼지고 0이 아닌 값이면 켜집니다. 값 없이 키만 있는 빈 Data는 켜짐으로 봅니다. Data는 길이와 상관없이 바이트 하나라도 0이 아니면 켜짐이므로 `<01>`이나 `<01000000>`을 쓰면 됩니다. 숫자를 받는 항목(`igfxpwr`, `igfxfbc`, `rps-control`, `gt-floor-freq`, `cdclk-freq`, `dpst-level`, `igfxfw`)은 길이가 정확히 4바이트인 Data(리틀 엔디언, 예: 2는 `<02000000>`)만 읽습니다. Number 타입은 읽지 못합니다. boot-arg와 property가 둘 다 있으면 boot-arg가 우선합니다.
 
 | 옵션 | IGPU device property | 내용 |
 | --- | --- | --- |
@@ -66,6 +66,7 @@ device property는 IGPU 디바이스에 넣습니다. 켜고 끄는 항목(`enab
 | `igfxrpsc=1`~`6` | `rps-control` (숫자) | RPS 제어(GPU 주파수 부스트/정책). `5`와 `6`은 전원 상태가 필요합니다. 데스크톱 SMBIOS에서 배터리 정보가 없으면 외부 전원으로 보고, 노트북 SMBIOS에서 없으면(배터리 드라이버 없음) Apple 드라이버에 맡깁니다 |
 | `igfxgtfloor=MHz` | `gt-floor-freq` (MHz 숫자) | Apple GuC 사용 시 최소 GPU 주파수 하한 낮춤 |
 | `-igfxrc6fix` | `enable-rc6-fix` | RC6 설정 보고 (Debug 빌드에서만 동작) |
+| `igfxdpst=1`~`4` | `dpst-level` (숫자) | 화면 내용에 따라 백라이트를 낮추고 픽셀을 밝게 보정(DPST). `1`은 측정만, `2`~`4`는 최대 10, 20, 30%까지 낮춤. 내장 LCD만. **실기에서 확인하지 않음.** `Manual/IntelPowerExperiments.md`의 Content adaptive backlight 항목 참고 |
 | `-igfxbls` | `enable-backlight-smoother` | 백라이트 부드럽게 |
 | `-igfxblr` | `enable-backlight-registers-fix` | 백라이트 레지스터 수정 |
 | `-igfxblt` | `enable-backlight-registers-alternative-fix` | 백라이트 대체 수정 |
