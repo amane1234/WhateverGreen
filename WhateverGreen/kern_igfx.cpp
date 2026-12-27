@@ -1698,6 +1698,10 @@ bool IGFX::ForceCompleteModeset::wrapHwRegsNeedUpdate(void *controller, IORegist
 	if (callbackIGFX->modForceCompleteModeset.legacy)
 		return true;
 
+	// The display clock has to change (igfxcdclk=1)
+	if (callbackIGFX->modCoreDisplayClockLimit.needsModeset(controller, framebuffer, displayPath, crtParams))
+		return true;
+
 	// Either this framebuffer is in override list
 	if (callbackIGFX->modForceCompleteModeset.customised) {
 		return callbackIGFX->modForceCompleteModeset.inList(framebuffer) || callbackIGFX->modForceCompleteModeset.orgHwRegsNeedUpdate(controller, framebuffer, displayPath, crtParams, detailedInfo);

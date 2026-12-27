@@ -702,15 +702,158 @@ void IGFX::CoreDisplayClockLimit::processKernel(KernelPatcher &patcher, DeviceIn
 		return;
 	
 	auto generation = BaseDeviceInfo::get().cpuGeneration;
-	clock = I915::displayClock(mhz);
-	if (!clock)
-		SYSLOG("igfx", "CDL: igfxcdclk=%u is not valid (337, 450 or 540), the option is ignored", mhz);
+	automatic = mhz == 1;
+	clock = I915::displayClock(automatic ? 337 : mhz);
+	if (!clock || clock->mhz == 675)
+		SYSLOG("igfx", "CDL: igfxcdclk=%u is not valid (1, 337, 450 or 540), the option is ignored", mhz);
 	else if (info->reportedFramebufferIsConnectorLess ||
 		(generation != CPUInfo::CpuGeneration::KabyLake && generation != CPUInfo::CpuGeneration::CoffeeLake &&
 		 generation != CPUInfo::CpuGeneration::CometLake))
 		SYSLOG("igfx", "CDL: igfxcdclk=%u is ignored: it needs a Kaby, Coffee or Comet Lake GPU with a display framebuffer", mhz);
 	else
 		enabled = true;
+	// The clock is also changed from here, not only by the driver
+	requiresMMIORegistersWriteAccess = automatic;
+}
+
+bool IGFX::CoreDisplayClockLimit::installAutomatic(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) {
+	KernelPatcher::SolveRequest solveRequests[] = {
+		{"__ZN31AppleIntelFramebufferController29adjustPixelClockForWatermarksEP21AppleIntelFramebufferP21AppleIntelDisplayPathPNS_10CRTCParamsE", pixelRate},
+		{"__ZN31AppleIntelFramebufferController33getNumberOfConnectedExternalPortsEv", externalPorts},
+		{"__ZN31AppleIntelFramebufferController14hwWriteMailboxEjj", writeMailbox}
+	};
+	static const char *enableClocks = "__ZN31AppleIntelFramebufferController12EnableClocksEP21AppleIntelFramebufferP21AppleIntelDisplayPath";
+	static const char *needUpdate = "__ZN31AppleIntelFramebufferController16hwRegsNeedUpdateEP21AppleIntelFramebufferP21AppleIntelDisplayPathPNS_10CRTCParamsEPK29IODetailedTimingInformationV2";
+	
+	// Lilu runs a copy of the first instructions of a hooked function: only push, mov and sub, which work anywhere
+	auto movable = [&](const char *symbol) {
+		static constexpr uint8_t prologue[] {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48};
+		auto function = patcher.solveSymbol(index, symbol, address, size);
+		if (!function) {
+			patcher.clearError();
+			return false;
+		}
+		auto code = reinterpret_cast<const uint8_t *>(function);
+		return !memcmp(code, prologue, sizeof(prologue)) && (code[14] == 0x83 || code[14] == 0x81) && code[15] == 0xEC;
+	};
+	if (!patcher.solveMultiple(index, solveRequests, address, size)) {
+		patcher.clearError();
+		return false;
+	}
+	if (!movable(enableClocks) || !movable(needUpdate))
+		return false;
+	
+	KernelPatcher::RouteRequest clocks(enableClocks, wrapEnableClocks, orgEnableClocks);
+	if (!patcher.routeMultiple(index, &clocks, 1, address, size)) {
+		patcher.clearError();
+		return false;
+	}
+	// The forced complete modeset hooks this function already and asks needsModeset() itself
+	if (!callbackIGFX->modForceCompleteModeset.enabled) {
+		KernelPatcher::RouteRequest update(needUpdate, wrapHwRegsNeedUpdate, orgHwRegsNeedUpdate);
+		if (!patcher.routeMultiple(index, &update, 1, address, size)) {
+			patcher.clearError();
+			return false;
+		}
+	}
+	return true;
+}
+
+uint32_t IGFX::CoreDisplayClockLimit::pipes(void *controller, bool others) {
+	static constexpr uint32_t pipeConf[] {0x70008, 0x71008, 0x72008, 0x7F008};
+	uint32_t state = 0;
+	for (unsigned i = 0; i < (others ? 3U : 4U); ++i)
+		state |= callbackIGFX->nativeReadRegister32(controller, pipeConf[i]);
+	return state & (3U << 30);
+}
+
+bool IGFX::CoreDisplayClockLimit::program(void *controller, const I915::DisplayClock &wanted) {
+	static constexpr uint32_t CommandClock = 0x7, PrepareForChange = 3, ReadyForChange = 1;
+	static constexpr uint32_t DivMuxOverride = 1U << 19;
+	auto read = [&](uint32_t reg) { return callbackIGFX->nativeReadRegister32(controller, reg); };
+	auto write = [&](uint32_t reg, uint32_t value) { callbackIGFX->writeRegister32(controller, reg, value); };
+	
+	// skl_set_cdclk(): nothing is changed unless the pcode is ready for it
+	bool ready = false;
+	for (unsigned i = 0; i < 10 && !ready; ++i) {
+		if (i)
+			IODelay(300);
+		writeMailbox(controller, CommandClock, PrepareForChange);
+		const uint32_t mailbox = read(0x138124), data = read(0x138128);
+		ready = mailbox != UINT32_MAX && !(mailbox & 0x800000FF) && (data & ReadyForChange);
+	}
+	if (!ready)
+		return false;
+	
+	// Display WA #1183: the divider mux is overridden during the change
+	uint32_t control = read(ICL_REG_CDCLK_CTL) | DivMuxOverride;
+	write(ICL_REG_CDCLK_CTL, control);
+	read(ICL_REG_CDCLK_CTL);
+	control &= ~I915::DisplayClock::Mask;
+	write(ICL_REG_CDCLK_CTL, control);
+	control |= wanted.control;
+	write(ICL_REG_CDCLK_CTL, control);
+	control &= ~DivMuxOverride;
+	write(ICL_REG_CDCLK_CTL, control);
+	control = read(ICL_REG_CDCLK_CTL);
+	
+	// The voltage for the clock that is set now
+	auto current = I915::selectedDisplayClock(control);
+	writeMailbox(controller, CommandClock, current ? current->voltage : 3);
+	return !((control ^ wanted.control) & I915::DisplayClock::Mask);
+}
+
+uintptr_t IGFX::CoreDisplayClockLimit::wrapEnableClocks(void *controller, void *framebuffer, void *displayPath) {
+	auto &self = callbackIGFX->modCoreDisplayClockLimit;
+	const uint32_t control = self.installed ? callbackIGFX->nativeReadRegister32(controller, ICL_REG_CDCLK_CTL) : UINT32_MAX;
+	if (control != UINT32_MAX) {
+		// The pipe of this display was turned off just before and may need a frame to stop
+		uint32_t on = pipes(controller, false);
+		for (unsigned i = 0; i < 25 && on == (1U << 30); ++i) {
+			IOSleep(1);
+			on = pipes(controller, false);
+		}
+		const uint64_t rate = self.pixelRate(controller, framebuffer, displayPath, nullptr);
+		const uint32_t externals = self.externalPorts(controller);
+		const I915::DisplayClock *wanted = nullptr;
+		const auto action = self.policy.enable(rate, externals, control, on != 0, wanted);
+		const uint32_t mhz = I915::reportedClock(control) / 1000000;
+		if (action == I915::DisplayClockPolicy::Change) {
+			const bool done = self.program(controller, *wanted);
+			if (!done || self.logged < 16) {
+				++self.logged;
+				SYSLOG("igfx", "CDL: display clock %u -> %u MHz%s (pixel rate %llu kHz, %u external)", mhz, wanted->mhz,
+					done ? "" : " FAILED", rate / 1000, externals);
+			}
+		} else if (action == I915::DisplayClockPolicy::Cycle) {
+			// The next start uses a clock that is fast enough, so this is not expected to repeat
+			const bool cycled = self.cycles < MaxCycles && callbackIGFX->modHibernateDisplayCycle.cycleSoon();
+			self.cycles += cycled;
+			SYSLOG("igfx", "CDL: %u MHz is too slow for a pixel rate of %llu kHz while another display is on, %s", mhz, rate / 1000,
+				cycled ? "turning the displays off and on" : "let the display sleep and wake");
+		}
+	}
+	return self.orgEnableClocks(controller, framebuffer, displayPath);
+}
+
+bool IGFX::CoreDisplayClockLimit::needsModeset(void *controller, void *framebuffer, void *displayPath, void *crtParams) {
+	if (!installed)
+		return false;
+	const uint32_t control = callbackIGFX->nativeReadRegister32(controller, ICL_REG_CDCLK_CTL);
+	if (control == UINT32_MAX)
+		return false;
+	const bool others = pipes(controller, true) != 0;
+	const bool needed = policy.modeset(pixelRate(controller, framebuffer, displayPath, crtParams), externalPorts(controller), control,
+		!others && pipes(controller, false), others);
+	if (!policy.external)
+		cycles = 0;
+	return needed;
+}
+
+bool IGFX::CoreDisplayClockLimit::wrapHwRegsNeedUpdate(void *controller, IORegistryEntry *framebuffer, void *displayPath, void *crtParams, void *detailedInfo) {
+	auto &self = callbackIGFX->modCoreDisplayClockLimit;
+	return self.needsModeset(controller, framebuffer, displayPath, crtParams) ||
+		self.orgHwRegsNeedUpdate(controller, framebuffer, displayPath, crtParams, detailedInfo);
 }
 
 void IGFX::CoreDisplayClockLimit::processFramebufferKext(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) {
@@ -751,6 +894,12 @@ void IGFX::CoreDisplayClockLimit::processFramebufferKext(KernelPatcher &patcher,
 		return;
 	}
 	
+	// Without the hooks of igfxcdclk=1 nothing could raise the clock again
+	if (automatic && !installAutomatic(patcher, index, address, size)) {
+		SYSLOG("igfx", "CDL: Failed to install igfxcdclk=1, the display clock is not changed");
+		return;
+	}
+	
 	// The limit of the modes comes first: a lower clock without it could light up a mode the clock cannot feed
 	KernelPatcher::RouteRequest request("__ZN31AppleIntelFramebufferController15GetCurrentCDClkEPy", wrapGetCurrentCDClk);
 	if (!patcher.routeMultiple(index, &request, 1, address, size)) {
@@ -777,12 +926,18 @@ void IGFX::CoreDisplayClockLimit::processFramebufferKext(KernelPatcher &patcher,
 		SYSLOG("igfx", "CDL: Failed to patch initDisplayEngine");
 		return;
 	}
-	SYSLOG("igfx", "CDL: the display clock will be %u MHz from the next start of the display engine (display sleep or wake)", clock->mhz);
+	installed = automatic;
+	if (automatic)
+		SYSLOG("igfx", "CDL: the display clock follows the modes");
+	else
+		SYSLOG("igfx", "CDL: the display clock will be %u MHz from the next start of the display engine (display sleep or wake)", clock->mhz);
 }
 
 void IGFX::CoreDisplayClockLimit::wrapGetCurrentCDClk(void *controller, uint64_t *frequency) {
-	const uint32_t limit = callbackIGFX->modCoreDisplayClockLimit.clock->limit;
-	const uint32_t control = callbackIGFX->readRegister32(controller, ICL_REG_CDCLK_CTL);
+	auto &self = callbackIGFX->modCoreDisplayClockLimit;
+	// igfxcdclk=1 raises the clock for a mode that needs it
+	const uint32_t limit = self.automatic ? 675000000 : self.clock->limit;
+	const uint32_t control = self.installed ? UINT32_MAX : callbackIGFX->readRegister32(controller, ICL_REG_CDCLK_CTL);
 	*frequency = control == UINT32_MAX ? limit : min(limit, I915::reportedClock(control));
 }
 

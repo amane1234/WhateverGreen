@@ -162,7 +162,8 @@ The options of this fork are described in detail in [IntelPowerExperiments](./Ma
 | `igfxrpsc=2`-`6` | `rps-control` property on IGPU | Additional RPS control modes. `2` always boosts to the maximum, `3` only measures (DEBUG binaries), `5` and `6` follow AC/battery and temperature limits |
 | `-igfxvblboost` | N/A | With `igfxrpsc=5`, boost shortly before the predicted VBL |
 | `igfxgtfloor=MHz` | `gt-floor-freq` property on IGPU | Lower the minimum GPU frequency requested with Apple GuC |
-| `igfxcdclk=337`, `450`, `540` | `cdclk-freq` property on IGPU (MHz) | Fixed display clock (CDCLK) instead of 675 MHz on Kaby, Coffee and Comet Lake, from the first display sleep and wake on. Modes the clock cannot feed are rejected. **Not tested on hardware.** See "Display clock" in `Manual/IntelPowerExperiments.md` |
+| `igfxcdclk=1` | `cdclk-freq` property on IGPU (1) | Choose the display clock (CDCLK) at every modeset as Linux does, on Kaby, Coffee and Comet Lake: the slowest one that can feed the mode, 675 MHz with an external display. Off by default. **Not tested on hardware.** See "Display clock" in `Manual/IntelPowerExperiments.md` |
+| `igfxcdclk=337`, `450`, `540` | `cdclk-freq` property on IGPU (MHz) | Fixed display clock (CDCLK) instead of 675 MHz on Kaby, Coffee and Comet Lake, from the first display sleep and wake on. Modes the clock cannot feed are rejected. Only `337` was tested, on the panel of one Comet Lake laptop. See "Display clock" in `Manual/IntelPowerExperiments.md` |
 | `-igfxrc6fix` | `enable-rc6-fix` property on IGPU | Report the RC6 setup (DEBUG binaries) |
 | `-igfxfreqprofile` | N/A | With `igfxpwr=1`, record a GT frequency histogram (DEBUG binaries) |
 | `dc6config=0`-`3` | `dc6config` property on IGPU | DC6 setting read by the Apple framebuffer (Apple boot argument, default 3) |

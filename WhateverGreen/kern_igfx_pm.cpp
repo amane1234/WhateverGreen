@@ -2992,6 +2992,17 @@ void IGFX::HibernateDisplayCycle::schedule(const char *reason) {
 		reinterpret_cast<thread_call_param_t>(static_cast<uintptr_t>(generation << 2) | PhaseOff), deadline);
 }
 
+bool IGFX::HibernateDisplayCycle::cycleSoon() {
+	if (!enabled || !cycleCall || !__atomic_load_n(&wrangler, __ATOMIC_ACQUIRE))
+		return false;
+	const auto generation = __atomic_load_n(&wakeGeneration, __ATOMIC_ACQUIRE);
+	uint64_t deadline;
+	clock_interval_to_deadline(kDefaultDelay, kMillisecondScale, &deadline);
+	thread_call_enter1_delayed(static_cast<thread_call_t>(cycleCall),
+		reinterpret_cast<thread_call_param_t>(static_cast<uintptr_t>(generation << 2) | PhaseOff), deadline);
+	return true;
+}
+
 bool IGFX::HibernateDisplayCycle::request(OSObject *idle) {
 	auto wrangler = __atomic_load_n(&this->wrangler, __ATOMIC_ACQUIRE);
 	auto dict = OSDictionary::withCapacity(1);
