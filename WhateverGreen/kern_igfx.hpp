@@ -1230,6 +1230,7 @@ private:
 	
 	/**
 	 *  igfxcdclk=337/450/540 or `cdclk-freq`: a fixed core display clock below 675 MHz on KBL, CFL and CML.
+	 *  igfxcdclk=1: the slowest clock that can feed the displays, chosen at every modeset as in i915.
 	 *
 	 *  Apple's initDisplayEngine() programs 675 MHz every time it brings the display engine up. Its dynamic clock works
 	 *  with Apple's own panel controllers (Camellia, Banksia) only. This replaces the constant, so that the driver's own
@@ -1237,9 +1238,37 @@ private:
 	 */
 	class CoreDisplayClockLimit: public PatchSubmodule {
 		/**
-		 *  The requested clock, nullptr if none
+		 *  What initDisplayEngine() programs: the requested clock, or the slowest one with igfxcdclk=1
 		 */
 		const I915::DisplayClock *clock {nullptr};
+		
+		/**
+		 *  igfxcdclk=1. The hooks do nothing before `installed`. Everything below runs in the driver's modesets, one at a time
+		 */
+		bool automatic {false}, installed {false};
+		static constexpr uint32_t MaxCycles = 3; // for one connection of an external display
+		I915::DisplayClockPolicy policy;
+		uint32_t logged {0}, cycles {0};
+		
+		/**
+		 *  Functions of AppleIntelFramebufferController that are only called
+		 */
+		uint64_t (*pixelRate)(void *, void *, void *, void *) {nullptr};
+		uint32_t (*externalPorts)(void *) {nullptr};
+		void (*writeMailbox)(void *, uint32_t, uint32_t) {nullptr};
+		
+		uintptr_t (*orgEnableClocks)(void *, void *, void *) {nullptr};
+		bool (*orgHwRegsNeedUpdate)(void *, IORegistryEntry *, void *, void *, void *) {nullptr};
+		static uintptr_t wrapEnableClocks(void *controller, void *framebuffer, void *displayPath);
+		static bool wrapHwRegsNeedUpdate(void *controller, IORegistryEntry *framebuffer, void *displayPath, void *crtParams, void *detailedInfo);
+		
+		bool installAutomatic(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size);
+		/**
+		 *  PIPECONF of the pipes A, B and C and, unless `others`, of the eDP transcoder, or-ed: bit 31 is set if one is
+		 *  enabled and bit 30 if one still runs
+		 */
+		static uint32_t pipes(void *controller, bool others);
+		bool program(void *controller, const I915::DisplayClock &wanted);
 		
 		/**
 		 *  Replaces AppleIntelFramebufferController::GetCurrentCDClk, which only the checks of a pixel clock and of a
@@ -1251,6 +1280,13 @@ private:
 		static void wrapGetCurrentCDClk(void *controller, uint64_t *frequency);
 		
 	public:
+		/**
+		 *  Called when the driver decides whether a mode needs a complete modeset
+		 *
+		 *  @return true if it does because the display clock has to change
+		 */
+		bool needsModeset(void *controller, void *framebuffer, void *displayPath, void *crtParams);
+		
 		// MARK: Patch Submodule IMP
 		void init() override;
 		void processKernel(KernelPatcher &patcher, DeviceInfo *info) override;
@@ -3138,6 +3174,13 @@ private:
 		static void cycle(void *param0, void *param1);
 
 	public:
+		/**
+		 *  Turn the displays off and on once, for a display clock that is too slow (igfxcdclk=1)
+		 *
+		 *  @return false if this submodule is off or the display wrangler is not there yet
+		 */
+		bool cycleSoon();
+		
 		// MARK: Patch Submodule IMP
 		void deinit() override;
 		void processKernel(KernelPatcher &patcher, DeviceInfo *info) override;

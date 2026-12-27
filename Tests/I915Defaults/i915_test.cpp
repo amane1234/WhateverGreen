@@ -33,6 +33,134 @@ RegisterSet make(bool apply = true) {
 	return s;
 }
 
+// The driver around DisplayClockPolicy: hwSetMode asks whether the display has to go off, turns it off and enables its
+// clocks. The panel is display 0. A clock change with a pipe on fails the test.
+struct Displays {
+	I915::DisplayClockPolicy policy;
+	uint32_t control {I915::displayClock(675)->control};
+	uint64_t rate[2] {};
+	bool on[2] {}, present {false}, counted {false};
+	unsigned blinks {0}, cycles {0};
+
+	uint32_t mhz() const { return I915::selectedDisplayClock(control)->mhz; }
+	bool fed() const {
+		const uint64_t limit = I915::selectedDisplayClock(control)->limit;
+		return (!on[0] || rate[0] <= limit) && (!on[1] || rate[1] <= limit);
+	}
+	void light(unsigned i) {
+		const I915::DisplayClock *wanted = nullptr;
+		const auto action = policy.enable(rate[i], counted, control, on[0] || on[1], wanted);
+		CHECK(action != I915::DisplayClockPolicy::Change || (!on[0] && !on[1]));
+		if (action == I915::DisplayClockPolicy::Change)
+			control = wanted->control;
+		on[i] = true;
+		if (action == I915::DisplayClockPolicy::Cycle) {
+			++cycles;
+			sleep();
+			wake();
+		}
+	}
+	void mode(unsigned i, uint64_t pixels) {
+		const bool same = on[i] && rate[i] == pixels;
+		if (policy.modeset(pixels, counted, control, on[0], on[1]) || !same) {
+			blinks += on[i];
+			on[i] = false;
+			rate[i] = pixels;
+			light(i);
+		}
+	}
+	void sleep() { on[0] = on[1] = false; }
+	// initDisplayEngine sets the slowest clock. The external display may be counted only after the panel is lit
+	void wake(bool late = false) {
+		CHECK(!on[0] && !on[1]);
+		control = I915::displayClock(337)->control;
+		counted = present && !late;
+		mode(0, rate[0]);
+		counted = present;
+		if (present && !on[1])
+			mode(1, rate[1]);
+	}
+	void plug(uint64_t pixels, bool panelFirst = true) {
+		present = counted = true;
+		if (panelFirst)
+			mode(0, rate[0]);
+		mode(1, pixels);
+		mode(0, rate[0]);
+	}
+	void unplug() {
+		present = counted = on[1] = false;
+		mode(0, rate[0]);
+	}
+};
+
+void displayClockScenarios() {
+	constexpr uint64_t Panel = 148500000, HiDPI720 = Panel * 16 / 9, HiDPI945 = Panel * 49 / 16, UHD60 = 594000000;
+	for (uint64_t external : {uint64_t(148500000), uint64_t(297000000), UHD60})
+		for (bool panelFirst : {true, false}) {
+			Displays d;
+			d.on[0] = true; // lit up by the firmware
+			d.rate[0] = HiDPI720;
+			d.mode(0, HiDPI720);
+			CHECK(d.mhz() == 675 && !d.blinks); // the boot screen is left alone
+			d.sleep();
+			d.wake();
+			CHECK(d.mhz() == 337 && d.fed());
+			d.mode(0, HiDPI945);
+			CHECK(d.mhz() == 540 && d.fed());
+			d.mode(0, HiDPI720);
+			CHECK(d.mhz() == 337 && d.fed() && !d.cycles);
+			d.plug(external, panelFirst);
+			CHECK(d.mhz() == 675 && d.fed() && d.cycles == !panelFirst);
+			for (bool late : {false, true}) {
+				d.sleep();
+				d.wake(late);
+				CHECK(d.mhz() == 675 && d.fed() && d.cycles == !panelFirst);
+			}
+			const unsigned before = d.blinks;
+			d.mode(0, HiDPI720);
+			d.mode(1, external);
+			CHECK(d.blinks == before); // nothing to change
+			d.unplug();
+			CHECK(d.mhz() == 337 && d.fed() && d.blinks == before + 1);
+			d.plug(external, panelFirst);
+			d.sleep();
+			d.present = false; // unplugged while asleep
+			d.wake();
+			CHECK(d.mhz() == 675 && d.fed());
+			d.mode(0, HiDPI720);
+			CHECK(d.mhz() == 337 && d.fed());
+		}
+	{ // a slow clock of the firmware is raised for a mode that needs more, also at boot
+		Displays d;
+		d.control = I915::displayClock(337)->control;
+		d.on[0] = true;
+		d.rate[0] = Panel;
+		d.mode(0, HiDPI945);
+		CHECK(d.mhz() == 540 && d.fed());
+	}
+	{ // any order of events ends with a clock that is fast enough
+		uint32_t seed = 7;
+		auto next = [&] { seed = seed * 1664525 + 1013904223; return seed >> 8; };
+		const uint64_t panel[] {Panel, HiDPI720, HiDPI945}, other[] {148500000, 241500000, 297000000, UHD60};
+		Displays d;
+		d.on[0] = true;
+		d.rate[0] = Panel;
+		unsigned cycles = 0;
+		for (unsigned i = 0; i < 500000; ++i) {
+			switch (next() % 5) {
+				case 0: d.mode(0, panel[next() % 3]); break;
+				case 1: if (d.present) d.unplug(); else d.plug(other[next() % 4], next() & 1); break;
+				case 2: if (d.present) d.mode(1, other[next() % 4]); break;
+				case 3: d.sleep(); d.wake(next() & 1); break;
+				case 4: d.sleep(); d.present = next() & 1; if (d.present) d.rate[1] = other[next() % 4]; d.wake(next() & 1); break;
+			}
+			CHECK(d.fed());
+			CHECK(d.cycles - cycles <= 1); // one is always enough
+			cycles = d.cycles;
+		}
+	}
+}
+
 // i915 dram_channel_info of one MAD_DIMM_CHn value, written as in intel_dram.c
 struct Dimm {
 	unsigned size, width, ranks;
@@ -126,17 +254,24 @@ int main() {
 	CHECK(I915::raiseLatency(0x05000505, true, false) == 0x00000909); // no level after one that is off
 	CHECK(I915::raiseLatency(0, false, false) == 0 && I915::raiseLatency(0xFFFDFCFB, false, false) == 0xFFFFFFFF);
 	CHECK(I915::ringRequest(23) == 0x170017 && I915::gen9Frequency(6) == 18U << 23);
-	// display clocks: skl_cdclk_decimal(), the select bits and a limit that is not above the clock
+	// display clocks: skl_cdclk_decimal(), the select bits, a limit that is not above the clock and the voltage level
 	for (uint32_t mhz = 0; mhz < 1000; ++mhz) {
 		auto clock = I915::displayClock(mhz);
-		CHECK((clock != nullptr) == (mhz == 337 || mhz == 450 || mhz == 540));
+		CHECK((clock != nullptr) == (mhz == 337 || mhz == 450 || mhz == 540 || mhz == 675));
 		if (!clock)
 			continue;
 		const uint32_t khz = mhz == 337 ? 337500 : mhz * 1000;
-		CHECK((clock->control & 0x7FF) == (khz - 1000) / 500 && !(clock->control & ~0x0C0007FFU));
-		CHECK(I915::reportedClock(clock->control) / 1000000 == mhz);
+		CHECK((clock->control & 0x7FF) == (khz - 1000) / 500 && !(clock->control & ~I915::DisplayClock::Mask));
+		CHECK(I915::reportedClock(clock->control) / 1000000 == mhz && I915::selectedDisplayClock(clock->control) == clock);
 		CHECK(clock->limit <= khz * 1000 && clock->limit > khz * 1000 - 2000000);
+		CHECK(clock->voltage == (khz > 540000 ? 3U : khz > 450000 ? 2U : khz > 337500 ? 1U : 0U));
 	}
+	for (uint64_t rate = 0; rate < 700000000; rate += 999999) {
+		auto clock = I915::displayClockForRate(rate);
+		CHECK(rate <= clock->limit || clock->mhz == 675);
+		CHECK(clock == I915::DisplayClocks || rate > clock[-1].limit);
+	}
+	displayClockScenarios();
 	CHECK(I915::reportedClock(201327940) == 675000000);
 	std::puts("ok");
 	return 0;

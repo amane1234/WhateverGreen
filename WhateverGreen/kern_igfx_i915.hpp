@@ -122,27 +122,114 @@ struct RegisterSet {
 
 namespace I915 {
 	/**
-	 *  A core display clock of the 8100 MHz PLL below the 675 MHz of Apple's KBL and CFL framebuffers.
+	 *  A core display clock of the 8100 MHz PLL.
 	 *  intel_cdclk.c, skl_set_cdclk(): the clock select in bits 27:26 and the clock in bits 10:0 of CDCLK_CTL.
 	 */
 	struct DisplayClock {
+		static constexpr uint32_t Mask = 0x0C0007FF;	///< the bits of CDCLK_CTL that `control` holds
 		uint32_t mhz;		///< the value of igfxcdclk
 		uint32_t control;	///< CDCLK_CTL
 		uint32_t limit;		///< the fastest pixel rate in Hz, from Apple's CalculateOptimalCDClk
+		uint32_t voltage;	///< skl_calc_voltage_level() and Apple's GetCdClkPunitSelection: the level for the pcode
 	};
+
+	static constexpr DisplayClock DisplayClocks[] {
+		{337, 0x080002A1, 337000000, 0}, {450, 0x00000382, 449000000, 1},
+		{540, 0x04000436, 539000000, 2}, {675, 0x0C000544, 675000000, 3}
+	};
+	static constexpr unsigned DisplayClockCount = 4;
 
 	/**
 	 *  @return nullptr if there is no such clock
 	 */
 	inline const DisplayClock *displayClock(uint32_t mhz) {
-		static constexpr DisplayClock clocks[] {
-			{337, 0x080002A1, 337000000}, {450, 0x00000382, 449000000}, {540, 0x04000436, 539000000}
-		};
-		for (auto &clock : clocks)
+		for (auto &clock : DisplayClocks)
 			if (clock.mhz == mhz)
 				return &clock;
 		return nullptr;
 	}
+
+	/**
+	 *  skl_calc_cdclk(): the slowest clock that can feed a pixel rate in Hz
+	 */
+	inline const DisplayClock *displayClockForRate(uint64_t rate) {
+		for (auto &clock : DisplayClocks)
+			if (rate <= clock.limit)
+				return &clock;
+		return &DisplayClocks[DisplayClockCount - 1];
+	}
+
+	/**
+	 *  The clock CDCLK_CTL selects. The four values of the select bits are the four clocks.
+	 */
+	inline const DisplayClock *selectedDisplayClock(uint32_t control) {
+		for (auto &clock : DisplayClocks)
+			if (!((clock.control ^ control) & (3U << 26)))
+				return &clock;
+		return nullptr;
+	}
+
+	/**
+	 *  igfxcdclk=1: when to change the display clock. The clock can change only while no pipe is on, so a change waits
+	 *  for a modeset. As in Apple's CalculateOptimalCDClk an external display asks for the fastest clock.
+	 */
+	struct DisplayClockPolicy {
+		enum Action : uint32_t {
+			Keep,	///< nothing to do, or nothing that can be done now
+			Change,	///< no pipe is on: change the clock now
+			Cycle	///< a display is lit up that the clock cannot feed, while another is on: all of them have to go off
+		};
+
+		bool external {false};	///< an external display was there at the last look that can be trusted
+		bool started {false};	///< the driver has lit up a display itself, so it can do so again
+
+		const DisplayClock *target(uint64_t rate) const {
+			return external ? &DisplayClocks[DisplayClockCount - 1] : displayClockForRate(rate);
+		}
+
+		/**
+		 *  A mode is about to be set.
+		 *
+		 *  @param rate       The pixel rate of the new mode with its downscaling
+		 *  @param externals  The number of external displays the driver counts
+		 *  @param control    CDCLK_CTL
+		 *  @param panelOn    The eDP pipe is on. While nothing is on the displays wake up and the count may lag behind
+		 *  @param othersOn   Another pipe is on
+		 *  @return true if the display has to go off and on for the clock
+		 */
+		bool modeset(uint64_t rate, uint32_t externals, uint32_t control, bool panelOn, bool othersOn) {
+			if (externals)
+				external = true;
+			else if (panelOn && !othersOn)
+				external = false;
+			auto current = selectedDisplayClock(control), wanted = target(rate);
+			if (othersOn || !current || current == wanted)
+				return false;
+			// Not at boot, where the panel still shows what the firmware lit up
+			return wanted->mhz > current->mhz || started;
+		}
+
+		/**
+		 *  The clocks of a display are about to be enabled, which is the first step of lighting it up.
+		 *
+		 *  @param anyOn   A pipe is on
+		 *  @param wanted  The clock for Change
+		 */
+		Action enable(uint64_t rate, uint32_t externals, uint32_t control, bool anyOn, const DisplayClock *&wanted) {
+			if (externals)
+				external = true;
+			wanted = target(rate);
+			auto current = selectedDisplayClock(control);
+			if (!current)
+				return Keep;
+			if (!anyOn) {
+				started = true;
+				return current == wanted ? Keep : Change;
+			}
+			// i915 wants 432 MHz for DisplayPort audio with 4 lanes of HBR2
+			return rate > current->limit || (external && current->mhz < 432) ? Cycle : Keep;
+		}
+	};
 
 	/**
 	 *  The clock in Hz Apple's GetCurrentCDClk reports for a value of CDCLK_CTL
