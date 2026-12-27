@@ -35,14 +35,14 @@ Intel 내장 GPU의 **FBC(Frame Buffer Compression)** 와 **동적 FBC(Dynamic F
 | RPS 기본값 (`1048576`): 영상용 클럭 `0xA00C`=RP1, 유휴 대기 `0xA070`=10 | Kaby/Coffee/Comet Lake. Apple GuC 사용 시 동작하지 않음 | `-igfxnorpscfg` 또는 `disable-rps-defaults` |
 | GPGPU용 TLB 몫 (`2097152`): `0x4DD4`=`0x67F1427F` | Kaby/Coffee/Comet Lake | `-igfxnotlb` 또는 `disable-gpgpu-tlb-workaround` |
 | 효율 클럭 (`4194304`): `igfxrpsc=6`의 기준 클럭을 pcode에서 읽음 | `igfxrpsc=6`을 쓸 때만 | `-igfxnorpe`(예전처럼 300MHz) 또는 `disable-efficient-frequency` |
-| 디스플레이 클럭 자동 선택 (`igfxcdclk=1`): 해상도와 Hz에 필요한 가장 낮은 CDCLK, 외장 디스플레이가 있으면 675MHz. **실기에서 확인하지 않음** | Kaby/Coffee/Comet Lake. Apple 펌웨어에서는 꺼짐 | `igfxcdclk=0` 또는 `cdclk-freq`=`<00000000>` |
+| 동적 CDCLK (`4`): 해상도와 Hz에 필요한 가장 낮은 디스플레이 클럭, 외장 디스플레이가 있으면 675MHz. **실기에서 확인하지 않음** | Kaby/Coffee/Comet Lake. Apple 펌웨어에서는 꺼짐 | `-igfxnocdclk` 또는 `disable-dynamic-cdclk` |
 | 하이버네이트 디스플레이 사이클 (`-igfxs4cycle`) | Skylake 이상 | `-igfxnos4fix` |
 | DP→HDMI 커넥터 패치(디지털 오디오) | Sandy Bridge 이상, 프레임버퍼 패치를 직접 하지 않을 때 | `-igfxnohdmi` 또는 `disable-hdmi-patches` |
 | 외부 디스플레이 complete modeset | Kaby Lake 이상 (Skylake는 `igfxfcms=1`을 줘야 함) | `igfxfcms`로 조정, `igfxpwr=128`로 끔 |
 | ForceWake 타임아웃 우회 | Kaby/Coffee Lake | — |
 | WhateverGreen 자체 | macOS 26까지 | `-wegoff` (그 이후 버전은 `-wegbeta`가 있어야 켜짐) |
 
-- FBC부터 효율 클럭까지 앞의 열한 가지는 `igfxpwr` 값과 상관없이 켜지며, `igfxpwr=0`으로는 끌 수 없습니다.
+- FBC부터 동적 CDCLK까지 앞의 열두 가지는 `igfxpwr` 값과 상관없이 켜지며, `igfxpwr=0`으로는 끌 수 없습니다.
 - Release 빌드에서는 `weg-*` IORegistry 속성과 igfx 정보 로그가 나오지 않습니다(Debug 빌드에서만 나옴). 실패 로그는 남습니다.
 
 ### 기본으로 꺼져 있음 (직접 켜야 함)
@@ -56,8 +56,7 @@ device property는 IGPU 디바이스에 넣습니다. 켜고 끄는 항목(`enab
 | `-igfxfbctimerguard` | `enable-fbc-timer-guard` | FBC 타이머 보호 |
 | `-igfxpmlifecycle` | `enable-pm-lifecycle` | 전원 상태 추적과 FBC 검증 (24H232 CFL) |
 | `-igfxdrrs` | `enable-drrs` | 내장 패널이 1초 동안 그대로면 EDID의 낮은 주사율(예: 60→48Hz)로 낮춤. 꺼져 있음([확인 범위](#확인-범위)) |
-| `igfxpwr=4` | `enable-dynamic-cdclk` | 동적 CDCLK 요청. Apple의 패널 컨트롤러(Camellia, Banksia)가 있는 플랫폼에서만 동작 |
-| `igfxcdclk=540`, `450`, `337` | `cdclk-freq` (숫자, MHz) | 디스플레이 클럭(CDCLK)을 자동 선택 대신 이 값으로 고정 (Kaby/Coffee/Comet Lake). 화면이 한 번 꺼졌다 켜진 뒤부터 적용. 클럭이 감당하지 못하는 해상도는 목록에서 빠짐. `337`은 Comet Lake 노트북 한 대의 내장 화면(1920x1080, HiDPI 1280x720)에서만 확인. `Manual/IntelPowerExperiments.md`의 Display clock 항목 참고 |
+| `igfxcdclk=540`, `450`, `337` | `cdclk-freq` (숫자, MHz) | 디스플레이 클럭(CDCLK)을 동적 CDCLK 대신 이 값으로 고정 (Kaby/Coffee/Comet Lake). 화면이 한 번 꺼졌다 켜진 뒤부터 적용. 클럭이 감당하지 못하는 해상도는 목록에서 빠짐. `337`은 Comet Lake 노트북 한 대의 내장 화면(1920x1080, HiDPI 1280x720)에서만 확인. `Manual/IntelPowerExperiments.md`의 Display clock 항목 참고 |
 | `igfxpwr=8` | `enable-epp-boost` | CPU의 HWP EPP를 부스트에 반영 |
 | `igfxpwr=16`, `32`, `64` | `disable-psr`, `limit-dc5`, `disable-dc-states` | PSR 끔, DC 상태를 DC5로 제한, DC5/DC6 끔 |
 | `igfxpwr=128` | `disable-forced-complete-modeset` | 강제 complete modeset 끔 |

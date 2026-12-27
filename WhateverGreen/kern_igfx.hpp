@@ -269,8 +269,9 @@ private:
 		LinuxDefaults = EnableIPC | ConfigureRC6 | ProgramRing | ConfigureRPS | RaiseTLB | EfficientRatio,
 		AllPowerOptions = 8388607,
 		// Always on, as in Linux i915 (FBC is a Gen9+ default). -igfxnofbc, -igfxnopg, -igfxnosagv, -igfxnodcprwa, -igfxnorc6wa,
-		// -igfxnoipc, -igfxnorc6cfg, -igfxnoring, -igfxnorpscfg, -igfxnotlb and -igfxnorpe turn them off
-		DefaultPowerOptions = RequestFBC | PowerGating | ManageSAGV | SetChickenDCPR | SetRC6EntryLatency | LinuxDefaults
+		// -igfxnoipc, -igfxnorc6cfg, -igfxnoring, -igfxnorpscfg, -igfxnotlb, -igfxnorpe and -igfxnocdclk turn them off
+		DefaultPowerOptions = RequestFBC | PowerGating | ManageSAGV | SetChickenDCPR | SetRC6EntryLatency | LinuxDefaults |
+			RequestCDCLK
 	};
 	bool powerDefaulted {false}; // coarse power gating is on only because it is a default, not because igfxpwr asked
 	uint32_t powerDisabled {0}; // PowerOption bits switched off by the -igfxno* arguments above
@@ -1230,7 +1231,7 @@ private:
 	
 	/**
 	 *  igfxcdclk=337/450/540 or `cdclk-freq`: a fixed core display clock below 675 MHz on KBL, CFL and CML.
-	 *  igfxcdclk=1: the slowest clock that can feed the displays, chosen at every modeset as in i915.
+	 *  igfxpwr=4: the slowest clock that can feed the displays, chosen at every modeset as in i915.
 	 *
 	 *  Apple's initDisplayEngine() programs 675 MHz every time it brings the display engine up. Its dynamic clock works
 	 *  with Apple's own panel controllers (Camellia, Banksia) only. This replaces the constant, so that the driver's own
@@ -1238,12 +1239,12 @@ private:
 	 */
 	class CoreDisplayClockLimit: public PatchSubmodule {
 		/**
-		 *  What initDisplayEngine() programs: the requested clock, or the slowest one with igfxcdclk=1
+		 *  What initDisplayEngine() programs: the requested clock, or the slowest one with igfxpwr=4
 		 */
 		const I915::DisplayClock *clock {nullptr};
 		
 		/**
-		 *  igfxcdclk=1. The hooks do nothing before `installed`. Everything below runs in the driver's modesets, one at a time
+		 *  igfxpwr=4. The hooks do nothing before `installed`. Everything below runs in the driver's modesets, one at a time
 		 */
 		bool automatic {false}, installed {false};
 		static constexpr uint32_t MaxCycles = 3; // for one connection of an external display
@@ -3175,7 +3176,7 @@ private:
 
 	public:
 		/**
-		 *  Turn the displays off and on once, for a display clock that is too slow (igfxcdclk=1)
+		 *  Turn the displays off and on once, for a display clock that is too slow (igfxpwr=4)
 		 *
 		 *  @return false if this submodule is off or the display wrangler is not there yet
 		 */

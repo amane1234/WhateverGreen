@@ -170,7 +170,7 @@ namespace I915 {
 	}
 
 	/**
-	 *  igfxcdclk=1: when to change the display clock. The clock can change only while no pipe is on, so a change waits
+	 *  igfxpwr=4: when to change the display clock. The clock can change only while no pipe is on, so a change waits
 	 *  for a modeset. As in Apple's CalculateOptimalCDClk an external display asks for the fastest clock.
 	 */
 	struct DisplayClockPolicy {
