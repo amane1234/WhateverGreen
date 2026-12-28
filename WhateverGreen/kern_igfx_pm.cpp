@@ -210,6 +210,12 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 		// i915: 32 ms down evaluation interval, 1 s down timeout (GEN6_RP_DOWN_TIMEOUT)
 		nanoseconds_to_absolutetime(32000000ULL, &governor.downInterval);
 		nanoseconds_to_absolutetime(1000000000ULL, &governor.downTimeout);
+		for (uint8_t zone = 0; zone < arrsize(governorIntervals); ++zone)
+			nanoseconds_to_absolutetime(RPSGovernor::upIntervalMs(zone) * 1000000ULL, &governorIntervals[zone]);
+		// i915 has no switch for this
+		flips = !checkKernelArgument("-igfxnointeractive") &&
+			!(info->videoBuiltin && propertyOn(info->videoBuiltin, "disable-rps-interactive"));
+		nanoseconds_to_absolutetime(2 * 16666667ULL, &flipTime);
 	}
 	// Modes 5 and 6 share the AC/battery and thermal ceiling
 	if (mode >= 5) {
@@ -514,6 +520,15 @@ void IGFX::RPSControlPatch::processFramebufferKext(KernelPatcher &patcher, size_
 
 	// The doPMWork command numbers were verified on the KBL and CFL framebuffers only
 	auto framebuffer = callbackIGFX->getRealFramebuffer(index);
+	if (flips && !callbackIGFX->modPanelDRRS.enabled) {
+		KernelPatcher::RouteRequest request("__ZN21AppleIntelFramebuffer22PerformFlipTransactionEP30IOAccelDisplayPipeTransaction2yP21FlipTransactionParams",
+			wrapPerformFlip, orgPerformFlip);
+		if (!patcher.routeMultiple(index, &request, 1, address, size)) {
+			SYSLOG(log, "Failed to route PerformFlipTransaction, igfxrpsc=6 does not favour page flips.");
+			patcher.clearError();
+			flips = false;
+		}
+	}
 	if (gtFloorCap && framebuffer != &kextIntelKBLFb && framebuffer != &kextIntelCFLFb) {
 		SYSLOG(log, "GT floor cap is only supported with the KBL and CFL framebuffers, disabled.");
 		publish("weg-gt-floor-status", "disabled: not the KBL or CFL framebuffer");
@@ -791,6 +806,12 @@ void IGFX::RPSControlPatch::trackCounter(uint32_t ticks, uint64_t now) {
 	counterGeneration = generation;
 }
 
+IOReturn IGFX::RPSControlPatch::wrapPerformFlip(void *framebuffer, void *transaction, unsigned long long id, void *params) {
+	auto &self = callbackIGFX->modRPSControlPatch;
+	self.flipped();
+	return self.orgPerformFlip(framebuffer, transaction, id, params);
+}
+
 // Sample during native notifications. No timer or ForceWake request is issued.
 unsigned IGFX::RPSControlPatch::hardwareBusy(uint64_t now, uint32_t heldMask) {
 	uint32_t idle = 0;
@@ -811,7 +832,14 @@ unsigned IGFX::RPSControlPatch::hardwareBusy(uint64_t now, uint32_t heldMask) {
 		busyRc6At = 0;
 	}
 	uint64_t sinceHeld = now >= lastHeldSample ? now - lastHeldSample : 0;
-	const bool heldDue = heldMask && (!lastHeldSample || sinceHeld >= busySamplePeriod);
+	uint64_t heldPeriod = busySamplePeriod;
+	if (mode == 6) {
+		const uint64_t flip = __atomic_load_n(&lastFlip, __ATOMIC_ACQUIRE);
+		// A flip on another CPU can be a little later than now
+		governor.markInteractive(flip && (now < flip || now - flip < flipTime));
+		heldPeriod = governorIntervals[governor.power];
+	}
+	const bool heldDue = heldMask && (!lastHeldSample || sinceHeld >= heldPeriod);
 	const bool idleDue = !heldMask && now >= busyNext && (!lastHeldSample || sinceHeld >= 4 * busySamplePeriod);
 	if (heldDue || idleDue) {
 		if (heldMask)
@@ -1189,6 +1217,7 @@ void IGFX::RPSControlPatch::reportEvent(const Event &event) {
 			publish("weg-rps-gov-zone", !ratio ? "Apple in control (AC/thermal policy)" :
 				__atomic_load_n(&governor.parked, __ATOMIC_RELAXED) ? "parked (GT idle)" : zones[zone < 3 ? zone : 0]);
 			publish("weg-rps-gov-strict", static_cast<uint32_t>(__atomic_load_n(&governorStrict, __ATOMIC_RELAXED)));
+			publish("weg-rps-gov-interactive", !flips ? "off" : __atomic_load_n(&governor.interactive, __ATOMIC_RELAXED) ? "page flips" : "no page flips");
 			publish("weg-rps-apple-mhz", __atomic_load_n(&appleRatio, __ATOMIC_RELAXED) * 50);
 		}
 		else if (mode == 3) {
@@ -3301,6 +3330,7 @@ void IGFX::PanelDRRS::registerWritten(void *, uint32_t, uint32_t) {
 
 IOReturn IGFX::PanelDRRS::wrapPerformFlip(void *framebuffer, void *transaction, unsigned long long id, void *params) {
 	auto &self = callbackIGFX->modPanelDRRS;
+	callbackIGFX->modRPSControlPatch.flipped();
 	self.screenUpdate(framebuffer);
 	return self.orgPerformFlip(framebuffer, transaction, id, params);
 }

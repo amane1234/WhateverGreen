@@ -15,8 +15,9 @@ struct RPSGovernor {
 	// i915 power zones (rps->power.mode)
 	enum Power : uint8_t { LowPower, Between, HighPower };
 
-	// i915 gen6_rps_set_thresholds, in permille: up / down busy over an evaluation interval. i915's up
-	// intervals are 16/13/10 ms; one 20 ms busy sample stands in for them. Its down interval is 32 ms.
+	// i915 rps_set_power, in permille: up / down busy over an evaluation interval. One busy sample stands in for an up
+	// interval; the kext takes one that often if the GT gives it the chance. The down interval is 32 ms.
+	static uint32_t upIntervalMs(uint8_t zone) { return zone == LowPower ? 16 : zone == Between ? 13 : 10; }
 	static uint32_t upThreshold(uint8_t zone) { return zone == LowPower ? 950 : zone == Between ? 900 : 850; }
 	static uint32_t downThreshold(uint8_t zone) { return zone == LowPower ? 850 : zone == Between ? 750 : 600; }
 	// Doubling steps stop growing here (i915 clamps the result to the soft limits instead)
@@ -34,6 +35,8 @@ struct RPSGovernor {
 	int32_t lastAdj {0};
 	uint8_t power {LowPower};
 	bool parked {false};
+	// i915 rps->power.interactive: a page flip is under way, which merits a small bias towards upclocking
+	bool interactive {false};
 	// downStart: start of the current down interval; lastStep: last frequency step or sample busy enough to
 	// hold the current frequency (down timeout reference);
 	// lastSample: previous sample, which ends the interval the next sample covers
@@ -44,7 +47,7 @@ struct RPSGovernor {
 		freq = 0;
 		lastAdj = 0;
 		power = LowPower;
-		parked = false;
+		parked = interactive = false;
 		downStart = lastStep = lastSample = 0;
 		downSum = downCount = 0;
 	}
@@ -69,7 +72,18 @@ struct RPSGovernor {
 		// The minimum and maximum bins are special
 		if (next <= minF) zone = LowPower;
 		if (next >= maxF) zone = HighPower;
+		if (interactive) zone = HighPower;
 		power = zone;
+	}
+
+	/**
+	 *  i915 intel_rps_mark_interactive: the first flip puts a GT that is not parked into the high power zone at once, and
+	 *  setPower() keeps it there. The end changes nothing by itself: the zone follows the next frequency step.
+	 */
+	void markInteractive(bool now) {
+		if (now && !interactive && !parked && freq)
+			power = HighPower;
+		interactive = now;
 	}
 
 	/**
@@ -176,15 +190,16 @@ struct RPSGovernor {
 		if (!event)
 			return freq;
 
+		// Steps in one direction double in every zone. i915 stepped slowly down in the high power zone and slowly up in the
+		// low power zone until Linux 5.4, and no longer does in 5.10 and later
 		lastAdj = adj;
-		// Step slowly down while in the high power zone and slowly up while in the low power zone
-		if ((adj < 0 && power == HighPower) || (adj > 0 && power == LowPower))
-			lastAdj = 0;
 		const int64_t stepped = static_cast<int64_t>(next) + adj;
 		next = stepped < minF ? minF : stepped > maxF ? maxF : static_cast<uint32_t>(stepped);
-		setPower(next, minF, maxF, eff, rp1, rp0);
-		if (next != freq)
+		// As i915 rps_set, which leaves the zone alone while the frequency stays
+		if (next != freq) {
+			setPower(next, minF, maxF, eff, rp1, rp0);
 			lastStep = now;
+		}
 		freq = next;
 		return freq;
 	}

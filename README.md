@@ -64,6 +64,7 @@ device property는 IGPU 디바이스에 넣습니다. 켜고 끄는 항목(`enab
 | `igfxpwr=16384` | `force-sagv-management` | 프레임버퍼가 SAGV 제어를 써도 계속 관리 |
 | `igfxpwr=1`, `256` | `enable-power-diagnose`, `enable-dynamic-fbc-observation` | 관측/진단. Debug 빌드에서만 동작 |
 | `igfxrpsc=1`~`6` | `rps-control` (숫자) | RPS 제어(GPU 주파수 부스트/정책). `5`와 `6`은 전원 상태가 필요합니다. 데스크톱 SMBIOS에서 배터리 정보가 없으면 외부 전원으로 보고, 노트북 SMBIOS에서 없으면(배터리 드라이버 없음) Apple 드라이버에 맡깁니다 |
+| `-igfxnointeractive` | `disable-rps-interactive` | `igfxrpsc=6`에서 화면이 바뀌는 동안 GPU 클럭을 더 쉽게 올리는 동작을 끔 (Linux처럼 기본으로 켜져 있음) |
 | `igfxgtfloor=MHz` | `gt-floor-freq` (MHz 숫자) | Apple GuC 사용 시 최소 GPU 주파수 하한 낮춤 |
 | `-igfxrc6fix` | `enable-rc6-fix` | RC6 설정 보고 (Debug 빌드에서만 동작) |
 | `igfxdpst=1`~`4` | `dpst-level` (숫자) | 화면 내용에 따라 백라이트를 낮추고 픽셀을 밝게 보정(DPST). `1`은 측정만, `2`~`4`는 최대 10, 20, 30%까지 낮춤. 내장 LCD만. **실기에서 확인하지 않음.** `Manual/IntelPowerExperiments.md`의 Content adaptive backlight 항목 참고 |
