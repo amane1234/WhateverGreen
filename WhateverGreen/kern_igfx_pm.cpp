@@ -538,6 +538,10 @@ void IGFX::RPSControlPatch::processFramebufferKext(KernelPatcher &patcher, size_
 		}
 	}
 
+	// The limits work through that notification
+	if (mode == 6 && orgPmNotifyWrapper)
+		registerSysctls();
+
 	if (linuxIrq) {
 		irqInterruptLock = reinterpret_cast<decltype(irqInterruptLock)>(patcher.solveSymbol(index, "__ZN31AppleIntelFramebufferController13interruptLockEv", address, size));
 		irqInterruptUnlock = reinterpret_cast<decltype(irqInterruptUnlock)>(patcher.solveSymbol(index, "__ZN31AppleIntelFramebufferController15interruptUnlockEv", address, size));
@@ -715,6 +719,13 @@ void IGFX::RPSControlPatch::processGraphicsKext(KernelPatcher &patcher, size_t i
 }
 
 int IGFX::RPSControlPatch::wrapPmNotifyWrapper(unsigned int a0, unsigned int a1, unsigned long long *a2, unsigned int *freq) {
+	const int ret = pmNotify(a0, a1, a2, freq);
+	if (!ret && freq)
+		callbackIGFX->modRPSControlPatch.limitRequest(*freq);
+	return ret;
+}
+
+int IGFX::RPSControlPatch::pmNotify(unsigned int a0, unsigned int a1, unsigned long long *a2, unsigned int *freq) {
 	auto &self = callbackIGFX->modRPSControlPatch;
 
 	int ret = self.orgPmNotifyWrapper(a0, a1, a2, freq);
@@ -1007,6 +1018,75 @@ void IGFX::RPSControlPatch::irqWork(thread_call_param_t param, thread_call_param
 	}
 }
 
+int IGFX::RPSControlPatch::sysctlClock(struct sysctl_oid *oid, void *, int which, struct sysctl_req *req) {
+	auto &self = callbackIGFX->modRPSControlPatch;
+	uint32_t *limit = which == 0 ? &self.userMinMHz : which == 1 ? &self.userMaxMHz : nullptr;
+	int value = limit ? __atomic_load_n(limit, __ATOMIC_RELAXED) : self.actualMHz();
+	const int error = sysctl_handle_int(oid, &value, 0, req);
+	if (error || !req->newptr || !limit)
+		return error;
+	if (value < 0 || value > 5000)
+		return EINVAL;
+	__atomic_store_n(limit, value, __ATOMIC_RELAXED);
+	// Mode 7 has its own request to redo, the other modes ask with every submission
+	if (self.linuxIrq && self.irqCall)
+		thread_call_enter(self.irqCall);
+	return 0;
+}
+
+void IGFX::RPSControlPatch::registerSysctls() {
+	// Linux's gt_min_freq_mhz, gt_max_freq_mhz (root writes them) and gt_act_freq_mhz
+	static SYSCTL_PROC(_debug, OID_AUTO, weg_gt_min_mhz, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0,
+		sysctlClock, "I", "WhateverGreen: GT clock floor in MHz, 0 for none");
+	static SYSCTL_PROC(_debug, OID_AUTO, weg_gt_max_mhz, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 1,
+		sysctlClock, "I", "WhateverGreen: GT clock cap in MHz, 0 for none");
+	static SYSCTL_PROC(_debug, OID_AUTO, weg_gt_act_mhz, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 2,
+		sysctlClock, "I", "WhateverGreen: GT clock now in MHz (igfxrpsc=7), 0 while idle");
+	sysctl_register_oid(&sysctl__debug_weg_gt_min_mhz);
+	sysctl_register_oid(&sysctl__debug_weg_gt_max_mhz);
+	sysctl_register_oid(&sysctl__debug_weg_gt_act_mhz);
+}
+
+// GEN9 CAGF of RPSTAT1, which reads 0 in RC6
+uint32_t IGFX::RPSControlPatch::actualMHz() {
+	if (!linuxIrq || !irqLock)
+		return 0;
+	uint32_t ratio = 0;
+	IOLockLock(irqLock);
+	auto accelerator = __atomic_load_n(&irqAccelerator, __ATOMIC_ACQUIRE);
+	const uint64_t wake = lastWake ? __atomic_load_n(lastWake, __ATOMIC_RELAXED) : 0;
+	if (accelerator && wake != irqSleepStamp && callbackIGFX->admitted()) {
+		auto mmio = getMember<uint8_t *>(accelerator, 0x11F8);
+		irqForceWake(accelerator, true, 7);
+		ratio = *reinterpret_cast<volatile uint32_t *>(mmio + 0xA01C) >> GEN9_FREQUENCY_SHIFT;
+		irqForceWake(accelerator, false, 7);
+	}
+	IOLockUnlock(irqLock);
+	return (ratio * 50 + 1) / GEN9_FREQ_SCALER;
+}
+
+// The user's limits on a ratio that goes to the framebuffer. They only ever narrow what the AC/thermal policy allows
+void IGFX::RPSControlPatch::limitRequest(uint32_t &freq) {
+	const uint32_t minMHz = __atomic_load_n(&userMinMHz, __ATOMIC_RELAXED), maxMHz = __atomic_load_n(&userMaxMHz, __ATOMIC_RELAXED);
+	if ((!minMHz && !maxMHz) || !freq || !callbackIGFX->admitted())
+		return;
+	const auto caps = readCaps(callbackIGFX->defaultController());
+	const uint32_t rp0 = (caps & 0xFF) * GEN9_FREQ_SCALER, rpn = ((caps >> 16) & 0xFF) * GEN9_FREQ_SCALER;
+	if (!rp0)
+		return;
+	const uint32_t policy = __atomic_load_n(&policyLimit, __ATOMIC_RELAXED) & ~BatteryPolicy;
+	uint32_t floor = rpn, top = !policy ? rpn : policy >= 2 ? rp0 : rpn + (rp0 - rpn) / 2;
+	RPSGovernor::userRange(minMHz, maxMHz, floor, top);
+	uint32_t bottom = rpn, cap = rp0;
+	RPSGovernor::userRange(0, maxMHz, bottom, cap);
+	uint32_t value = freq >> GEN9_FREQUENCY_SHIFT;
+	if (minMHz && value < floor)
+		value = floor;
+	if (maxMHz && value > cap)
+		value = cap;
+	freq = value << GEN9_FREQUENCY_SHIFT;
+}
+
 // i915 4.19 gen9_enable_rps(), gen6_rps_busy(), gen6_pm_rps_work() and gen6_rps_idle() in one, under irqLock
 void IGFX::RPSControlPatch::irqStep() {
 	__atomic_fetch_add(&irqSteps, 1, __ATOMIC_RELAXED);
@@ -1028,9 +1108,12 @@ void IGFX::RPSControlPatch::irqStep() {
 
 	const uint32_t rp0 = (caps & 0xFF) * GEN9_FREQ_SCALER, rp1 = ((caps >> 8) & 0xFF) * GEN9_FREQ_SCALER,
 		rpn = ((caps >> 16) & 0xFF) * GEN9_FREQ_SCALER;
-	const uint32_t maxF = limit >= 2 ? rp0 : rpn + (rp0 - rpn) / 2;
+	uint32_t minF = rpn, maxF = limit >= 2 ? rp0 : rpn + (rp0 - rpn) / 2;
+	// i915's soft limits
+	RPSGovernor::userRange(__atomic_load_n(&userMinMHz, __ATOMIC_RELAXED), __atomic_load_n(&userMaxMHz, __ATOMIC_RELAXED), minF, maxF);
+	const uint32_t range = minF << 16 | maxF;
 	const uint32_t known = __atomic_load_n(&efficientRatio, __ATOMIC_ACQUIRE);
-	const uint32_t eff = RPSGovernor::clamp((known & RatioKnown) ? (known & 0xFF) * GEN9_FREQ_SCALER : rp1, rpn, maxF);
+	const uint32_t eff = RPSGovernor::clamp((known & RatioKnown) ? (known & 0xFF) * GEN9_FREQ_SCALER : rp1, minF, maxF);
 
 	auto mmio = getMember<uint8_t *>(accelerator, 0x11F8);
 	auto reg = [mmio](uint32_t offset) { return reinterpret_cast<volatile uint32_t *>(mmio + offset); };
@@ -1043,10 +1126,11 @@ void IGFX::RPSControlPatch::irqStep() {
 		*reg(0xA030) = RPSGovernor::interval(32000 / 1000 * RPSGovernor::downThreshold(zone)); // GEN6_RP_DOWN_THRESHOLD
 	};
 	auto request = [&](uint32_t value, uint32_t mask) {
-		*reg(0xA014) = RPSGovernor::interruptLimits(value, rpn, maxF); // GEN6_RP_INTERRUPT_LIMITS
+		*reg(0xA014) = RPSGovernor::interruptLimits(value, minF, maxF); // GEN6_RP_INTERRUPT_LIMITS
 		*reg(0xA168) = mask;                                           // GEN6_PMINTRMSK
 		*reg(0xA008) = value << GEN9_FREQUENCY_SHIFT;                  // GEN6_RPNSWREQ
 		__atomic_store_n(&irqRatio, value, __ATOMIC_RELEASE);
+		irqRange = range;
 	};
 	const uint32_t off = RPSGovernor::pmMask(0, 0, 0, irqGuC); // every event masked
 
@@ -1070,9 +1154,9 @@ void IGFX::RPSControlPatch::irqStep() {
 	} else if (irqParked) {
 		if (__atomic_exchange_n(&irqSubmitted, 0, __ATOMIC_ACQ_REL) || boost) {
 			irqParked = false;
-			uint32_t value = irqGovernor.unpark(rpn, maxF, eff, rp1, rp0);
+			uint32_t value = irqGovernor.unpark(minF, maxF, eff, rp1, rp0);
 			if (boost)
-				value = irqGovernor.interrupt(0, rpn, maxF, eff, rp1, rp0, true);
+				value = irqGovernor.interrupt(0, minF, maxF, eff, rp1, rp0, true);
 			// All of it on every start, a sleep or a GPU reset loses the registers
 			*reg(0xA00C) = rp1 << GEN9_FREQUENCY_SHIFT;        // GEN6_RC_VIDEO_FREQ
 			*reg(0xA010) = RPSGovernor::interval(1000000);      // GEN6_RP_DOWN_TIMEOUT
@@ -1080,26 +1164,27 @@ void IGFX::RPSControlPatch::irqStep() {
 			// Media turbo, hardware normal mode, media is GFX, enable, busy average up, idle average down
 			*reg(0xA024) = 1U << 11 | 2U << 9 | 1U << 8 | 1U << 7 | 2U << 3 | 2U;
 			thresholds();
-			request(value, RPSGovernor::pmMask(value, rpn, maxF, irqGuC));
+			request(value, RPSGovernor::pmMask(value, minF, maxF, irqGuC));
 			irqRc6 = rc6;
 			irqRc6At = now;
 		}
 	} else {
-		if (events || boost) {
+		// A changed range moves the request and the masks without an interrupt
+		if (events || boost || range != irqRange) {
 			const auto zone = irqGovernor.power;
-			const uint32_t value = irqGovernor.interrupt(events, rpn, maxF, eff, rp1, rp0, boost);
+			const uint32_t value = irqGovernor.interrupt(events, minF, maxF, eff, rp1, rp0, boost);
 			if (irqGovernor.power != zone)
 				thresholds();
-			request(value, RPSGovernor::pmMask(value, rpn, maxF, irqGuC));
+			request(value, RPSGovernor::pmMask(value, minF, maxF, irqGuC));
 		}
 		// i915 parks once no request is left. Here: nothing submitted and the GT in RC6 for 100 ms
 		if (now - irqRc6At >= 100000000) {
 			const uint64_t resting = static_cast<uint32_t>(rc6 - irqRc6) * 1280ULL * 1000 / (now - irqRc6At);
 			if (!__atomic_exchange_n(&irqSubmitted, 0, __ATOMIC_ACQ_REL) && resting >= 950 && !boost) {
 				irqParked = true;
-				irqGovernor.park(rpn, eff);
-				request(rpn, off);
-			} else if (!irqCounts[0] && !irqCounts[1] && !irqCounts[2] && resting < 500 && ++irqDeadTicks >= 100) {
+				irqGovernor.park(minF, eff);
+				request(rpn, off); // i915 parks below the soft minimum, at RPn
+			} else if (minF < maxF && !irqCounts[0] && !irqCounts[1] && !irqCounts[2] && resting < 500 && ++irqDeadTicks >= 100) {
 				// 10 s: a steady load between the thresholds raises no interrupt either
 				irqDead = true;
 				*reg(0xA168) = off;

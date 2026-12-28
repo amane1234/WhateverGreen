@@ -36,6 +36,7 @@ Intel 내장 GPU의 **FBC(Frame Buffer Compression)** 와 **동적 FBC(Dynamic F
 | GPGPU용 TLB 몫 (`2097152`): `0x4DD4`=`0x67F1427F` | Kaby/Coffee/Comet Lake | `-igfxnotlb` 또는 `disable-gpgpu-tlb-workaround` |
 | 효율 클럭 (`4194304`): `igfxrpsc=6`의 기준 클럭을 pcode에서 읽음 | `igfxrpsc=6`을 쓸 때만 | `-igfxnorpe`(예전처럼 300MHz) 또는 `disable-efficient-frequency` |
 | 동적 CDCLK (`4`): 해상도와 Hz에 필요한 가장 낮은 디스플레이 클럭, 외장 디스플레이가 있으면 675MHz. **실기에서 확인하지 않음** | Kaby/Coffee/Comet Lake. Apple 펌웨어에서는 꺼짐 | `-igfxnocdclk` 또는 `disable-dynamic-cdclk` |
+| Linux 워크어라운드: i915가 하드웨어 결함을 피하려고 켜는 레지스터 비트 중 Apple 드라이버가 빠뜨린 것을 씀. 끄면 읽어서 로그에만 남김. **실기에서 확인하지 않음** | Coffee/Comet Lake, macOS 15.8.2 | `-igfxnolinuxwa` 또는 `disable-linux-workarounds` |
 | 하이버네이트 디스플레이 사이클 (`-igfxs4cycle`) | Skylake 이상 | `-igfxnos4fix` |
 | DP→HDMI 커넥터 패치(디지털 오디오) | Sandy Bridge 이상, 프레임버퍼 패치를 직접 하지 않을 때 | `-igfxnohdmi` 또는 `disable-hdmi-patches` |
 | 외부 디스플레이 complete modeset | Kaby Lake 이상 (Skylake는 `igfxfcms=1`을 줘야 함) | `igfxfcms`로 조정, `igfxpwr=128`로 끔 |
@@ -67,6 +68,7 @@ device property는 IGPU 디바이스에 넣습니다. 켜고 끄는 항목(`enab
 | `-igfxnointeractive` | `disable-rps-interactive` | `igfxrpsc=6`에서 화면이 바뀌는 동안 GPU 클럭을 더 쉽게 올리는 동작을 끔 (Linux처럼 기본으로 켜져 있음) |
 | `-igfxflipboost` | `enable-flip-boost` | `igfxrpsc=6`에서 애니메이션의 다음 프레임이 늦고 GPU가 바쁘면 잠깐 최고 클럭을 요청 (배터리·발열 상한 안에서). 꺼져 있음. **실기에서 확인하지 않음** |
 | `igfxeu=4`, `6` | `eu-limit` (숫자) | 서브슬라이스당 EU를 8 대신 4나 6으로 요청 (Kaby/Coffee/Comet Lake, KBL 가속기). 전력 실험. 큰 Metal 컴퓨트 작업에서 GPU가 멈출 수 있음. 꺼져 있음. **실기에서 확인하지 않음** |
+| `sysctl debug.weg_gt_min_mhz`, `weg_gt_max_mhz`, `weg_gt_act_mhz` | boot-arg 아님 (`igfxrpsc=6`, `7`일 때) | Linux의 `gt_min/max/act_freq_mhz`처럼 실행 중에 클럭 하한·상한(MHz, `0`은 없음, `sudo` 필요)을 정하고 실제 클럭을 읽음(`7`에서만). 상한은 대기·늦은 프레임 부스트도 막고, 하한은 온도·전원 상한을 넘지 않음. **실기에서 확인하지 않음** |
 | `igfxgtfloor=MHz` | `gt-floor-freq` (MHz 숫자) | Apple GuC 사용 시 최소 GPU 주파수 하한 낮춤 |
 | `-igfxrc6fix` | `enable-rc6-fix` | RC6 설정 보고 (Debug 빌드에서만 동작) |
 | `igfxdpst=1`~`4` | `dpst-level` (숫자) | 화면 내용에 따라 백라이트를 낮추고 픽셀을 밝게 보정(DPST). `1`은 측정만, `2`~`4`는 최대 10, 20, 30%까지 낮춤. 내장 LCD만. **실기에서 확인하지 않음.** `Manual/IntelPowerExperiments.md`의 Content adaptive backlight 항목 참고 |

@@ -101,6 +101,15 @@ struct RPSGovernor {
 
 	static uint32_t clamp(uint32_t v, uint32_t lo, uint32_t hi) { return v < lo ? lo : v > hi ? hi : v; }
 
+	// The user's floor and cap (debug.weg_gt_min_mhz and weg_gt_max_mhz, 0: unset) inside [lo, hi] in 16.67 MHz
+	// units, MHz rounded as i915 intel_freq_opcode. The floor never passes the cap
+	static void userRange(uint32_t minMHz, uint32_t maxMHz, uint32_t &lo, uint32_t &hi) {
+		if (maxMHz)
+			hi = clamp((maxMHz * 3 + 25) / 50, lo, hi);
+		if (minMHz)
+			lo = clamp((minMHz * 3 + 25) / 50, lo, hi);
+	}
+
 	// i915 rps_set_power: the zone follows the new frequency
 	void setPower(uint32_t next, uint32_t minF, uint32_t maxF, uint32_t eff, uint32_t rp1, uint32_t rp0) {
 		uint8_t zone = power;
