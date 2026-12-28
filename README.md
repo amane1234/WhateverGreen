@@ -161,6 +161,7 @@ The options of this fork are described in detail in [IntelPowerExperiments](./Ma
 | `-igfxpmlifecycle` | `enable-pm-lifecycle` property on IGPU | Track controller power states and supervise FBC (same framebuffer) |
 | `igfxrpsc=2`-`6` | `rps-control` property on IGPU | Additional RPS control modes. `2` always boosts to the maximum, `3` only measures (DEBUG binaries), `5` and `6` follow AC/battery and temperature limits |
 | `-igfxvblboost` | N/A | With `igfxrpsc=5`, boost shortly before the predicted VBL |
+| `-igfxnointeractive` | `disable-rps-interactive` property on IGPU | With `igfxrpsc=6`: do not favour a higher GPU frequency while pages flip (on by default with it, as in Linux) |
 | `igfxgtfloor=MHz` | `gt-floor-freq` property on IGPU | Lower the minimum GPU frequency requested with Apple GuC |
 | `igfxcdclk=337`, `450`, `540` | `cdclk-freq` property on IGPU (MHz) | Fixed display clock (CDCLK) instead of 675 MHz on Kaby, Coffee and Comet Lake, from the first display sleep and wake on. Modes the clock cannot feed are rejected. Only `337` was tested, on the panel of one Comet Lake laptop. See "Display clock" in `Manual/IntelPowerExperiments.md` |
 | `igfxdpst=1` to `4` | `dpst-level` property on IGPU | Content adaptive backlight (Intel DPST) for the internal LCD panel on Kaby, Coffee and Comet Lake. `1` only measures, `2` to `4` reduce the backlight by up to 10, 20 or 30% and brighten the pixels instead. Off by default. **Not tested on hardware.** See "Content adaptive backlight" in `Manual/IntelPowerExperiments.md` |

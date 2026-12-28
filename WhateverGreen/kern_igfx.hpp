@@ -1674,6 +1674,15 @@ private:
 		uint32_t policyLimit {0}, measuredTier {0};
 		// igfxrpsc=6: i915 frequency policy, touched only by the busy sampler; its last ratio and when it was set
 		RPSGovernor governor;
+		// The up evaluation intervals of its zones, in absolute time
+		uint64_t governorIntervals[3] {};
+		// The start of the last page flip of any display, and how long a flip counts as under way. i915 marks a flip from
+		// its preparation, before the frame is rendered, until the vblank after it. Here only the flip itself is seen, so it
+		// counts for two frames of 60 Hz: its own way to the screen and the rendering of the next frame
+		bool flips {false};
+		uint64_t lastFlip {0}, flipTime {0};
+		IOReturn (*orgPerformFlip)(void *, void *, unsigned long long, void *) {nullptr};
+		static IOReturn wrapPerformFlip(void *framebuffer, void *transaction, unsigned long long id, void *params);
 		uint32_t governorRatio {0};
 		uint64_t governorAt {0};
 		// The ratio may go below Apple's request only when a measured load or an idle GT backs it
@@ -1987,6 +1996,14 @@ private:
 		}
 
 		~RPSControlPatch() override { deinit(); }
+		
+		/**
+		 *  A page flip starts. PanelDRRS hooks the same function and calls this from there when it is on.
+		 */
+		void flipped() {
+			if (flips)
+				__atomic_store_n(&lastFlip, mach_absolute_time(), __ATOMIC_RELEASE);
+		}
 		
 		// MARK: Patch Submodule IMP
 		void init() override;

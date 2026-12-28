@@ -4,6 +4,7 @@
 //    clang++ -std=c++17 -fsanitize=address,undefined Tests/RPSGovernor/rpsgov_test.cpp -o rpsgov_test && ./rpsgov_test
 //
 
+#include <initializer_list>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -144,7 +145,105 @@ static void testEfficientRatio() {
 	}
 }
 
+// gen6_rps_set_thresholds() and intel_rps_mark_interactive() of Linux 6.x, in ratios of the test
+struct LinuxZone {
+	int mode {0}, cur {0};
+	bool interactive {false};
+	void set(int val, int eff, int rp1, int rp0, int min, int max) {
+		int next = mode;
+		if (mode == 0) { if (val > eff + 1 && val > cur) next = 1; }
+		else if (mode == 1) { if (val <= eff && val < cur) next = 0; else if (val >= rp0 && val > cur) next = 2; }
+		else if (val < (rp1 + rp0) >> 1 && val < cur) next = 1;
+		if (val <= min) next = 0;
+		if (val >= max) next = 2;
+		if (interactive) next = 2;
+		mode = next;
+		cur = val;
+	}
+	void mark(bool on, bool active) {
+		if (on && !interactive && active) mode = 2;
+		interactive = on;
+	}
+};
+
+static void testInteractive() {
+	// 88% busy: not enough in the low power zone, enough while pages flip
+	for (bool flips : {false, true}) {
+		auto g = make();
+		uint64_t now = 1000;
+		for (int i = 0; i < 100; ++i) g.update(now += 20, 0, NONE, RPN, BASE, RP0, RP0);
+		CHECK(g.freq == RPN && g.power == RPSGovernor::LowPower, "idle must end in the low power zone");
+		int samples = 0;
+		for (; samples < 100 && g.freq != RP0; ++samples) {
+			g.markInteractive(flips);
+			g.update(now += 10, 880, NONE, RPN, BASE, RP0, RP0);
+		}
+		CHECK(flips ? samples <= 6 : g.freq == RPN, "flips %d: %u after %d samples", flips, g.freq, samples);
+	}
+	{ // 65% busy: falls from the zone between, holds while pages flip, and falls again when they stop
+		auto g = make();
+		uint64_t now = 1000;
+		g.freq = 12;
+		g.power = RPSGovernor::Between;
+		g.markInteractive(true);
+		CHECK(g.power == RPSGovernor::HighPower, "the first flip must change the zone at once");
+		for (int i = 0; i < 300; ++i) g.update(now += 10, 650, NONE, RPN, BASE, RP0, RP0);
+		CHECK(g.freq == 12, "a load of 65%% must hold while pages flip, got %u", g.freq);
+		g.markInteractive(false);
+		CHECK(g.power == RPSGovernor::HighPower, "the end of the flips must not change the zone by itself");
+		for (int i = 0; i < 300; ++i) g.update(now += 10, 550, NONE, RPN, BASE, RP0, RP0);
+		CHECK(g.freq == RPN && g.power == RPSGovernor::LowPower, "got %u in zone %u", g.freq, g.power);
+	}
+	{ // a flip of a parked GT waits for the resume
+		auto g = make();
+		uint64_t now = 1000;
+		for (int i = 0; i < 100; ++i) g.update(now += 20, 0, NONE, RPN, BASE, RP0, RP0);
+		g.update(now += 20, NONE, 0, RPN, BASE, RP0, RP0);
+		g.markInteractive(true);
+		CHECK(g.parked && g.power == RPSGovernor::LowPower, "a parked GT must keep its zone");
+		g.update(now += 10, 700, NONE, RPN, BASE, RP0, RP0);
+		CHECK(!g.parked && g.power == RPSGovernor::HighPower, "the resume must apply the flip");
+	}
+	// The zones follow the code of Linux through random loads and flips
+	auto g = make();
+	LinuxZone l;
+	uint64_t now = 1000;
+	unsigned seed = 3;
+	auto next = [&] { seed = seed * 1664525 + 1013904223; return seed >> 8; };
+	g.update(now += 20, 500, NONE, RPN, BASE, RP0, RP0);
+	l.mode = g.power;
+	l.cur = g.freq;
+	unsigned load = 500;
+	for (int i = 0; i < 300000; ++i) {
+		if (!(next() % 20)) load = next() % 1001;
+		if (!(next() % 15)) {
+			const bool on = next() & 1;
+			g.markInteractive(on);
+			l.mark(on, true);
+		}
+		g.update(now += 10, load, NONE, RPN, BASE, RP0, RP0);
+		// rps_set() leaves the thresholds alone if the frequency stays
+		if (static_cast<int>(g.freq) != l.cur) l.set(g.freq, RPN, BASE, RP0, RPN, RP0);
+		CHECK(g.power == l.mode, "step %d: zone %u instead of %d at %u", i, g.power, l.mode, g.freq);
+		if (g.power != l.mode) break;
+	}
+}
+
+static void testStepsDouble() {
+	// 100% from RPn: +1, +2, +4, +8, +1 to the limit, also in the low power zone
+	auto g = make();
+	uint64_t now = 1000;
+	for (int i = 0; i < 100; ++i) g.update(now += 20, 0, NONE, RPN, BASE, RP0, RP0);
+	const uint32_t up[] {8, 10, 14, 22, RP0};
+	for (auto expected : up) {
+		const auto f = g.update(now += 16, 1000, NONE, RPN, BASE, RP0, RP0);
+		CHECK(f == expected, "got %u instead of %u", f, expected);
+	}
+}
+
 int main() {
+	testInteractive();
+	testStepsDouble();
 	testEfficientRatio();
 	testSteadyHighLoadReachesRP0();
 	testSteadyMiddleLoadHolds();
