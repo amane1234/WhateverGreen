@@ -326,7 +326,7 @@ explain() {
   for word in $args; do
     found=1; value=""; key="$word"
     case "$word" in
-      igfxpwr=*|igfxrpsc=*|igfxcdclk=*|igfxdpst=*|igfxfbc=*|igfxfw=*|igfxgtfloor=*|igfxs4cycledelay=*|dc6config=*)
+      igfxpwr=*|igfxrpsc=*|igfxcdclk=*|igfxdpst=*|igfxfbc=*|igfxfw=*|igfxgtfloor=*|igfxs4cycledelay=*|igfxeu=*|dc6config=*)
         value="$(number "${word#*=}")"
         if [ -z "$value" ]; then echo "$word: not a number"; continue; fi
         key="${word%%=*}=$value" ;;
@@ -371,13 +371,14 @@ EOF
       igfxfbc=1) echo "$word: FBC forced, safety checks only log" ;;
       igfxfbc=2) echo "$word: FBC and dynamic FBC forced (has panicked)" ;;
       igfxfw=2) echo "$word: Apple GuC; pg, rc6cfg and rps do not work" ;;
+      igfxeu=4|igfxeu=6) echo "$word: EUs per subslice instead of 8, experimental, the GPU may hang" ;;
       dc6config=1) echo "$word: DC6 left to the hardware" ;;
       dc6config=3) echo "$word: Apple's default, the same as none" ;;
       dc6config=0|dc6config=2) echo "$word: DC6 setting of Apple's driver" ;;
       igfxgtfloor=0) echo "$word: minimum GPU frequency not changed" ;;
       igfxgtfloor=*) echo "$word: lowers the minimum GPU frequency requested with Apple GuC (igfxfw=2)" ;;
       igfxs4cycledelay=*) echo "$word: wait of the hibernation fix in milliseconds, at most 30000" ;;
-      igfxrpsc=*|igfxcdclk=*|igfxdpst=*|igfxfbc=*|dc6config=*) echo "$word: NOT A VALID VALUE" ;;
+      igfxrpsc=*|igfxcdclk=*|igfxdpst=*|igfxfbc=*|igfxeu=*|dc6config=*) echo "$word: NOT A VALID VALUE" ;;
       -igfxpmlifecycle) echo "$word: checks and restarts FBC after every wake (macOS 15.8.2 CFL driver only)" ;;
       -igfxdynfbc) echo "$word: dynamic FBC, needs FBC (has panicked in earlier testing)" ;;
       -igfxfbctimerguard) echo "$word: guards the FBC timer (macOS 15.8.2 CFL driver only)" ;;

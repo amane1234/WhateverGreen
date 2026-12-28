@@ -118,6 +118,14 @@ Off by default, Kaby, Coffee and Comet Lake with the KBL or CFL framebuffer, int
 * macOS still assumes the full rate. A cursor blinking faster than once a second keeps the panel there. The power saving has not been measured.
 * Debug builds publish `weg-drrs-status`, `weg-drrs-switches` and `weg-drrs-hz` (the rate measured from the frame counter during the last idle period) on the IGPU. After leaving the machine alone for a few seconds `ioreg -l | grep weg-drrs` should show 48 on a 60/48 Hz panel.
 
+## EU limit (`igfxeu=4` or `6`, `eu-limit`)
+
+Off by default, not tested on hardware. A UHD 620 has one slice and three subslices of 8 EUs; this generation can gate neither slice nor subslice there, only EUs. Apple's accelerator writes 8 (maximum) and 2 (minimum) into `R_PWR_CLK_STATE` of every render context; the maximum is replaced by 4 or 6, for the whole boot. The patch matches the 24H232 KBL accelerator, another one is left alone.
+
+* **Risk:** the Metal driver does not know of the smaller number. A compute threadgroup with barriers must fit into one subslice, so a large one may hang the GPU. i915 does not offer this on Gen9. Start with 6 and keep a bootable copy of your EFI without it.
+* The saving is not measured and may be none or negative: idle EUs are power gated anyway, and busy work takes longer.
+* Debug builds publish `weg-eu-limit` and `weg-eu-awake-max`, the most EUs seen powered since boot (24 without the limit, at most 18 or 12 with it).
+
 ## dc6config
 
 AppleIntelKBLGraphicsFramebuffer and AppleIntelCFLGraphicsFramebuffer (macOS 15.8.2, 24H232) set a controller field to 3 and then call `PE_parse_boot_argn("dc6config", &value, 4)`; a boot-arg replaces the field with the value (above 3 it stays 3). WhateverGreen answers that call from the `dc6config` IGPU property (Data of exactly 4 bytes) when no boot-arg of that name exists, so the boot-arg wins. The default is already 3, so only 0 to 2 change anything. Read from the disassembly of AppleIntelKBLGraphicsFramebuffer in KDK 15.8.2 (24H232); the CFL driver carries the same strings. The meaning is inferred from what the code does, nothing was run:
