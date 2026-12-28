@@ -280,6 +280,7 @@ private:
 	 *  Observation and measurement exist only in DEBUG builds: igfxpwr bits 1 and 256, igfxrpsc=3,
 	 *  -igfxfreqprofile, the -igfxrc6fix report and the lifecycle and FBC wake diagnostics. A Release
 	 *  build ignores those options and keeps only the options that change behaviour.
+	 *  Bit 1 is on by default in DEBUG builds, -igfxnodiag turns it off.
 	 */
 #ifdef DEBUG
 	static constexpr bool ObservationBuild = true;

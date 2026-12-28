@@ -51,7 +51,7 @@ Usage: ./Tools/weg-options.sh [options]
   -b, --branch master|personal The branch the kext was built from (experimental is the same as master)
   -p, --preset NAME            basic, linux or battery
       --on LIST, --off LIST    Turn features on or off by name, e.g. --on drrs,dpst=2 --off ipc
-  -d, --debug                  Add the diagnostics (igfxpwr=1, Debug build only)
+  -d, --debug                  Add igfxpwr=1, for Debug builds older than -igfxnodiag
       --merge "ARGS"           Merge with these boot-args (default when asked: those of the running system)
   -e, --explain ["ARGS"]       Explain boot-args (default: those of the running system)
   -l, --list                   List the features and their names
@@ -274,9 +274,7 @@ warnings() { # all boot-args of the result
     warn "lifecycle has no FBC to look after without fbc."
   fi
   case "$all" in *" igfxfw=2 "*) warn "With igfxfw=2 (Apple GuC) pg, rc6cfg and rps do not work." ;; esac
-  if [ "$DEBUG" = 1 ]; then
-    warn "The diagnostics (igfxpwr=1) work in Debug builds only: ioreg -lw0 | grep weg-"
-  fi
+  warn "Debug builds show what is going on: ioreg -lw0 | grep weg-   (-igfxnodiag turns that off)"
   warn "DeviceProperties already in config.plist are not looked at. Remove those of features you turn off."
   warn "Back up a working EFI to a USB drive first, and add one option per boot."
 }
@@ -338,7 +336,7 @@ explain() {
             printf '    %8s  %s\n' "$bit" "$text"; rest=$((rest - bit))
           fi
         done <<EOF
-1|1|||y|Diagnostics: weg-* properties (Debug builds)
+1|1|||y|Diagnostics: weg-* properties (Debug builds, which do it by default)
 $(printf '%s\n' "$BITS" | awk -F'|' '{print $2"|"$2"|"$3"|"$4"|"$5"|"$6}')
 8|8|||n|CPU EPP steers the boost
 16|16|||n|PSR off
@@ -389,6 +387,7 @@ EOF
       -igfxdmc) echo "$word: load the DMC firmware" ;;
       -igfxs4cycle) echo "$word: display off and on after hibernation" ;;
       -igfxnos4fix) echo "$word: turns the hibernation fix off (Personal)" ;;
+      -igfxnodiag) echo "$word: turns the diagnostics of Debug builds off" ;;
       -igfxnointeractive) echo "$word: does not favour page flips" ;;
       *) found=0 ;;
     esac
@@ -462,7 +461,6 @@ EOF
     preset "$PRESET"
     [ "$BRANCH" = personal ] && add s4
   fi
-  if [ "$DEBUG" = 0 ] && yes_no "Add the diagnostics? (Debug builds only)" n; then DEBUG=1; fi
   if [ "$HAVE_MERGE" = 0 ]; then
     current="$(running_args)"
     if [ -n "$current" ]; then

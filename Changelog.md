@@ -1,6 +1,7 @@
  WhateverGreen Changelog
 =======================
 #### v1.7.1
+- Debug builds observe without `igfxpwr=1`; `-igfxnodiag` / `disable-power-diagnose` turns it off, e.g. to measure power. Release builds are unchanged
 - Added `Tools/weg-options.sh`, which asks for the wanted features and prints the boot-args or DeviceProperties for them, and explains existing boot-args; it changes nothing
 - `igfxrpsc=6` favours page flips as Linux i915 does (`-igfxnointeractive` / `disable-rps-interactive` turns it off), samples every 10 to 16 ms instead of 20, doubles its steps in every zone as Linux 5.10 and later, and leaves the zone alone while the frequency stays (not tested on hardware)
 - Added `igfxdpst=1` to `4` / `dpst-level` (off by default, Kaby, Coffee and Comet Lake, not tested on hardware): a content adaptive backlight as Intel DPST. `1` only measures how much the backlight could be reduced, `2` to `4` reduce it by up to 10, 20 or 30%, also together with `-igfxblr` and `-igfxbls` (not with `-igfxblt`)
