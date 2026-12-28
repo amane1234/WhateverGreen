@@ -63,7 +63,7 @@ device property는 IGPU 디바이스에 넣습니다. 켜고 끄는 항목(`enab
 | `igfxpwr=512`, `2048`, `4096` | `report-psr`, `report-sagv`, `report-edp-link` | PSR/eDP 보고, SAGV 쓰기 로그, eDP 링크 로그 (아무것도 바꾸지 않음) |
 | `igfxpwr=16384` | `force-sagv-management` | 프레임버퍼가 SAGV 제어를 써도 계속 관리 |
 | `igfxpwr=1`, `256` | `enable-power-diagnose`, `enable-dynamic-fbc-observation` | 관측/진단. Debug 빌드에서만 동작. `1`은 Debug 빌드에서 기본으로 켜지며 `-igfxnodiag` 또는 `disable-power-diagnose`로 끔 |
-| `igfxrpsc=1`~`6` | `rps-control` (숫자) | RPS 제어(GPU 주파수 부스트/정책). `5`와 `6`은 전원 상태가 필요합니다. 데스크톱 SMBIOS에서 배터리 정보가 없으면 외부 전원으로 보고, 노트북 SMBIOS에서 없으면(배터리 드라이버 없음) Apple 드라이버에 맡깁니다 |
+| `igfxrpsc=1`~`7` | `rps-control` (숫자) | RPS 제어(GPU 주파수 부스트/정책). `7`은 Linux처럼 GPU 인터럽트로 정하고, CPU가 GPU를 기다리거나 화면 전환이 늦으면 최대 클럭으로 올리며, 배터리에서도 최대 클럭을 씁니다(온도 상한은 유지. 노트북 한 대에서만 확인). `5`, `6`, `7`은 전원 상태가 필요합니다. 데스크톱 SMBIOS에서 배터리 정보가 없으면 외부 전원으로 보고, 노트북 SMBIOS에서 없으면(배터리 드라이버 없음) Apple 드라이버에 맡깁니다 |
 | `-igfxnointeractive` | `disable-rps-interactive` | `igfxrpsc=6`에서 화면이 바뀌는 동안 GPU 클럭을 더 쉽게 올리는 동작을 끔 (Linux처럼 기본으로 켜져 있음) |
 | `-igfxflipboost` | `enable-flip-boost` | `igfxrpsc=6`에서 애니메이션의 다음 프레임이 늦고 GPU가 바쁘면 잠깐 최고 클럭을 요청 (배터리·발열 상한 안에서). 꺼져 있음. **실기에서 확인하지 않음** |
 | `igfxeu=4`, `6` | `eu-limit` (숫자) | 서브슬라이스당 EU를 8 대신 4나 6으로 요청 (Kaby/Coffee/Comet Lake, KBL 가속기). 전력 실험. 큰 Metal 컴퓨트 작업에서 GPU가 멈출 수 있음. 꺼져 있음. **실기에서 확인하지 않음** |

@@ -197,9 +197,15 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 			SYSLOG(log, "igfxrpsc=3 only measures and exists in Debug builds, the option is ignored");
 			rpsc = 0;
 		}
-		if (rpsc > 6) {
-			SYSLOG(log, "igfxrpsc=%u is not valid (1 to 6), the option is ignored", rpsc);
+		if (rpsc > 7) {
+			SYSLOG(log, "igfxrpsc=%u is not valid (1 to 7), the option is ignored", rpsc);
 			rpsc = 0;
+		}
+		if (rpsc == 7) {
+			// Apple's GuC firmware manages the frequency itself
+			linuxIrq = callbackIGFX->fwLoadMode != FW_APPLE;
+			irqGuC = callbackIGFX->fwLoadMode == FW_GENERIC;
+			rpsc = 6;
 		}
 		enabled = rpsc > 0 && available;
 		mode = min(rpsc, 2U);
@@ -532,6 +538,21 @@ void IGFX::RPSControlPatch::processFramebufferKext(KernelPatcher &patcher, size_
 		}
 	}
 
+	if (linuxIrq) {
+		irqInterruptLock = reinterpret_cast<decltype(irqInterruptLock)>(patcher.solveSymbol(index, "__ZN31AppleIntelFramebufferController13interruptLockEv", address, size));
+		irqInterruptUnlock = reinterpret_cast<decltype(irqInterruptUnlock)>(patcher.solveSymbol(index, "__ZN31AppleIntelFramebufferController15interruptUnlockEv", address, size));
+		KernelPatcher::RouteRequest requests[] {
+			{"__ZN18InterruptThreshold8updateHWEj", updateThresholds, orgUpdateThresholds},
+			{"__ZN31AppleIntelFramebufferController15invokePMHandlerEj", pmHandler, orgPMHandler},
+			{"__ZN31AppleIntelFramebufferController16ProcessInterruptEv", processInterrupt, orgProcessInterrupt}
+		};
+		if (!irqInterruptLock || !irqInterruptUnlock || !patcher.routeMultiple(index, requests, address, size)) {
+			SYSLOG(log, "igfxrpsc=7: the framebuffer's interrupt functions are missing, using the sampled policy of 6");
+			patcher.clearError();
+			linuxIrq = false;
+			irqRoute = "failed in the framebuffer";
+		}
+	}
 	// The doPMWork command numbers were verified on the KBL and CFL framebuffers only
 	auto framebuffer = callbackIGFX->getRealFramebuffer(index);
 	if (flips && !callbackIGFX->modPanelDRRS.enabled) {
@@ -652,6 +673,24 @@ void IGFX::RPSControlPatch::processGraphicsKext(KernelPatcher &patcher, size_t i
 		if (!patcher.routeMultiple(index, &route, 1, address, size))
 			patcher.clearError();
 	}
+	if (linuxIrq) {
+		irqForceWake = reinterpret_cast<decltype(irqForceWake)>(patcher.solveSymbol(index, "__ZN16IntelAccelerator13SafeForceWakeEbj", address, size));
+		irqLock = IOLockAlloc();
+		irqCall = thread_call_allocate(irqWork, this);
+		irqTick = thread_call_allocate(irqWork, this);
+		KernelPatcher::RouteRequest routes[] {
+			{"__ZN17IGInterruptBridge15systemWillSleepEv", bridgeSleep, orgBridgeSleep},
+			{"__ZN17IGInterruptBridge19initInterruptBridgeEP22IOGraphicsAccelerator2P9IOService", initBridge, orgInitBridge}
+		};
+		if (!irqForceWake || !irqLock || !irqCall || !irqTick || !patcher.routeMultiple(index, routes, address, size)) {
+			SYSLOG(log, "igfxrpsc=7: no PM interrupts, using the sampled policy of 6");
+			patcher.clearError();
+			linuxIrq = false;
+			irqRoute = "failed";
+		} else {
+			irqRoute = "installed";
+		}
+	}
 	// The RC6 monitor alone needs no RPS changes
 	if (mode == 0 || mode >= 3)
 		return;
@@ -715,6 +754,17 @@ int IGFX::RPSControlPatch::wrapPmNotifyWrapper(unsigned int a0, unsigned int a1,
 	if (self.mode >= 3) {
 		__atomic_store_n(&self.measurementStarted, true, __ATOMIC_RELEASE);
 		tier = self.hardwareBusy(mach_absolute_time());
+		// Mode 7 drives the GT itself, the sample above only keeps the AC/thermal policy current
+		if (self.linuxIrq && self.irqCall) {
+			__atomic_store_n(&self.irqSubmitted, 1, __ATOMIC_RELEASE);
+			if (self.irqParked)
+				thread_call_enter(self.irqCall);
+			const auto ratio = __atomic_load_n(&self.irqRatio, __ATOMIC_ACQUIRE);
+			if (ratio && freq && ret == 0) {
+				*freq = ratio << GEN9_FREQUENCY_SHIFT;
+				return ret;
+			}
+		}
 		if (self.mode == 3 || !tier || (self.currentEPP() && mach_absolute_time() < __atomic_load_n(&self.deferBoostUntil, __ATOMIC_RELAXED)))
 			return ret;
 	}
@@ -824,6 +874,265 @@ IOReturn IGFX::RPSControlPatch::wrapPerformFlip(void *framebuffer, void *transac
 	auto &self = callbackIGFX->modRPSControlPatch;
 	self.flipped(framebuffer);
 	return self.orgPerformFlip(framebuffer, transaction, id, params);
+}
+
+// The GPU's interrupt handler belongs to the framebuffer: it reads and clears the RP events of bank 2, which
+// Apple's accelerator only takes over (IGInterruptBridge) when it cannot register there
+bool IGFX::RPSControlPatch::processInterrupt(void *that) {
+	auto &self = callbackIGFX->modRPSControlPatch;
+	__atomic_fetch_add(&self.irqFilterCalls, 1, __ATOMIC_RELAXED);
+	if (auto accelerator = __atomic_load_n(&self.irqAccelerator, __ATOMIC_ACQUIRE)) {
+		auto mmio = getMember<uint8_t *>(accelerator, 0x11F8);
+		const uint32_t events = mmio ? *reinterpret_cast<volatile uint32_t *>(mmio + 0x44328) & RPSGovernor::Events : 0;
+		if (events) {
+			__atomic_fetch_or(&self.irqEvents, events, __ATOMIC_ACQ_REL);
+			thread_call_enter(self.irqCall);
+		}
+	}
+	return FunctionCast(processInterrupt, self.orgProcessInterrupt)(that);
+}
+
+bool IGFX::RPSControlPatch::initBridge(void *that, void *accelerator, void *service) {
+	auto &self = callbackIGFX->modRPSControlPatch;
+	const bool result = FunctionCast(initBridge, self.orgInitBridge)(that, accelerator, service);
+	if (result)
+		__atomic_store_n(&self.irqAccelerator, accelerator, __ATOMIC_RELEASE);
+	return result;
+}
+
+void IGFX::RPSControlPatch::bridgeSleep(void *that) {
+	auto &self = callbackIGFX->modRPSControlPatch;
+	IOLockLock(self.irqLock); // irqWork is done with the registers before the GPU goes away
+	if (self.lastWake)
+		self.irqSleepStamp = __atomic_load_n(self.lastWake, __ATOMIC_RELAXED);
+	__atomic_store_n(&self.irqRatio, 0, __ATOMIC_RELEASE);
+	self.irqParked = true;
+	self.irqSleeps++;
+	IOLockUnlock(self.irqLock);
+	FunctionCast(bridgeSleep, self.orgBridgeSleep)(that);
+}
+
+// Apple's own frequency steps, from the RP interrupts and from its busyness timer
+void IGFX::RPSControlPatch::pmHandler(void *that, uint32_t index) {
+	auto &self = callbackIGFX->modRPSControlPatch;
+	if (!__atomic_load_n(&self.irqRatio, __ATOMIC_ACQUIRE))
+		FunctionCast(pmHandler, self.orgPMHandler)(that, index);
+}
+
+void IGFX::RPSControlPatch::processAccelKext(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) {
+	// The display pipe offsets were read from macOS 15.8.2
+	if (!linuxIrq || getKernelVersion() != KernelVersion::Sequoia)
+		return;
+	KernelPatcher::RouteRequest requests[] {
+		{"__ZN20IOAccelEventMachine212waitForStampEijPj", waitForStamp, orgWaitForStamp},
+		{"__ZN18IOAccelDisplayPipe21event_interrupt_gatedEv", eventInterrupt, orgEventInterrupt}
+	};
+	if (!patcher.routeMultiple(index, requests, address, size)) {
+		SYSLOG(log, "igfxrpsc=7: IOAcceleratorFamily2 is not recognised, no boosts");
+		patcher.clearError();
+	}
+}
+
+// i915 gen6_rps_boost() from i915_request_wait(): a wait for work the GPU has not started holds the clock at the
+// ceiling until it is over. i915 does it for the waits of processes only, the kernel's own count here too
+IOReturn IGFX::RPSControlPatch::waitForStamp(void *that, int32_t index, uint32_t stamp, uint32_t *result) {
+	auto &self = callbackIGFX->modRPSControlPatch;
+	bool boost = false;
+	if (__atomic_load_n(&self.irqRatio, __ATOMIC_ACQUIRE)) {
+		auto stamps = getMember<uint32_t **>(that, 0x28);
+		auto current = stamps ? stamps[index] : nullptr;
+		// The work before it has not finished either, so it has not started
+		boost = current && static_cast<int32_t>(stamp - 1 - __atomic_load_n(current, __ATOMIC_ACQUIRE)) > 0;
+	}
+	if (boost) {
+		__atomic_fetch_add(&self.irqWaiters, 1, __ATOMIC_ACQ_REL);
+		__atomic_fetch_add(&self.irqWaitBoosts, 1, __ATOMIC_RELAXED);
+		thread_call_enter(self.irqCall);
+	}
+	const auto ret = FunctionCast(waitForStamp, self.orgWaitForStamp)(that, index, stamp, result);
+	if (boost)
+		__atomic_fetch_sub(&self.irqWaiters, 1, __ATOMIC_ACQ_REL);
+	return ret;
+}
+
+// i915 do_rps_boost(): a flip still waiting for its GPU work at the next vblank. IOAccelDisplayPipe calls this for
+// every vblank while one waits. Its queue (24H232): 0x238 flips taken, 0x23c queued, 0x248 the one the framebuffer
+// has, 0x284 the pipe number
+void IGFX::RPSControlPatch::eventInterrupt(void *that) {
+	auto &self = callbackIGFX->modRPSControlPatch;
+	FunctionCast(eventInterrupt, self.orgEventInterrupt)(that);
+	if (!__atomic_load_n(&self.irqRatio, __ATOMIC_ACQUIRE))
+		return;
+
+	const uint32_t pipe = getMember<uint32_t>(that, 0x284) & 3;
+	const uint32_t head = getMember<uint32_t>(that, 0x238);
+	const bool waiting = !getMember<void *>(that, 0x248) && getMember<uint32_t>(that, 0x23C) != head;
+	uint64_t now = 0;
+	absolutetime_to_nanoseconds(mach_absolute_time(), &now);
+	if (!waiting || !self.irqHeadSince[pipe] || self.irqHead[pipe] != head) {
+		if (self.irqHeadSince[pipe])
+			__atomic_store_n(&self.irqLateUntil, 0, __ATOMIC_RELEASE);
+		self.irqHead[pipe] = head;
+		self.irqHeadSince[pipe] = waiting ? now : 0;
+		return;
+	}
+	// A vblank later, not the same one again
+	if (now - self.irqHeadSince[pipe] < 8000000)
+		return;
+	const bool boosted = now < __atomic_load_n(&self.irqLateUntil, __ATOMIC_ACQUIRE);
+	// Ends by itself if the calls stop without the flip being taken
+	__atomic_store_n(&self.irqLateUntil, now + 100000000, __ATOMIC_RELEASE);
+	if (!boosted) {
+		__atomic_fetch_add(&self.irqLateBoosts, 1, __ATOMIC_RELAXED);
+		thread_call_enter(self.irqCall);
+	}
+}
+
+void IGFX::RPSControlPatch::updateThresholds(void *that, uint32_t index) {
+	auto &self = callbackIGFX->modRPSControlPatch;
+	if (!self.linuxIrq || !__atomic_load_n(&self.irqRatio, __ATOMIC_ACQUIRE))
+		FunctionCast(updateThresholds, self.orgUpdateThresholds)(that, index);
+}
+
+void IGFX::RPSControlPatch::irqWork(thread_call_param_t param, thread_call_param_t) {
+	auto &self = *static_cast<RPSControlPatch *>(param);
+	IOLockLock(self.irqLock);
+	self.irqStep();
+	const bool again = !self.irqParked && !self.irqDead;
+	IOLockUnlock(self.irqLock);
+	if (again) {
+		uint64_t deadline = 0;
+		clock_interval_to_deadline(100, kMillisecondScale, &deadline);
+		thread_call_enter_delayed(self.irqTick, deadline);
+	}
+}
+
+// i915 4.19 gen9_enable_rps(), gen6_rps_busy(), gen6_pm_rps_work() and gen6_rps_idle() in one, under irqLock
+void IGFX::RPSControlPatch::irqStep() {
+	__atomic_fetch_add(&irqSteps, 1, __ATOMIC_RELAXED);
+	auto accelerator = __atomic_load_n(&irqAccelerator, __ATOMIC_ACQUIRE);
+	const uint64_t wake = lastWake ? __atomic_load_n(lastWake, __ATOMIC_RELAXED) : 0;
+	if (!linuxIrq || irqDead || !accelerator || wake == irqSleepStamp || !callbackIGFX->admitted())
+		return;
+	// A sleep loses the registers: program all of them again
+	if (wake != irqWakeSeen) {
+		irqWakeSeen = wake;
+		irqParked = true;
+	}
+	auto controller = callbackIGFX->defaultController();
+	const auto caps = controller ? readCaps(controller) : 0;
+	const uint32_t limit = __atomic_load_n(&policyLimit, __ATOMIC_RELAXED) & ~BatteryPolicy;
+	// Without a limit the AC/thermal policy leaves the GT to Apple
+	if (!caps || (!limit && irqParked))
+		return;
+
+	const uint32_t rp0 = (caps & 0xFF) * GEN9_FREQ_SCALER, rp1 = ((caps >> 8) & 0xFF) * GEN9_FREQ_SCALER,
+		rpn = ((caps >> 16) & 0xFF) * GEN9_FREQ_SCALER;
+	const uint32_t maxF = limit >= 2 ? rp0 : rpn + (rp0 - rpn) / 2;
+	const uint32_t known = __atomic_load_n(&efficientRatio, __ATOMIC_ACQUIRE);
+	const uint32_t eff = RPSGovernor::clamp((known & RatioKnown) ? (known & 0xFF) * GEN9_FREQ_SCALER : rp1, rpn, maxF);
+
+	auto mmio = getMember<uint8_t *>(accelerator, 0x11F8);
+	auto reg = [mmio](uint32_t offset) { return reinterpret_cast<volatile uint32_t *>(mmio + offset); };
+	auto thresholds = [&]() {
+		const uint8_t zone = irqGovernor.power;
+		const uint32_t up = RPSGovernor::upIntervalMs(zone) * 1000;
+		*reg(0xA068) = RPSGovernor::interval(up);                                            // GEN6_RP_UP_EI
+		*reg(0xA02C) = RPSGovernor::interval(up * RPSGovernor::upThreshold(zone) / 1000);    // GEN6_RP_UP_THRESHOLD
+		*reg(0xA06C) = RPSGovernor::interval(32000);                                         // GEN6_RP_DOWN_EI
+		*reg(0xA030) = RPSGovernor::interval(32000 / 1000 * RPSGovernor::downThreshold(zone)); // GEN6_RP_DOWN_THRESHOLD
+	};
+	auto request = [&](uint32_t value, uint32_t mask) {
+		*reg(0xA014) = RPSGovernor::interruptLimits(value, rpn, maxF); // GEN6_RP_INTERRUPT_LIMITS
+		*reg(0xA168) = mask;                                           // GEN6_PMINTRMSK
+		*reg(0xA008) = value << GEN9_FREQUENCY_SHIFT;                  // GEN6_RPNSWREQ
+		__atomic_store_n(&irqRatio, value, __ATOMIC_RELEASE);
+	};
+	const uint32_t off = RPSGovernor::pmMask(0, 0, 0, irqGuC); // every event masked
+
+	const uint32_t events = __atomic_exchange_n(&irqEvents, 0, __ATOMIC_ACQ_REL);
+	for (unsigned i = 0; i < 3; i++)
+		if (events & (RPSGovernor::DownThreshold << i))
+			irqCounts[i]++;
+	uint64_t now = 0;
+	absolutetime_to_nanoseconds(mach_absolute_time(), &now);
+	const uint64_t flip = __atomic_load_n(&lastFlip, __ATOMIC_ACQUIRE), at = mach_absolute_time();
+	irqGovernor.markInteractive(flips && flip && (at < flip || at - flip < flipTime));
+
+	const bool boost = __atomic_load_n(&irqWaiters, __ATOMIC_ACQUIRE) || now < __atomic_load_n(&irqLateUntil, __ATOMIC_ACQUIRE);
+
+	irqForceWake(accelerator, true, 7);
+	const uint32_t rc6 = *reg(0x138108);
+	if (!limit) {
+		*reg(0xA168) = off;
+		__atomic_store_n(&irqRatio, 0, __ATOMIC_RELEASE);
+		irqParked = true;
+	} else if (irqParked) {
+		if (__atomic_exchange_n(&irqSubmitted, 0, __ATOMIC_ACQ_REL) || boost) {
+			irqParked = false;
+			uint32_t value = irqGovernor.unpark(rpn, maxF, eff, rp1, rp0);
+			if (boost)
+				value = irqGovernor.interrupt(0, rpn, maxF, eff, rp1, rp0, true);
+			// All of it on every start, a sleep or a GPU reset loses the registers
+			*reg(0xA00C) = rp1 << GEN9_FREQUENCY_SHIFT;        // GEN6_RC_VIDEO_FREQ
+			*reg(0xA010) = RPSGovernor::interval(1000000);      // GEN6_RP_DOWN_TIMEOUT
+			*reg(0xA070) = 0xA;                                 // GEN6_RP_IDLE_HYSTERSIS
+			// Media turbo, hardware normal mode, media is GFX, enable, busy average up, idle average down
+			*reg(0xA024) = 1U << 11 | 2U << 9 | 1U << 8 | 1U << 7 | 2U << 3 | 2U;
+			thresholds();
+			request(value, RPSGovernor::pmMask(value, rpn, maxF, irqGuC));
+			irqRc6 = rc6;
+			irqRc6At = now;
+		}
+	} else {
+		if (events || boost) {
+			const auto zone = irqGovernor.power;
+			const uint32_t value = irqGovernor.interrupt(events, rpn, maxF, eff, rp1, rp0, boost);
+			if (irqGovernor.power != zone)
+				thresholds();
+			request(value, RPSGovernor::pmMask(value, rpn, maxF, irqGuC));
+		}
+		// i915 parks once no request is left. Here: nothing submitted and the GT in RC6 for 100 ms
+		if (now - irqRc6At >= 100000000) {
+			const uint64_t resting = static_cast<uint32_t>(rc6 - irqRc6) * 1280ULL * 1000 / (now - irqRc6At);
+			if (!__atomic_exchange_n(&irqSubmitted, 0, __ATOMIC_ACQ_REL) && resting >= 950 && !boost) {
+				irqParked = true;
+				irqGovernor.park(rpn, eff);
+				request(rpn, off);
+			} else if (!irqCounts[0] && !irqCounts[1] && !irqCounts[2] && resting < 500 && ++irqDeadTicks >= 100) {
+				// 10 s: a steady load between the thresholds raises no interrupt either
+				irqDead = true;
+				*reg(0xA168) = off;
+				__atomic_store_n(&irqRatio, 0, __ATOMIC_RELEASE);
+				SYSLOG(log, "igfxrpsc=7: busy and no PM interrupt, using the sampled policy of 6");
+			}
+			irqRc6 = rc6;
+			irqRc6At = now;
+		}
+	}
+	irqForceWake(accelerator, false, 7);
+
+	// Apple keeps the RP events masked and writes IMR/IER from its own copy, so check them on every pass
+	if (!irqParked && !irqDead) {
+		irqInterruptLock(controller);
+		irqIMR = *reg(0x44324);
+		irqIER = *reg(0x4432C);
+		if (irqIMR & RPSGovernor::Events)
+			*reg(0x44324) = irqIMR & ~RPSGovernor::Events;
+		if ((irqIER & RPSGovernor::Events) != RPSGovernor::Events)
+			*reg(0x4432C) = irqIER | RPSGovernor::Events;
+		irqInterruptUnlock(controller);
+	}
+
+	if (now >= irqPublishAt || irqParked || irqDead) {
+		irqPublishAt = now + 1000000000;
+		publish("weg-rps-irq-down", irqCounts[0]);
+		publish("weg-rps-irq-up", irqCounts[1]);
+		publish("weg-rps-irq-timeout", irqCounts[2]);
+		publish("weg-rps-irq-mhz", __atomic_load_n(&irqRatio, __ATOMIC_RELAXED) * 50 / GEN9_FREQ_SCALER);
+		publish("weg-rps-irq-max-mhz", maxF * 50 / GEN9_FREQ_SCALER);
+		publish("weg-rps-irq-status", irqDead ? "no interrupts, sampled" : irqParked ? "parked" : "interrupts");
+	}
 }
 
 // Sample during native notifications. No timer or ForceWake request is issued.
@@ -1203,7 +1512,8 @@ void IGFX::RPSControlPatch::refreshPolicy() {
 	if (ac >= 0 && thermalMsr && !thermalMsr(0x19c, &lo, &hi) && (lo & (1U << 31))) {
 		unsigned margin = (lo >> 16) & 0x7f;
 		if (!(lo & 1) && margin >= 15)
-			limit = ac == 1 && margin >= 25 ? 2 : 1;
+			// Mode 7 as Linux: the same maximum on battery
+			limit = (ac == 1 || linuxIrq) && margin >= 25 ? 2 : 1;
 	}
 	if (packageSensor) {
 		if (!thermalMsr || thermalMsr(0x1b1, &lo, &hi) || lo == UINT32_MAX) {
@@ -1250,6 +1560,17 @@ void IGFX::RPSControlPatch::reportEvent(const Event &event) {
 			publish("weg-rps-late-frames", __atomic_load_n(&animation.lateFrames, __ATOMIC_RELAXED));
 			publish("weg-rps-flip-boosts", __atomic_load_n(&flipBoosts, __ATOMIC_RELAXED));
 			publish("weg-rps-apple-mhz", __atomic_load_n(&appleRatio, __ATOMIC_RELAXED) * 50);
+			publish("weg-rps-irq-route", irqRoute);
+			publish("weg-rps-irq-filter-calls", __atomic_load_n(&irqFilterCalls, __ATOMIC_RELAXED));
+			publish("weg-rps-irq-steps", __atomic_load_n(&irqSteps, __ATOMIC_RELAXED));
+			publish("weg-rps-irq-accelerator", static_cast<uint32_t>(__atomic_load_n(&irqAccelerator, __ATOMIC_RELAXED) != nullptr));
+			publish("weg-rps-irq-linux", static_cast<uint32_t>(linuxIrq));
+			publish("weg-rps-irq-sleeps", irqSleeps);
+			publish("weg-rps-irq-wait-boosts", __atomic_load_n(&irqWaitBoosts, __ATOMIC_RELAXED));
+			publish("weg-rps-irq-late-boosts", __atomic_load_n(&irqLateBoosts, __ATOMIC_RELAXED));
+			// As found before the last unmask
+			publish("weg-rps-irq-imr", irqIMR);
+			publish("weg-rps-irq-ier", irqIER);
 		}
 		else if (mode == 3) {
 			// Measure-only mode: the measurement is its whole output

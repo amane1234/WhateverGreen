@@ -11,6 +11,7 @@
 
 #include <Headers/kern_patcher.hpp>
 
+extern KernelPatcher::KextInfo kextIOAccel;
 extern KernelPatcher::KextInfo kextIntelHD;
 extern KernelPatcher::KextInfo kextIntelHDFb;
 extern KernelPatcher::KextInfo kextIntelHD3000;

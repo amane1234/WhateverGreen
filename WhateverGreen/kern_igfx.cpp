@@ -167,8 +167,10 @@ void IGFX::init() {
 			break;
 	}
 
-	if (currentGraphics)
+	if (currentGraphics) {
 		lilu.onKextLoadForce(currentGraphics);
+		lilu.onKextLoadForce(&kextIOAccel); // the boosts of igfxrpsc=7
+	}
 
 	if (currentFramebuffer)
 		lilu.onKextLoadForce(currentFramebuffer);
@@ -1209,6 +1211,11 @@ void IGFX::wrapUpdateFBC(void *framebuffer, uint32_t event) {
 
 bool IGFX::processKext(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) {
 	auto cpuGeneration = BaseDeviceInfo::get().cpuGeneration;
+
+	if (kextIOAccel.loadIndex == index) {
+		modRPSControlPatch.processAccelKext(patcher, index, address, size);
+		return true;
+	}
 
 	if (currentGraphics && currentGraphics->loadIndex == index) {
 		if (disableIGTelemetry) {
