@@ -66,6 +66,16 @@ constexpr uint32_t GEN6_RP_STATE_CAP = MCHBAR_MIRROR_BASE_SNB + 0x5998;
 [[maybe_unused]] constexpr uint32_t GEN6_RC_CTL_RC6_ENABLE = 1U << 18;
 // How the GT decides that it idled long enough for RC6: per evaluation interval (i915) or after a timeout
 constexpr uint32_t GEN6_RC_CTL_EI_MODE = 1U << 27;
+
+// Powered EUs of slice 0 from GEN9_SS01_EU_PGCTL_ACK (0x805C) and GEN9_SS23_EU_PGCTL_ACK (0x8060), as i915
+// gen9_sseu_device_status: subslice 0 and 2 in bits 0,2,4,6, subslice 1 in bits 8,10,12,14, two EUs a bit
+[[maybe_unused]] constexpr uint32_t poweredEUs(uint32_t ss01, uint32_t ss2) {
+	uint32_t count = 0;
+	for (uint32_t bit = 0; bit < 16; bit += 2)
+		count += 2 * ((ss01 >> bit) & 1) + (bit < 8 ? 2 * ((ss2 >> bit) & 1) : 0);
+	return count;
+}
+static_assert(poweredEUs(0x5555, 0x55) == 24 && poweredEUs(0x1515, 0x15) == 18 && poweredEUs(0, 0) == 0, "EU count");
 constexpr uint32_t GEN7_RC_CTL_TO_MODE = 1U << 28;
 constexpr uint32_t GEN6_GT_GFX_RC6 = 0x138108;
 // i915 gen9_enable_rc6: coarse power gating follows RC6, with 250 (x 1280 ns) as the idle hysteresis of both wells
@@ -1270,6 +1280,9 @@ void IGFX::RPSControlPatch::reportEvent(const Event &event) {
 		auto ack = __atomic_load_n(&lastGTReleaseAck, __ATOMIC_RELAXED);
 		if (ack != UINT32_MAX) publish("weg-power-last-gt-release-ack", ack);
 		else unpublish("weg-power-last-gt-release-ack");
+		if (callbackIGFX->euLimit) publish("weg-eu-limit", callbackIGFX->euLimit);
+		auto eus = __atomic_load_n(&euAwakeMax, __ATOMIC_RELAXED);
+		if (eus) publish("weg-eu-awake-max", eus);
 		return;
 	}
 	if (events == NativeRC6State && event.v1 == currentGeneration()) {
@@ -2819,6 +2832,13 @@ void IGFX::RPSControlPatch::wakeRequest(bool set, uint32_t domains, uint32_t con
 		auto controller = callbackIGFX->defaultController();
 		if (controller)
 			__atomic_store_n(&lastGTReleaseAck, callbackIGFX->readRegister32(controller, FORCEWAKE_ACK_BLITTER_GEN9), __ATOMIC_RELAXED);
+		// ForceWake is still held here. A sleeping GT reads 0, so the maximum is what counts
+		if (controller && (callbackIGFX->readRegister32(controller, 0x804C) & 0x80000001) == 1) {
+			const auto ss01 = callbackIGFX->readRegister32(controller, 0x805C);
+			const auto ss2 = callbackIGFX->readRegister32(controller, 0x8060);
+			if (ss01 != UINT32_MAX && ss2 != UINT32_MAX && poweredEUs(ss01, ss2) > __atomic_load_n(&euAwakeMax, __ATOMIC_RELAXED))
+				__atomic_store_n(&euAwakeMax, poweredEUs(ss01, ss2), __ATOMIC_RELAXED);
+		}
 	}
 #endif
 	if (__atomic_load_n(&measurementStarted, __ATOMIC_ACQUIRE))

@@ -1,6 +1,7 @@
  WhateverGreen Changelog
 =======================
 #### v1.7.1
+- Added `igfxeu=4` or `6` / `eu-limit` (off by default, experimental, not tested on hardware): render contexts request fewer EUs per subslice than 8
 - Added `-igfxflipboost` / `enable-flip-boost` (off by default, needs `igfxrpsc=6`, not tested on hardware): a GPU boost while the next frame of a steady animation is late and the GPU is busy
 - Debug builds observe without `igfxpwr=1`; `-igfxnodiag` / `disable-power-diagnose` turns it off, e.g. to measure power. Release builds are unchanged
 - Added `Tools/weg-options.sh`, which asks for the wanted features and prints the boot-args or DeviceProperties for them, and explains existing boot-args; it changes nothing

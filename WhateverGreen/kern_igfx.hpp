@@ -536,6 +536,11 @@ private:
 	bool disableIGTelemetry {false};
 
 	/**
+	 *  EUs per subslice that new render contexts request (igfxeu=4 or 6), 0: Apple's 8
+	 */
+	uint32_t euLimit {0};
+
+	/**
 	 *  Set to true if Sandy Bridge Gen6Accelerator should be renamed
 	 */
 	bool moderniseAccelerator {false};
@@ -1996,6 +2001,8 @@ private:
 		bool wantsWakeHook() const { return observe || mode >= 3 || gating || rc6Latency.active || gtDefaults(); }
 		void wakeRequest(bool set, uint32_t domains, uint32_t context);
 		uint32_t lastGTReleaseAck {UINT32_MAX};
+		// Most EUs seen powered since boot, Debug builds only
+		uint32_t euAwakeMax {0};
 		void observeFrequency(uint32_t value, uint32_t generation);
 		void observeNativeRC6(uint32_t value, uint32_t generation) {
 			if (rc6Fix)

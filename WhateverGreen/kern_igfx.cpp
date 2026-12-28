@@ -307,6 +307,14 @@ void IGFX::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 				SYSLOG("igfx", "igfxfbc=%u is not valid (1 forces FBC, 2 forces FBC and dynamic FBC), the option is ignored", forceLevel);
 			}
 		}
+		// igfxeu=4 or 6: EUs per subslice, a power experiment
+		uint32_t eus = 0;
+		if (PE_parse_boot_argn("igfxeu", &eus, sizeof(eus)) || WIOKit::getOSDataValue(info->videoBuiltin, "eu-limit", eus)) {
+			if (powerCapable && currentGraphics == &kextIntelKBL && (eus == 4 || eus == 6))
+				euLimit = eus;
+			else
+				SYSLOG("igfx", "igfxeu=%u is ignored: it takes 4 or 6 on a Kaby, Coffee or Comet Lake GPU", eus);
+		}
 		options &= ~powerDisabled; // the -igfxno* switches above win over igfxpwr
 		if (powerCapable && options) {
 			// Release builds have no observation: bit 1 and bit 256 are ignored
@@ -405,6 +413,8 @@ void IGFX::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 			if (disableAccel)
 				return true;
 			if (disableIGTelemetry)
+				return true;
+			if (euLimit)
 				return true;
 			return false;
 		};
@@ -1215,6 +1225,24 @@ bool IGFX::processKext(KernelPatcher &patcher, size_t index, mach_vm_address_t a
 			} else {
 				SYSLOG("igfx", "failed to resolve __ZN18IGTelemetryManager16prepareTelemetryE code %d", patcher.getError());
 				patcher.clearError();
+			}
+		}
+
+		if (euLimit) {
+			// IntelAccelerator::start stores {max 8, min 2} EUs per subslice; every render context is built from it
+			// (24H232: movabs $0x200000008, %rax; mov %rax, 0xdd8(%rbx)). Only the maximum is changed
+			static const uint8_t find[] {0x48, 0xB8, 0x08, 0, 0, 0, 0x02, 0, 0, 0, 0x48, 0x89, 0x83, 0xD8, 0x0D, 0, 0};
+			uint8_t with[sizeof(find)];
+			lilu_os_memcpy(with, find, sizeof(find));
+			with[2] = static_cast<uint8_t>(euLimit);
+			KernelPatcher::LookupPatch patch {currentGraphics, find, with, sizeof(find), 1};
+			patcher.applyLookupPatch(&patch, reinterpret_cast<uint8_t *>(address), size);
+			if (patcher.getError() == KernelPatcher::Error::NoError) {
+				SYSLOG("igfx", "igfxeu: %u EUs per subslice", euLimit);
+			} else {
+				SYSLOG("igfx", "igfxeu: this accelerator driver is not recognised, the EUs are not limited");
+				patcher.clearError();
+				euLimit = 0;
 			}
 		}
 
