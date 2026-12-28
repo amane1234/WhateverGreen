@@ -52,7 +52,7 @@ device property는 IGPU 디바이스에 넣습니다. 켜고 끄는 항목(`enab
 | 옵션 | IGPU device property | 내용 |
 | --- | --- | --- |
 | `igfxfbc=1`, `igfxfbc=2` | `igfxfbc` (숫자 1 또는 2) | FBC / 동적 FBC를 안전장치와 무관하게 강제. 기본 FBC와 달리 안전장치가 걸려도 끄지 않음 |
-| `-igfxdynfbc` | `enable-dynamic-fbc` | 동적 FBC 요청 (`igfxpwr=2`와 함께) |
+| `-igfxdynfbc` | `enable-dynamic-fbc` | 동적 FBC 요청. DVMT 96MB의 Comet Lake 노트북 한 대에서 동작 확인. 이전 시험에서는 패닉이 난 적이 있음 |
 | `-igfxfbctimerguard` | `enable-fbc-timer-guard` | FBC 타이머 보호 |
 | `-igfxpmlifecycle` | `enable-pm-lifecycle` | 전원 상태 추적과 FBC 검증 (24H232 CFL) |
 | `-igfxdrrs` | `enable-drrs` | 내장 패널이 1초 동안 그대로면 EDID의 낮은 주사율(예: 60→48Hz)로 낮춤. 꺼져 있음([확인 범위](#확인-범위)) |
@@ -166,6 +166,15 @@ igfxfbc=2 -igfxfbctimerguard
 ## 사용 전에
 
 1. DVMT Pre-Allocated 값을 가능한 한 크게 잡으세요. 예산이 모자란 채로 강제하는 것이 가장 큰 위험입니다.
+
+   stolen memory가 57MB인 프레임버퍼(`0x3E9B0000` 등)에서 FBC와 동적 FBC에 필요한 DVMT입니다. Apple 드라이버의 검사를 계산한 값이고, `framebuffer-stolenmem`이나 `framebuffer-fbmem`을 바꾸면 달라집니다. 모자라면 FBC는 자동으로 꺼집니다.
+
+   | HiDPI 설정 | 실제 렌더링 | 필요량 | DVMT |
+   | --- | --- | --- | --- |
+   | 1280×720 | 2560×1440 | 81MB | 96MB |
+   | 1600×900 | 3200×1800 | 88MB | 96MB |
+   | 1920×1080 | 3840×2160 | 98MB | 128MB |
+
 2. 먼저 `igfxfbc=1`로 확인하고, 문제가 없을 때 `igfxfbc=2`로 올리세요.
 3. 문제가 생기면 boot-arg를 지우면 기존(안전장치가 켜진) 동작으로 돌아갑니다.
 4. 강제된 경우에는 시스템 로그에서 `igfx`로 검색하면 어떤 검사가 무시되었는지 볼 수 있습니다. IORegistry의 `weg-fbc-validation`에도 `forced on by igfxfbc although: …`로 남습니다.

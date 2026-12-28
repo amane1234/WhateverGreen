@@ -8,7 +8,7 @@
 #
 
 # name | igfxpwr bit | switch that turns it off | property that turns it off | tested | description
-BITS='fbc|2|-igfxnofbc|disable-fbc|n|FBC: frame buffer compression
+BITS='fbc|2|-igfxnofbc|disable-fbc|l|FBC: frame buffer compression (needs enough DVMT)
 cdclk|4|-igfxnocdclk|disable-dynamic-cdclk|l|Dynamic CDCLK: the slowest display clock the mode allows
 pg|1024|-igfxnopg|disable-power-gating|y|Power gating of idle GPU parts
 sagv|8192|-igfxnosagv|disable-sagv|n|SAGV: system agent voltage and clock scaling
@@ -32,7 +32,7 @@ dc6|y|dc6config=1: leave DC6 to the hardware
 s4|n|Fix for a black screen after hibernation (-igfxs4cycle)
 fixed|y|Fixed CDCLK 337, 450 or 540 instead of the dynamic one
 lifecycle|n|Check and restart FBC after every wake, for glitches after sleep (macOS 15.8.2 CFL driver only, -igfxpmlifecycle)
-dynfbc|n|Dynamic FBC, turns on fbc and the FBC timer guard too. Has panicked in earlier testing (-igfxdynfbc)'
+dynfbc|l|Dynamic FBC, turns on fbc and the FBC timer guard too. Has panicked in earlier testing (-igfxdynfbc)'
 
 BRANCH=""; PRESET=""; ON=""; OFF=""; DEBUG=0; MERGE=""; HAVE_MERGE=0; MODE=ask; EXPLAIN=""
 SELECTED=" "; DPST=0; FIXED=0; MASK=0; KEEP=0; REPLACED=""
@@ -263,6 +263,9 @@ warnings() { # all boot-args of the result
   fi
   if has rpe && ! has governor && [ "$BRANCH" = master ]; then
     warn "The efficient frequency (rpe) does nothing without governor."
+  fi
+  if has fbc; then
+    warn "FBC needs a DVMT of 96 MB, or 128 MB for 1920x1080 HiDPI (0x3E9B0000 and others with 57 MB stolen). With less it stays off."
   fi
   if has dynfbc; then
     warn "Dynamic FBC has panicked in earlier testing. Try it alone, with an EFI without it at hand."
