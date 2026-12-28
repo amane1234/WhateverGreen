@@ -177,6 +177,8 @@ int main() {
 		m.picture(0.5, 0);
 		m.settle(20);
 		CHECK(m.engine.ramp.cut == 20 && m.pipe.dutyValue == 8000);
+		// the smoother starts its fade from what was asked for, not from the reduced duty
+		CHECK(m.engine.wanted(8000) == 10000 && m.engine.wanted(0) == 0 && m.engine.wanted(7000) == 7000);
 		m.backlight(5000);
 		CHECK(m.pipe.dutyValue == 4000);
 		m.plane();
