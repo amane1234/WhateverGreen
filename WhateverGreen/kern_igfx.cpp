@@ -2455,6 +2455,8 @@ bool IGFX::wrapLoadGuCBinary(void *that, bool flag) {
 		*reinterpret_cast<volatile uint32_t *>(mmio + 0xC550) = 0xFFEEFFEE; // GUC_BCS_RCS_IER
 		*reinterpret_cast<volatile uint32_t *>(mmio + 0xC554) = 0xFFFFFFEE; // GUC_VCS2_VCS1_IER
 		*reinterpret_cast<volatile uint32_t *>(mmio + 0xC558) = 0xFFFFFFEE; // GUC_WD_VECS_IER
+		// GUC_MAX_IDLE_COUNT, i915 sets it with its RC6 setup, Apple never writes it
+		*reinterpret_cast<volatile uint32_t *>(mmio + 0xC3E4) = 0xA;
 		callbackIGFX->gucMMIO = mmio;
 	}
 
@@ -2537,6 +2539,12 @@ static struct GuCRecovery {
 	// The three vtable slots are zero unless everything below was resolved
 	mach_vm_address_t push, activeContexts, processReset, contextFree;
 	mach_vm_address_t beginReset, endReset, resetRing, resubmitStamp, startEngine, disableCollector, forceWake, bufferAddress;
+	// Apple's engine reset, routed for the one through GuC
+	mach_vm_address_t resetEngine;
+	// Set while Apple's engine reset runs with GuC having done the reset
+	bool byGuC;
+	uint64_t byGuCTime;
+	uint32_t byGuCCount, byGuCEngine;
 	IOSimpleLock *lock;
 	void *hung, *replay;
 	uint64_t lastTime;
@@ -2712,8 +2720,11 @@ static void wrapGuCActiveContexts(void *that, uint32_t engine, void **context, u
 		gucRecovery.interruptMask[i] = *reinterpret_cast<volatile uint32_t *>(mmio + GuCRingIMR[i]);
 	forceWake(accelerator, false, 7);
 
-	// The hung context is the one with unfinished work whose ring the engine has loaded
+	// The hung context is the one with unfinished work whose ring the engine has loaded. After a reset by GuC an
+	// engine which does not run again has none loaded, take its oldest work then for the reset of the whole GPU
+	const bool again = gucRecovery.byGuCTime && now - gucRecovery.byGuCTime < 60 * NSEC_PER_SEC && engine == gucRecovery.byGuCEngine;
 	auto bufferAddress = reinterpret_cast<uint64_t (*)(void *)>(gucRecovery.bufferAddress);
+	const GuCRecovery::Submission *oldest = nullptr;
 	IOSimpleLockLock(gucRecovery.lock);
 	for (uint32_t i = gucOldestSubmission(); i < gucRecovery.submissions && !*context; i++) {
 		auto &s = gucRecovery.log[i % arrsize(gucRecovery.log)];
@@ -2722,7 +2733,13 @@ static void wrapGuCActiveContexts(void *that, uint32_t engine, void **context, u
 		if (static_cast<uint32_t>(bufferAddress(getMember<void *>(getMember<void *>(s.context, 0x98), 0x78))) == start) {
 			*context = s.context;
 			gucRecovery.stamp = s.stamp;
+		} else if (again && !oldest) {
+			oldest = &s;
 		}
+	}
+	if (!*context && oldest) {
+		*context = oldest->context;
+		gucRecovery.stamp = oldest->stamp;
 	}
 	gucRecovery.hung = *context;
 	IOSimpleLockUnlock(gucRecovery.lock);
@@ -2732,8 +2749,23 @@ static void wrapGuCActiveContexts(void *that, uint32_t engine, void **context, u
 	SYSLOG("igfx", "GPU hang on engine %u, ring start %08X, context %s", engine, start, *context ? "found" : "not found");
 }
 
-// Called at the end of IGHardwareRingBuffer::resetGraphicsEngine, after Apple has reset the engine
-static void wrapGuCProcessReset(void *that, uint32_t, void *context) {
+// Submit the unfinished work again, of one engine or of all
+static void gucResubmit(void *scheduler, void *hung, uint32_t engine) {
+	auto accelerator = getMember<void *>(scheduler, 0x10);
+	for (uint32_t i = gucOldestSubmission(); i < gucRecovery.submissions; i++) {
+		auto &s = gucRecovery.log[i % arrsize(gucRecovery.log)];
+		if (!s.context || (engine != UINT32_MAX && getMember<uint8_t>(s.context, 0x62) != engine) || !gucUnfinished(accelerator, s))
+			continue;
+		// The ring of the hung context is empty now, write only the stamp so that the waiters go on
+		if (s.context == hung)
+			reinterpret_cast<void (*)(void *, uint32_t, uint32_t *)>(gucRecovery.resubmitStamp)(getMember<void *>(s.context, 0x98), s.stamp, &s.tail);
+		gucPush(scheduler, s.context, s.tail, 0, true, s.flag);
+		gucRecovery.replayed++;
+	}
+}
+
+// Called at the end of IGHardwareRingBuffer::resetGraphicsEngine, after Apple or GuC has reset the engine
+static void wrapGuCProcessReset(void *that, uint32_t engine, void *context) {
 	// The original does nothing
 	if (!context || context != gucRecovery.hung)
 		return;
@@ -2743,12 +2775,27 @@ static void wrapGuCProcessReset(void *that, uint32_t, void *context) {
 	auto forceWake = reinterpret_cast<void (*)(void *, bool, uint32_t)>(gucRecovery.forceWake);
 	forceWake(accelerator, true, 7);
 	// i915 resets the whole GPU when it cannot reset one engine. It also stops what GuC put on the others
-	resetGPUDomain(getMember<uint8_t *>(accelerator, 0x11F8), 1U << 0);
+	if (!gucRecovery.byGuC)
+		resetGPUDomain(getMember<uint8_t *>(accelerator, 0x11F8), 1U << 0);
 
 	// Drop the hung batch: the steps of Apple's host scheduler
 	reinterpret_cast<void (*)(void *)>(gucRecovery.beginReset)(context);
 	reinterpret_cast<void (*)(void *)>(gucRecovery.resetRing)(getMember<void *>(context, 0x98));
 	reinterpret_cast<void (*)(void *)>(gucRecovery.endReset)(context);
+
+	// GuC reset this engine only and the others run on, nothing is started again
+	if (gucRecovery.byGuC) {
+		gucRecovery.replayed = 0;
+		gucRestoreInterrupts(accelerator);
+		gucResubmit(that, context, engine);
+		forceWake(accelerator, false, 7);
+		absolutetime_to_nanoseconds(mach_absolute_time(), &gucRecovery.lastTime);
+		gucRecovery.byGuCTime = gucRecovery.lastTime;
+		gucRecovery.byGuCEngine = engine;
+		gucRecovery.byGuCCount++;
+		SYSLOG("igfx", "GPU hang recovery: GuC reset engine %u, %u submissions replayed", engine, gucRecovery.replayed);
+		return;
+	}
 
 	// Start over as on wake. The garbage collector counts how often it is enabled
 	reinterpret_cast<void (*)(void *)>(gucRecovery.disableCollector)(getMember<void *>(accelerator, 0x1210));
@@ -2773,18 +2820,8 @@ static void gucReplay(void *scheduler) {
 		return;
 	gucRecovery.replay = nullptr;
 
-	auto accelerator = getMember<void *>(scheduler, 0x10);
-	gucRestoreInterrupts(accelerator); // before the replayed work can finish
-	for (uint32_t i = gucOldestSubmission(); i < gucRecovery.submissions; i++) {
-		auto &s = gucRecovery.log[i % arrsize(gucRecovery.log)];
-		if (!s.context || !gucUnfinished(accelerator, s))
-			continue;
-		// The ring of the hung context is empty now, write only the stamp so that the waiters go on
-		if (s.context == hung)
-			reinterpret_cast<void (*)(void *, uint32_t, uint32_t *)>(gucRecovery.resubmitStamp)(getMember<void *>(s.context, 0x98), s.stamp, &s.tail);
-		gucPush(scheduler, s.context, s.tail, 0, true, s.flag);
-		gucRecovery.replayed++;
-	}
+	gucRestoreInterrupts(getMember<void *>(scheduler, 0x10)); // before the replayed work can finish
+	gucResubmit(scheduler, hung, UINT32_MAX);
 }
 
 // i915 4.19 gives GuC an Additional Data Struct and tells it about sleep, Apple does neither. One buffer holds
@@ -2816,8 +2853,7 @@ static void gucCreateAds(void *accelTask, mach_vm_address_t withOptions, mach_vm
 	auto ads = reinterpret_cast<uint32_t *>(data);
 	ads[0] = base + GuCRegState;
 	ads[1] = base + GuCSaveSpace;
-	// shortcut: zeroes, as Apple has no context yet when GuC loads. GuC needs it to reset an engine by itself,
-	// the recovery here does not ask it to
+	// Zeroes, as Apple has no context yet when GuC loads. Filled before GuC is asked to reset an engine
 	ads[2] = base + GuCGolden;
 	ads[3] = base + GuCPolicies;
 	// Size of the engine state that follows the status page and the 80 dwords of the execlist context
@@ -2854,6 +2890,99 @@ static void gucPowerState(void *guc, uint32_t action, uint32_t state) {
 	forceWake(accelerator, false, 7);
 	if (status != 0xF0000000)
 		SYSLOG("igfx", "GuC did not accept action %X, status %08X", action, status);
+}
+
+// i915 gives GuC the image of an idle render context to reload a reset engine from. Copy that of a context which
+// has finished work and is not the hung one
+static bool gucFillGolden(void *accelerator, void *hung) {
+	bool filled = false;
+	IOSimpleLockLock(gucRecovery.lock); // against the context being freed
+	for (uint32_t i = gucOldestSubmission(); i < gucRecovery.submissions && !filled; i++) {
+		auto &s = gucRecovery.log[i % arrsize(gucRecovery.log)];
+		if (!s.context || s.context == hung || getMember<uint8_t>(s.context, 0x62) != 0 || gucUnfinished(accelerator, s))
+			continue;
+		// The image of a render context of Apple has 20 pages, the rest stays zero
+		if (auto image = getMember<uint8_t **>(s.context, 0x88)) {
+			lilu_os_memcpy(static_cast<uint8_t **>(gucPower.buffer)[7] + GuCGolden, image[7], 20 * PAGE_SIZE);
+			filled = true;
+		}
+	}
+	IOSimpleLockUnlock(gucRecovery.lock);
+	return filled;
+}
+
+// Apple's engine reset saves a list of registers, writes GDRST and restores them. i915 with GuC asks GuC to
+// reset the engine instead (intel_guc_reset_engine), so do that here and leave Apple's GDRST empty. When GuC
+// cannot, or the engine hung again soon, Apple's reset runs as it is and wrapGuCProcessReset resets the whole GPU
+static bool wrapGuCResetEngine(void *that, void *context) {
+	auto original = reinterpret_cast<bool (*)(void *, void *)>(gucRecovery.resetEngine);
+	auto engine = getMember<uint8_t>(that, 0x40);
+	uint64_t now = 0;
+	absolutetime_to_nanoseconds(mach_absolute_time(), &now);
+	if (!context || context != gucRecovery.hung || !gucPower.ads || engine >= 4 ||
+		(gucRecovery.byGuCTime && now - gucRecovery.byGuCTime < 60 * NSEC_PER_SEC))
+		return original(that, context);
+
+	// With these flags Apple only clears a wait of the ring and does not reset
+	auto accelerator = getMember<void *>(that, 0x10);
+	auto guc = getMember<void *>(getMember<void *>(accelerator, 0x1208), 0x478);
+	auto state = getMember<uint8_t *>(that, 0x8B8 + engine * 8);
+	// Apple's list: the count, then at 0x10 entries of 0x24 bytes with the register first and whether it is masked at 8
+	auto list = getMember<uint8_t *>(that, 0x70);
+	static constexpr uint32_t Max = 128;
+	if (!guc || (getMember<uint32_t>(state, 0xBC) & 0xC) || !list || getMember<uint64_t>(list, 0) > Max ||
+		!gucFillGolden(accelerator, context)) {
+		SYSLOG("igfx", "engine %u is not reset through GuC", engine);
+		return original(that, context);
+	}
+
+	static constexpr uint32_t RingBase[] {0x2000, 0x12000, 0x22000, 0x1A000};
+	// HWS_PGA, HWSTAM, MI_MODE and RING_MODE, the last two masked
+	static constexpr uint32_t Own[] {0x80, 0x98, 0x9C, 0x29C};
+	uint32_t regs[Max + arrsize(Own)], values[Max + arrsize(Own)];
+	bool masked[Max + arrsize(Own)];
+	auto count = static_cast<uint32_t>(getMember<uint64_t>(list, 0));
+	auto entries = getMember<uint8_t *>(list, 0x10);
+	for (uint32_t i = 0; i < count; i++) {
+		regs[i] = getMember<uint32_t>(entries, i * 0x24);
+		masked[i] = getMember<uint8_t>(entries, i * 0x24 + 8) != 0;
+	}
+	for (uint32_t i = 0; i < arrsize(Own); i++, count++) {
+		regs[count] = RingBase[engine] + Own[i];
+		masked[count] = i >= 2;
+	}
+
+	auto forceWake = reinterpret_cast<void (*)(void *, bool, uint32_t)>(gucRecovery.forceWake);
+	forceWake(accelerator, true, 7);
+	auto mmio = getMember<uint8_t *>(accelerator, 0x11F8);
+	auto reg = [mmio](uint32_t offset) { return reinterpret_cast<volatile uint32_t *>(mmio + offset); };
+	for (uint32_t i = 0; i < count; i++)
+		values[i] = *reg(regs[i]);
+
+	// hostToGuCAction writes the action and the engine, the rest of intel_guc_reset_engine goes in here:
+	// three zeroes, stage 0 and the shared page
+	for (uint32_t i = 0; i < 4; i++)
+		*reg(0xC188 + i * 4) = 0;
+	*reg(0xC198) = gucPower.ads + GuCShared;
+	uint32_t status = 0;
+	wrapHostToGuC(guc, 3, engine, 1500, &status);
+	for (uint32_t i = 0; i < count; i++)
+		*reg(regs[i]) = masked[i] ? values[i] | 0xFFFF0000 : values[i];
+	forceWake(accelerator, false, 7);
+
+	if (status != 0xF0000000) {
+		SYSLOG("igfx", "GuC did not reset engine %u, status %08X", engine, status);
+		return original(that, context);
+	}
+
+	auto &domain = getMember<uint32_t>(that, 0x6C);
+	auto saved = domain;
+	domain = 0;
+	gucRecovery.byGuC = true;
+	bool r = original(that, context); // calls wrapGuCProcessReset
+	gucRecovery.byGuC = false;
+	domain = saved;
+	return r;
 }
 
 #ifdef DEBUG
@@ -2958,8 +3087,8 @@ void IGFX::probeGuC(void *, void *) {
 	for (uint32_t i = 0; i < 10; i++)
 		print(" %08X", getMember<uint32_t>(guc, 0x8C + i * 4));
 	print("%s", "\n");
-	print("hang recoveries %u: engine %u, ring start %08X, stamp %u, started %d, replayed %u\n", gucRecovery.count,
-		gucRecovery.engine, gucRecovery.ringStart, gucRecovery.stamp, gucRecovery.started, gucRecovery.replayed);
+	print("hang recoveries %u: engine %u, ring start %08X, stamp %u, started %d, replayed %u, by GuC %u\n", gucRecovery.count,
+		gucRecovery.engine, gucRecovery.ringStart, gucRecovery.stamp, gucRecovery.started, gucRecovery.replayed, gucRecovery.byGuCCount);
 	print("pm notifications %u, pushes %u, busy %u%%, type %u, request %08X\n", gucNotify.count, gucNotify.pushes,
 		gucNotify.busy, gucNotify.type, gucNotify.request);
 	auto commands = gucCommandCount;
@@ -2987,7 +3116,7 @@ void IGFX::probeGuC(void *, void *) {
 		auto read = [mmio](uint32_t reg) { return *reinterpret_cast<volatile uint32_t *>(mmio + reg); };
 		forceWake(accelerator, true, 7);
 		static constexpr uint32_t Global[] {
-			0xC000, 0xC050, 0xC064, 0xC340, 0xC4C8, 0xC550, 0xC554, 0xC558, 0x13816C, 0xA168, 0x4094, 0x40A0, 0x4B10, 0x4B14,
+			0xC000, 0xC050, 0xC064, 0xC340, 0xC3E4, 0xC4C8, 0xC550, 0xC554, 0xC558, 0x13816C, 0xA168, 0x4094, 0x40A0, 0x4B10, 0x4B14,
 			0xA008, 0xA01C, 0x138108
 		};
 		for (auto reg : Global)
@@ -3154,6 +3283,7 @@ bool IGFX::wrapInitSchedControl(void *that, void *ctrl) {
 		auto params = &getMember<uint32_t>(that, 0x8C);
 		params[2] = 100000000; // ARAT_LOW: a quantum of 1 s in 10 ns units, Apple asks for 40 ms
 		params[7] |= 1;        // GUC_CTL_VCS2_ENABLED, always set
+		params[8] |= 1U << 6;  // GUC_LOG_DISABLED, the default of i915. Apple logs and answers a flush request each time
 
 		// Allocated once, every later load uses the same
 		if (!gucPower.ads)
@@ -3420,6 +3550,12 @@ bool IGFX::loadIGScheduler4Patches(KernelPatcher &patcher, size_t index, mach_vm
 							g.processReset = processReset;
 							// Rides on the push hook, so on the same condition
 							gucNotify.call = thread_call_allocate(gucNotifyTick, nullptr);
+							// Without it a hang resets the whole GPU
+							KernelPatcher::RouteRequest resetRequest {"__ZN20IGHardwareRingBuffer19resetGraphicsEngineEP17IGHardwareContext", wrapGuCResetEngine, g.resetEngine};
+							if (!patcher.routeMultiple(index, &resetRequest, 1, address, size)) {
+								SYSLOG("igfx", "no engine reset through GuC %d", patcher.getError());
+								patcher.clearError();
+							}
 						} else {
 							SYSLOG("igfx", "no GPU hang recovery %d", patcher.getError());
 							patcher.clearError();

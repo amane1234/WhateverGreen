@@ -1,7 +1,7 @@
  WhateverGreen Changelog
 =======================
 #### v1.7.2
-- `igfxfw=1` now also works on macOS 15.8.2 (24H232), as an experiment tested on one Comet Lake laptop only: the reference scheduler with GuC 9.39 instead of the host scheduler, with sleep and wake, recovery from a GPU hang, and the scheduling policies and sleep messages of Linux i915. The power notification of Apple's driver, on which the GPU clock requests and several power features ride, is sent on the submissions to GuC too. No speed or battery gain has been measured
+- `igfxfw=1` now also works on macOS 15.8.2 (24H232), as an experiment tested on one Comet Lake laptop only: the reference scheduler with GuC 9.39 instead of the host scheduler, with sleep and wake, recovery from a GPU hang (GuC resets the hung engine, the whole GPU if it cannot), and the scheduling policies, sleep messages, idle count and disabled GuC log of Linux i915. The power notification of Apple's driver, on which the GPU clock requests and several power features ride, is sent on the submissions to GuC too. No speed or battery gain has been measured
 - Added `igfxeu=4` or `6` / `eu-limit` (off by default, experimental, not tested on hardware): render contexts request fewer EUs per subslice than 8
 - Added `-igfxflipboost` / `enable-flip-boost` (off by default, needs `igfxrpsc=6`, not tested on hardware): a GPU boost while the next frame of a steady animation is late and the GPU is busy
 - Debug builds observe without `igfxpwr=1`; `-igfxnodiag` / `disable-power-diagnose` turns it off, e.g. to measure power. Release builds are unchanged
