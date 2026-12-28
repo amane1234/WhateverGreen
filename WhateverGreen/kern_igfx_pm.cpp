@@ -1297,6 +1297,10 @@ void IGFX::RPSControlPatch::sampleTelemetry(void *controller) {
 		__atomic_store_n(&dcSample[i], callbackIGFX->readRegister32(controller, dcRegisters[i]), __ATOMIC_RELAXED);
 	// CDCLK_CTL: Apple's driver may never read it after boot (weg-power-cdclk-control-raw), so read it here. Nothing is written
 	__atomic_store_n(&cdclkSample, callbackIGFX->readRegister32(controller, 0x46000), __ATOMIC_RELAXED);
+	// FBC control and status: Apple's driver may never read them either, so weg-power-fbc-* would stay unpublished
+	static constexpr uint32_t fbcRegisters[2] {0x43208, 0x43214};
+	for (uint32_t reg : fbcRegisters)
+		observeDisplayRead(reg, callbackIGFX->readRegister32(controller, reg), callbackIGFX->token());
 	// Power wells (HSW_PWR_WELL_CTL1..4): DC5 and DC6 need the display's wells down, so which wells are still up while
 	// DC_STATE_EN allows a DC state tells what holds the DMC back
 	for (unsigned i = 0; i < 4; ++i)
