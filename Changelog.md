@@ -1,6 +1,7 @@
  WhateverGreen Changelog
 =======================
 #### v1.7.2
+- Added `-igfxflipboost` / `enable-flip-boost` (off by default, needs `igfxrpsc=6`, not tested on hardware): a GPU boost while the next frame of a steady animation is late and the GPU is busy
 - Debug builds observe without `igfxpwr=1`; `-igfxnodiag` / `disable-power-diagnose` turns it off, e.g. to measure power. Release builds are unchanged
 - Added `Tools/weg-options.sh`, which asks for the wanted features and prints the boot-args or DeviceProperties for them, and explains existing boot-args; it changes nothing
 - `igfxrpsc=6` favours page flips as Linux i915 does (`-igfxnointeractive` / `disable-rps-interactive` turns it off), samples every 10 to 16 ms instead of 20, doubles its steps in every zone as Linux 5.10 and later, and leaves the zone alone while the frequency stays (not tested on hardware)
