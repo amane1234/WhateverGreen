@@ -2,21 +2,9 @@
 #
 #  weg-options.sh
 #  Asks which power and performance options of this fork you want and prints the boot-args, or the IGPU
-#  DeviceProperties, for them. It can also explain boot-args you already have.
-#  It only prints: no file, NVRAM variable or EFI is changed.
+#  DeviceProperties, for them. See usage() below. It only prints: no file, NVRAM variable or EFI is changed.
 #
-#  Usage: ./Tools/weg-options.sh [options]
-#    (no options)                 Ask step by step
-#    -b, --branch master|personal The branch the kext was built from (experimental is the same as master)
-#    -p, --preset NAME            basic, linux or battery
-#        --on LIST, --off LIST    Turn features on or off by name, e.g. --on drrs,dpst=2 --off ipc
-#    -d, --debug                  Add the diagnostics (igfxpwr=1, Debug build only)
-#        --merge "ARGS"           Merge with these boot-args (default when asked: those of the running system)
-#    -e, --explain ["ARGS"]       Explain boot-args (default: those of the running system)
-#    -l, --list                   List the features and their names
-#    -h, --help                   Show this help
-#
-#  Works with the bash 3.2 of macOS.
+#  Works with the bash 3.2 of macOS, and without a file: bash -c "$(curl -fsSL URL)" weg-options [options]
 #
 
 # name | igfxpwr bit | switch that turns it off | property that turns it off | tested | description
@@ -47,7 +35,26 @@ BRANCH=""; PRESET=""; ON=""; OFF=""; DEBUG=0; MERGE=""; HAVE_MERGE=0; MODE=ask; 
 SELECTED=" "; DPST=0; FIXED=0; MASK=0; KEEP=0; REPLACED=""
 
 fail() { echo "ERROR: $1" >&2; exit 1; }
-usage() { sed -n '2,/^$/p' "$0" | sed -e 's/^#//' -e 's/^  //'; }
+usage() {
+  cat <<'EOF'
+Asks which power and performance options of this fork you want and prints the boot-args, or the IGPU
+DeviceProperties, for them. It can also explain boot-args you already have.
+It only prints: no file, NVRAM variable or EFI is changed.
+
+Usage: ./Tools/weg-options.sh [options]
+   or: bash -c "$(curl -fsSL https://raw.githubusercontent.com/amane1234/WhateverGreen/master/Tools/weg-options.sh)" weg-options [options]
+
+  (no options)                 Ask step by step
+  -b, --branch master|personal The branch the kext was built from (experimental is the same as master)
+  -p, --preset NAME            basic, linux or battery
+      --on LIST, --off LIST    Turn features on or off by name, e.g. --on drrs,dpst=2 --off ipc
+  -d, --debug                  Add the diagnostics (igfxpwr=1, Debug build only)
+      --merge "ARGS"           Merge with these boot-args (default when asked: those of the running system)
+  -e, --explain ["ARGS"]       Explain boot-args (default: those of the running system)
+  -l, --list                   List the features and their names
+  -h, --help                   Show this help
+EOF
+}
 
 running_args() { sysctl -n kern.bootargs 2>/dev/null || true; }
 has() { case "$SELECTED" in *" $1 "*) return 0 ;; *) return 1 ;; esac; }

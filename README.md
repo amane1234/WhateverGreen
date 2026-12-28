@@ -91,6 +91,15 @@ PSR, DC 상태, RC6는 이 브랜치에서 켤 수 없고 Apple 드라이버가 
 값을 직접 계산하지 않아도 됩니다. 아래 스크립트가 쓰고 싶은 기능을 물어보고, 넣을 boot-arg와 DeviceProperties 값을 알려 줍니다(영어). 화면에 출력만 하고 시스템은 바꾸지 않습니다.
 
 ```bash
+# 내려받지 않고 바로 실행 (하나씩 물어봄)
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/amane1234/WhateverGreen/master/Tools/weg-options.sh)"
+# 지금 쓰는 boot-args 설명
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/amane1234/WhateverGreen/master/Tools/weg-options.sh)" weg-options -e
+```
+
+저장소를 받아 두었다면:
+
+```bash
 ./Tools/weg-options.sh       # 하나씩 물어봄
 ./Tools/weg-options.sh -e    # 지금 쓰는 boot-args 설명
 ./Tools/weg-options.sh -h    # 도움말
