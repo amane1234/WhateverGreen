@@ -2576,6 +2576,81 @@ static bool gucUnfinished(void *accelerator, const GuCRecovery::Submission &subm
 	return static_cast<int32_t>(*stamps[submission.index] - submission.stamp) < 0;
 }
 
+// Apple sends pmNotify, on which its own requests for a GPU clock and the power features of WhateverGreen ride,
+// from the execlist command streamer only. Do what submitExecList does from the submissions to GuC: ask, write
+// the answer to RPNSWREQ and ask again every 40 ms while the GPU works
+static struct {
+	thread_call_t call;
+	void *accelerator;
+	uint32_t type;    // of the context submitted last on the render engine, an argument of the notification
+	uint32_t pushes, pending, asleep;
+	// Of the last tick
+	uint32_t seen, rc6, idle;
+	uint64_t time;
+	// For the probe
+	uint32_t count, busy, request;
+} gucNotify;
+
+// Only one call is ever queued or running
+static void gucNotifyKick() {
+	if (!__atomic_exchange_n(&gucNotify.pending, 1, __ATOMIC_ACQ_REL))
+		thread_call_enter(gucNotify.call);
+}
+
+static void gucNotifyTick(thread_call_param_t, thread_call_param_t) {
+	// Nothing while the GPU sleeps or is being started again after a hang
+	if (__atomic_load_n(&gucNotify.asleep, __ATOMIC_ACQUIRE) || gucRecovery.replay) {
+		gucNotify.time = 0;
+		__atomic_store_n(&gucNotify.pending, 0, __ATOMIC_RELEASE);
+		return;
+	}
+
+	auto accelerator = gucNotify.accelerator;
+	auto mmio = getMember<uint8_t *>(accelerator, 0x11F8);
+	auto pushes = __atomic_load_n(&gucNotify.pushes, __ATOMIC_ACQUIRE);
+
+	// The host scheduler measures the load from the context status events, which GuC gets instead. Take the
+	// time out of RC6, its counter counts 1.28 us. Full load after a pause, as Apple's timer assumes
+	uint32_t rc6 = *reinterpret_cast<volatile uint32_t *>(mmio + 0x138108);
+	uint64_t now = 0;
+	absolutetime_to_nanoseconds(mach_absolute_time(), &now);
+	uint64_t busy = 100;
+	if (gucNotify.time && now > gucNotify.time) {
+		uint64_t resting = static_cast<uint64_t>(rc6 - gucNotify.rc6) * 1280 * 100 / (now - gucNotify.time);
+		busy = resting < 100 ? 100 - resting : 0;
+	}
+	gucNotify.rc6 = rc6;
+	gucNotify.time = now;
+
+	auto forceWake = reinterpret_cast<void (*)(void *, bool, uint32_t)>(gucRecovery.forceWake);
+	forceWake(accelerator, true, 7);
+	// The framebuffer's pmNotifyWrapper, WhateverGreen's own handling included
+	auto notify = getMember<int (*)(uint32_t, uint32_t, uint64_t *, uint32_t *)>(getMember<void *>(accelerator, 0xDE0), 0x48);
+	uint64_t load = busy;
+	uint32_t request = 0;
+	if (!notify(gucNotify.type, 1, &load, &request) && request) {
+		*reinterpret_cast<volatile uint32_t *>(mmio + 0xA008) = request;
+		gucNotify.request = request;
+	}
+	forceWake(accelerator, false, 7);
+	gucNotify.busy = static_cast<uint32_t>(busy);
+	gucNotify.count++;
+
+	gucNotify.idle = pushes != gucNotify.seen || busy > 5 ? 0 : gucNotify.idle + 1;
+	gucNotify.seen = pushes;
+	if (gucNotify.idle < 5) {
+		uint64_t deadline = 0;
+		clock_interval_to_deadline(40, kMillisecondScale, &deadline);
+		thread_call_enter_delayed(gucNotify.call, deadline);
+		return;
+	}
+	gucNotify.time = 0;
+	__atomic_store_n(&gucNotify.pending, 0, __ATOMIC_RELEASE);
+	// A submission in between saw the call still pending
+	if (__atomic_load_n(&gucNotify.pushes, __ATOMIC_ACQUIRE) != pushes)
+		gucNotifyKick();
+}
+
 static bool gucPush(void *that, void *context, uint32_t tail, uint32_t unused, bool stamped, bool flag) {
 	return reinterpret_cast<bool (*)(void *, void *, uint32_t, uint32_t, bool, bool)>(gucRecovery.push)(that, context, tail, unused, stamped, flag);
 }
@@ -2591,7 +2666,16 @@ static bool wrapGuCPush(void *that, void *context, uint32_t tail, uint32_t unuse
 		gucRecovery.log[gucRecovery.submissions++ % arrsize(gucRecovery.log)] = {context, tail, stamp, index, flag};
 		IOSimpleLockUnlock(gucRecovery.lock);
 	}
-	return gucPush(that, context, tail, unused, stamped, flag);
+	bool r = gucPush(that, context, tail, unused, stamped, flag);
+	// Not from here: WhateverGreen's handling writes to the registry, among others
+	if (gucNotify.call) {
+		if (!getMember<uint8_t>(context, 0x62))
+			gucNotify.type = getMember<uint8_t>(context, 0x66);
+		gucNotify.accelerator = getMember<void *>(that, 0x10);
+		__atomic_fetch_add(&gucNotify.pushes, 1, __ATOMIC_RELEASE);
+		gucNotifyKick();
+	}
+	return r;
 }
 
 static void wrapGuCContextFree(void *that) {
@@ -2876,6 +2960,8 @@ void IGFX::probeGuC(void *, void *) {
 	print("%s", "\n");
 	print("hang recoveries %u: engine %u, ring start %08X, stamp %u, started %d, replayed %u\n", gucRecovery.count,
 		gucRecovery.engine, gucRecovery.ringStart, gucRecovery.stamp, gucRecovery.started, gucRecovery.replayed);
+	print("pm notifications %u, pushes %u, busy %u%%, type %u, request %08X\n", gucNotify.count, gucNotify.pushes,
+		gucNotify.busy, gucNotify.type, gucNotify.request);
 	auto commands = gucCommandCount;
 	print("guc commands %u, flushes %u, free doorbells %08X\n", commands, gucFlushCount, getMember<uint32_t>(guc, 0xEC));
 	for (uint32_t i = commands > arrsize(gucCommands) ? commands - arrsize(gucCommands) : 0; i < commands; i++) {
@@ -2901,7 +2987,8 @@ void IGFX::probeGuC(void *, void *) {
 		auto read = [mmio](uint32_t reg) { return *reinterpret_cast<volatile uint32_t *>(mmio + reg); };
 		forceWake(accelerator, true, 7);
 		static constexpr uint32_t Global[] {
-			0xC000, 0xC050, 0xC064, 0xC340, 0xC4C8, 0xC550, 0xC554, 0xC558, 0x13816C, 0xA168, 0x4094, 0x40A0, 0x4B10, 0x4B14
+			0xC000, 0xC050, 0xC064, 0xC340, 0xC4C8, 0xC550, 0xC554, 0xC558, 0x13816C, 0xA168, 0x4094, 0x40A0, 0x4B10, 0x4B14,
+			0xA008, 0xA01C, 0x138108
 		};
 		for (auto reg : Global)
 			print("reg %05X = %08X\n", reg, read(reg));
@@ -3002,12 +3089,18 @@ bool IGFX::wrapLoadFirmware(IOService *that) {
 			gucPowerState(getMember<void *>(that, 0x478), 0x502, 1);
 		}
 		gucReplay(that);
+		__atomic_store_n(&gucNotify.asleep, 0, __ATOMIC_RELEASE);
 	}
 	return r;
 }
 
 void IGFX::wrapSystemWillSleep(IOService *that) {
 	DBGLOG("igfx", "systemWillSleep GuC callback");
+	__atomic_store_n(&gucNotify.asleep, 1, __ATOMIC_RELEASE);
+	if (gucNotify.call && thread_call_cancel(gucNotify.call)) {
+		gucNotify.time = 0;
+		__atomic_store_n(&gucNotify.pending, 0, __ATOMIC_RELEASE);
+	}
 	// The ADS is only there on Sequoia
 	if (!gucPower.ads || !gucPower.finishAllStamps)
 		return;
@@ -3325,6 +3418,8 @@ bool IGFX::loadIGScheduler4Patches(KernelPatcher &patcher, size_t index, mach_vm
 							g.push = push;
 							g.activeContexts = activeContexts;
 							g.processReset = processReset;
+							// Rides on the push hook, so on the same condition
+							gucNotify.call = thread_call_allocate(gucNotifyTick, nullptr);
 						} else {
 							SYSLOG("igfx", "no GPU hang recovery %d", patcher.getError());
 							patcher.clearError();
