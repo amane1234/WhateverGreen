@@ -68,6 +68,14 @@ The options of this fork are described in detail in [IntelPowerExperiments](./Ma
 
 #### Boot arguments
 
+`Tools/weg-options.sh` works out the values for the Intel power options of this fork. It asks which features you want and prints the boot-args and the DeviceProperties for them. It only prints and changes nothing.
+
+```bash
+./Tools/weg-options.sh       # ask step by step
+./Tools/weg-options.sh -e    # explain the boot-args in use
+./Tools/weg-options.sh -h    # all options
+```
+
 ##### Global
 
 | Boot argument 	| DeviceProperties 	| Description 	|

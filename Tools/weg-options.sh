@@ -1,0 +1,468 @@
+#!/bin/bash
+#
+#  weg-options.sh
+#  Asks which power and performance options of this fork you want and prints the boot-args, or the IGPU
+#  DeviceProperties, for them. It can also explain boot-args you already have.
+#  It only prints: no file, NVRAM variable or EFI is changed.
+#
+#  Usage: ./Tools/weg-options.sh [options]
+#    (no options)                 Ask step by step
+#    -b, --branch master|personal The branch the kext was built from (experimental is the same as master)
+#    -p, --preset NAME            basic, linux or battery
+#        --on LIST, --off LIST    Turn features on or off by name, e.g. --on drrs,dpst=2 --off ipc
+#    -d, --debug                  Add the diagnostics (igfxpwr=1, Debug build only)
+#        --merge "ARGS"           Merge with these boot-args (default when asked: those of the running system)
+#    -e, --explain ["ARGS"]       Explain boot-args (default: those of the running system)
+#    -l, --list                   List the features and their names
+#    -h, --help                   Show this help
+#
+#  Works with the bash 3.2 of macOS.
+#
+
+# name | igfxpwr bit | switch that turns it off | property that turns it off | tested | description
+BITS='fbc|2|-igfxnofbc|disable-fbc|n|FBC: frame buffer compression
+cdclk|4|-igfxnocdclk|disable-dynamic-cdclk|l|Dynamic CDCLK: the slowest display clock the mode allows
+pg|1024|-igfxnopg|disable-power-gating|y|Power gating of idle GPU parts
+sagv|8192|-igfxnosagv|disable-sagv|n|SAGV: system agent voltage and clock scaling
+dcpr|32768|-igfxnodcprwa|disable-chicken-dcpr-workaround|n|i915 workaround WaEnableChickenDCPR
+rc6wa|65536|-igfxnorc6wa|disable-rc6-entry-latency-workaround|n|i915 workaround WAC6entrylatency
+ipc|131072|-igfxnoipc|disable-ipc|n|IPC: display memory priority (equal memory channels only)
+rc6cfg|262144|-igfxnorc6cfg|disable-rc6-timers|n|RC6 timers of i915
+ring|524288|-igfxnoring|disable-ring-frequency-table|n|Ring frequency table (can cost power under load)
+rps|1048576|-igfxnorpscfg|disable-rps-defaults|n|RPS defaults: video frequency and idle hysteresis
+tlb|2097152|-igfxnotlb|disable-gpgpu-tlb-workaround|n|GPGPU TLB share for compute
+rpe|4194304|-igfxnorpe|disable-efficient-frequency|n|Efficient frequency of the pcode, used by governor'
+
+# name | tested | description
+EXTRAS='governor|n|GPU frequency policy of Linux, favours page flips (igfxrpsc=6)
+drrs|y|DRRS: lower refresh rate while the screen is still
+drrsbat|n|DRRS on battery only (master only)
+dpst|l|DPST: content adaptive backlight. 1 measures only, 2/3/4 up to 10/20/30%
+dmc|y|Load the DMC firmware for DC5/DC6 (needs the firmware file)
+dc6|y|dc6config=1: leave DC6 to the hardware
+s4|n|Fix for a black screen after hibernation (-igfxs4cycle)
+fixed|y|Fixed CDCLK 337, 450 or 540 instead of the dynamic one'
+
+BRANCH=""; PRESET=""; ON=""; OFF=""; DEBUG=0; MERGE=""; HAVE_MERGE=0; MODE=ask; EXPLAIN=""
+SELECTED=" "; DPST=0; FIXED=0; MASK=0; KEEP=0; REPLACED=""
+
+fail() { echo "ERROR: $1" >&2; exit 1; }
+usage() { sed -n '2,/^$/p' "$0" | sed -e 's/^#//' -e 's/^  //'; }
+
+running_args() { sysctl -n kern.bootargs 2>/dev/null || true; }
+has() { case "$SELECTED" in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
+add() { has "$1" || SELECTED="$SELECTED$1 "; }
+del() { SELECTED="$(printf '%s' "$SELECTED" | sed "s/ $1 / /g")"; }
+
+known() { printf '%s\n%s\n' "$BITS" "$EXTRAS" | cut -d'|' -f1 | grep -qx -- "$1"; }
+
+# Turn a feature on, with its value if it has one
+turn_on() {
+  local name="${1%%=*}" value=""
+  case "$1" in *=*) value="${1#*=}" ;; esac
+  known "$name" || fail "unknown feature: $name (--list)"
+  case "$name" in
+    dpst)
+      value="${value:-1}"
+      case "$value" in 1|2|3|4) DPST="$value" ;; *) fail "dpst=1..4" ;; esac ;;
+    fixed)
+      value="${value:-337}"
+      case "$value" in 337|450|540) FIXED="$value" ;; *) fail "fixed=337, 450, 540" ;; esac
+      del cdclk ;;
+    cdclk) [ -z "$value" ] || fail "$name=$value"; del fixed; FIXED=0 ;;
+    *) [ -z "$value" ] || fail "$name=$value" ;;
+  esac
+  add "$name"
+  [ "$name" = drrsbat ] && add drrs
+  [ "$name" = governor ] && add rpe
+  return 0
+}
+
+turn_off() {
+  known "$1" || fail "unknown feature: $1 (--list)"
+  del "$1"
+  case "$1" in dpst) DPST=0 ;; fixed) FIXED=0 ;; drrs) del drrsbat ;; esac
+}
+
+preset() {
+  case "$1" in
+    basic)
+      # On Personal the basic set is what the branch turns on by itself
+      if [ "$BRANCH" = personal ]; then
+        for f in $(printf '%s\n' "$BITS" | cut -d'|' -f1); do turn_on "$f"; done
+      else
+        for f in fbc cdclk pg sagv dcpr rc6wa; do turn_on $f; done
+      fi ;;
+    linux|battery)
+      for f in $(printf '%s\n' "$BITS" | cut -d'|' -f1); do turn_on "$f"; done
+      for f in governor drrs dmc dc6; do turn_on $f; done
+      if [ "$1" = battery ]; then turn_on dpst=2; turn_off ring; fi ;;
+    *) fail "the presets are basic, linux and battery" ;;
+  esac
+}
+
+ask() { # question, default -> ANSWER
+  printf '%s [%s]: ' "$1" "$2"
+  IFS= read -r ANSWER || { echo; exit 1; }
+  ANSWER="$(printf '%s' "$ANSWER" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+  [ -n "$ANSWER" ] || ANSWER="$2"
+}
+
+yes_no() { # question, default y/n
+  while :; do
+    ask "$1 (y/n)" "$2"
+    case "$ANSWER" in y|yes) return 0 ;; n|no) return 1 ;; esac
+  done
+}
+
+mark() {
+  case "$1" in
+    y) printf '%s' " [seen working]" ;;
+    l) printf '%s' " [works on one laptop]" ;;
+    *) printf '%s' " [not tested]" ;;
+  esac
+}
+
+list() {
+  local name bit off prop tested text
+  echo "igfxpwr features (on by default on Personal)"
+  while IFS='|' read -r name bit off prop tested text; do
+    printf '  %-9s %-8s %s%s\n' "$name" "$bit" "$text" "$(mark "$tested")"
+  done <<EOF
+$BITS
+EOF
+  echo; echo "Other features"
+  while IFS='|' read -r name tested text; do
+    printf '  %-9s %-8s %s%s\n' "$name" "" "$text" "$(mark "$tested")"
+  done <<EOF
+$EXTRAS
+EOF
+}
+
+le32() { # number -> the 4 bytes in hex, little-endian
+  printf '%02X%02X%02X%02X' $(($1 & 255)) $((($1 >> 8) & 255)) $((($1 >> 16) & 255)) $((($1 >> 24) & 255))
+}
+
+# Fills ARGS and PROPS ("name number" per line)
+build() {
+  local name bit off prop tested text
+  ARGS=""; PROPS=""; MASK=0
+  arg() { ARGS="$ARGS${ARGS:+ }$1"; }
+  property() { PROPS="$PROPS$1 $2
+"; }
+  while IFS='|' read -r name bit off prop tested text; do
+    if has "$name"; then
+      [ "$BRANCH" = master ] && MASK=$((MASK + bit))
+    elif [ "$BRANCH" = personal ]; then
+      # A fixed clock wins over the dynamic one by itself
+      if [ "$name" = cdclk ] && has fixed; then continue; fi
+      arg "$off"; property "$prop" 1
+    fi
+  done <<EOF
+$BITS
+EOF
+  [ "$DEBUG" = 1 ] && MASK=$((MASK + 1))
+  MASK=$((MASK | KEEP))
+  if [ "$MASK" -gt 0 ]; then arg "igfxpwr=$MASK"; property igfxpwr "$MASK"; fi
+  if has governor; then arg igfxrpsc=6; property rps-control 6; fi
+  if has fixed; then arg "igfxcdclk=$FIXED"; property cdclk-freq "$FIXED"; fi
+  if has drrs; then arg -igfxdrrs; property enable-drrs 1; fi
+  if has drrsbat; then arg -igfxdrrsbat; property drrs-battery-only 1; fi
+  if has dpst; then arg "igfxdpst=$DPST"; property dpst-level "$DPST"; fi
+  if has dmc; then arg -igfxdmc; property enable-dmc-load 1; fi
+  if has dc6; then arg dc6config=1; property dc6config 1; fi
+  if has s4 && [ "$BRANCH" = master ]; then arg -igfxs4cycle; property enable-hibernate-display-cycle 1; fi
+  if ! has s4 && [ "$BRANCH" = personal ]; then arg -igfxnos4fix; fi
+  return 0
+}
+
+# Boot-args this script sets, which a merge replaces
+managed() {
+  case "$1" in
+    igfxpwr=*|igfxrpsc=*|igfxcdclk=*|igfxdpst=*|dc6config=*|-igfxdrrs|-igfxdrrsbat|-igfxdmc|-igfxs4cycle|-igfxnos4fix) return 0 ;;
+  esac
+  printf '%s\n' "$BITS" | cut -d'|' -f3 | grep -qx -- "$1"
+}
+
+# A number as the kernel reads it, or nothing
+number() {
+  case "$1" in
+    0x*|0X*) printf '%s' "${1#0?}" | grep -Eq '^[0-9a-fA-F]{1,8}$' && echo $(($1)) ;;
+    *) printf '%s' "$1" | grep -Eq '^(0|[1-9][0-9]{0,9})$' && echo $(($1)) ;;
+  esac
+}
+
+# The bits of an igfxpwr in these boot-args that no feature here stands for -> KEEP
+keep_bits() {
+  local word value own=1 bit
+  for bit in $(printf '%s\n' "$BITS" | cut -d'|' -f2); do own=$((own | bit)); done
+  set -f
+  for word in $1; do
+    case "$word" in igfxpwr=*) value="$(number "${word#*=}")"; KEEP=$((${value:-0} & 8388607 & ~own)) ;; esac
+  done
+  set +f
+}
+
+merge() { # existing boot-args -> MERGED, and what it takes out -> REPLACED
+  local word
+  MERGED=""; REPLACED=""
+  set -f
+  for word in $1; do
+    if managed "$word"; then
+      case " $ARGS " in *" $word "*) ;; *) REPLACED="$REPLACED${REPLACED:+ }$word" ;; esac
+    else
+      MERGED="$MERGED${MERGED:+ }$word"
+    fi
+  done
+  set +f
+  MERGED="$MERGED${MERGED:+${ARGS:+ }}$ARGS"
+}
+
+warnings() { # all boot-args of the result
+  local model all=" $1 " firmware="/Library/Application Support/WhateverGreen/kbl_dmc_ver1_04.bin"
+  warn() { echo "  ! $1"; }
+  if [ "$(uname)" = Darwin ]; then
+    model="$(sysctl -n machdep.cpu.model 2>/dev/null)"
+    case "$model" in
+      142|158|165|166) ;;
+      ?*) warn "This CPU (model $model) does not look like Kaby, Coffee or Comet Lake, which these options need." ;;
+    esac
+    if has dmc && [ ! -f "$firmware" ]; then
+      warn "The DMC firmware file is missing: $firmware"
+    fi
+  elif has dmc; then
+    warn "The DMC firmware file is needed: $firmware"
+  fi
+  if has dpst && [ "$DPST" -gt 1 ]; then
+    warn "Use DPST level 1 first: a white screen must read 0 and a black one 30. Not for work with colors."
+    case "$all" in *" -igfxblt "*) warn "With -igfxblt DPST only measures." ;; esac
+  fi
+  if has fixed; then
+    warn "Fixed CDCLK: modes the clock cannot feed, such as 4K at 60 Hz, disappear."
+  fi
+  if has drrs && [ "$BRANCH" = master ]; then
+    warn "DRRS on master needs a VBT that declares it. -igfxdrrsforce switches without it and may flicker."
+  fi
+  if has rpe && ! has governor && [ "$BRANCH" = master ]; then
+    warn "The efficient frequency (rpe) does nothing without governor."
+  fi
+  case "$all" in *" igfxfw=2 "*) warn "With igfxfw=2 (Apple GuC) pg, rc6cfg and rps do not work." ;; esac
+  if [ "$DEBUG" = 1 ]; then
+    warn "The diagnostics (igfxpwr=1) work in Debug builds only: ioreg -lw0 | grep weg-"
+  fi
+  warn "Back up a working EFI to a USB drive first, and add one option per boot."
+}
+
+result() {
+  local name number merged_from=""
+  [ "$HAVE_MERGE" = 1 ] && keep_bits "$MERGE"
+  build
+  echo; echo "=================================================="
+  echo "Branch: $BRANCH"
+  echo
+  echo "[1] For boot-args"
+  echo
+  echo "    ${ARGS:-(nothing: this is the default of the branch)}"
+  if [ "$HAVE_MERGE" = 1 ]; then
+    merge "$MERGE"
+    echo; echo "    Merged with the boot-args you have:"
+    echo; echo "    $MERGED"
+    if [ -n "$REPLACED" ]; then
+      echo; echo "    Taken out or changed: $REPLACED"
+    fi
+    merged_from="$MERGED"
+  fi
+  echo; echo "[2] Or as DeviceProperties of the IGPU (use one of the two; a boot-arg wins)"
+  echo; echo "    PciRoot(0x0)/Pci(0x2,0x0)"
+  if [ -n "$PROPS" ]; then
+    printf '%s' "$PROPS" | while read -r name number; do
+      printf '      %-40s Data  %s\n' "$name" "$(le32 "$number")"
+    done
+  else
+    echo "      (none)"
+  fi
+  if [ "$BRANCH" = personal ] && ! has s4; then
+    echo "      (-igfxnos4fix is a boot-arg only)"
+  fi
+  echo; echo "Notes"
+  warnings "${merged_from:-$ARGS}"
+  echo "=================================================="
+}
+
+explain() {
+  local args="$1" word name bit off prop tested text value rest found
+  [ -n "$args" ] || fail "no boot-args to explain"
+  echo "$args"; echo
+  set -f
+  for word in $args; do
+    found=1; value="${word#*=}"
+    case "$word" in
+      igfxpwr=*)
+        value="$(number "$value")"
+        if [ -z "$value" ]; then echo "$word: not a number"; continue; fi
+        rest="$value"; echo "$word"
+        while IFS='|' read -r name bit off prop tested text; do
+          if [ $((rest & bit)) -ne 0 ]; then
+            printf '    %8s  %s\n' "$bit" "$text"; rest=$((rest - bit))
+          fi
+        done <<EOF
+1|1|||y|Diagnostics: weg-* properties (Debug builds)
+$(printf '%s\n' "$BITS" | awk -F'|' '{print $2"|"$2"|"$3"|"$4"|"$5"|"$6}')
+8|8|||n|CPU EPP steers the boost
+16|16|||n|PSR off
+32|32|||n|DC states limited to DC5
+64|64|||n|DC5/DC6 off
+128|128|||n|Forced complete modeset off
+256|256|||n|Observe dynamic FBC (Debug builds)
+512|512|||n|Report PSR
+2048|2048|||n|Report SAGV writes
+4096|4096|||n|Report the eDP link
+16384|16384|||n|Keep managing SAGV
+EOF
+        [ "$rest" -eq 0 ] || echo "    unknown bits: $rest"
+        continue ;;
+      igfxrpsc=6) echo "$word: GPU frequency policy of Linux, favours page flips" ;;
+      igfxrpsc=*) echo "$word: another GPU frequency mode (6 is that of Linux)" ;;
+      igfxcdclk=0) echo "$word: display clock feature off" ;;
+      igfxcdclk=1) echo "$word: dynamic CDCLK, the same as igfxpwr=4" ;;
+      igfxcdclk=337|igfxcdclk=450|igfxcdclk=540) echo "$word: fixed display clock" ;;
+      igfxdpst=1) echo "$word: DPST, measures only" ;;
+      igfxdpst=[234]) echo "$word: DPST, up to $(((value - 1) * 10))% less backlight" ;;
+      igfxfbc=1) echo "$word: FBC forced, safety checks only log" ;;
+      igfxfbc=2) echo "$word: FBC and dynamic FBC forced (has panicked)" ;;
+      igfxfw=2) echo "$word: Apple GuC; pg, rc6cfg and rps do not work" ;;
+      dc6config=1) echo "$word: DC6 left to the hardware" ;;
+      dc6config=3) echo "$word: Apple's default, the same as none" ;;
+      dc6config=*) echo "$word: DC6 setting of Apple's driver" ;;
+      -igfxdrrs) echo "$word: lower refresh rate while the screen is still" ;;
+      -igfxdrrsbat) echo "$word: DRRS on battery only" ;;
+      -igfxdrrsforce) echo "$word: DRRS without the VBT allowing it" ;;
+      -igfxdmc) echo "$word: load the DMC firmware" ;;
+      -igfxs4cycle) echo "$word: display off and on after hibernation" ;;
+      -igfxnos4fix) echo "$word: turns the hibernation fix off (Personal)" ;;
+      -igfxnointeractive) echo "$word: does not favour page flips" ;;
+      *) found=0 ;;
+    esac
+    [ "$found" = 1 ] && continue
+    rest="$(printf '%s\n' "$BITS" | awk -F'|' -v w="$word" '$3 == w {print $6}')"
+    if [ -n "$rest" ]; then echo "$word: off - $rest"
+    else echo "$word: (not an option of this script)"; fi
+  done
+  set +f
+}
+
+wizard() {
+  local name bit off prop tested text current default
+  echo "WhateverGreen option helper (Kaby, Coffee and Comet Lake graphics). It only prints values and changes nothing."
+  echo
+  if [ -z "$BRANCH" ]; then
+    echo "Which branch was the kext built from?"
+    echo "  1) Personal-(UHD-620)   (power features on by default)"
+    echo "  2) master, experimental (everything off by default)"
+    while [ -z "$BRANCH" ]; do
+      ask "Number" 1
+      case "$ANSWER" in 1) BRANCH=personal ;; 2) BRANCH=master ;; esac
+    done
+    echo
+  fi
+  if [ -z "$PRESET" ]; then
+    echo "What do you want?"
+    if [ "$BRANCH" = personal ]; then
+      echo "  1) Basic: the defaults of this branch"
+    else
+      echo "  1) Basic: FBC, dynamic CDCLK, power gating, SAGV, i915 workarounds"
+    fi
+    echo "  2) Like Linux: all i915 defaults, frequency policy, DRRS, DMC, DC6"
+    echo "  3) Battery: 2 + DPST up to 10%, without the ring frequency table"
+    echo "  4) Choose one by one"
+    while [ -z "$PRESET" ]; do
+      ask "Number" 1
+      case "$ANSWER" in 1) PRESET=basic ;; 2) PRESET=linux ;; 3) PRESET=battery ;; 4) PRESET=custom ;; esac
+    done
+    echo
+  fi
+  if [ "$PRESET" = custom ]; then
+    default=n; [ "$BRANCH" = personal ] && default=y
+    # The questions read the terminal, so the table comes through another descriptor
+    while IFS='|' read -r name bit off prop tested text <&3; do
+      if yes_no "$text$(mark "$tested")" "$default"; then turn_on "$name"; fi
+    done 3<<EOF
+$BITS
+EOF
+    while IFS='|' read -r name tested text <&3; do
+      case "$name" in
+        drrsbat) if [ "$BRANCH" != master ] || ! has drrs; then continue; fi ;;
+      esac
+      default=n; [ "$name" = s4 ] && [ "$BRANCH" = personal ] && default=y
+      if yes_no "$text$(mark "$tested")" "$default"; then
+        case "$name" in
+          dpst)
+            while :; do ask "  Level (1-4)" 1; case "$ANSWER" in [1-4]) break ;; esac; done
+            turn_on "dpst=$ANSWER" ;;
+          fixed)
+            while :; do ask "  MHz (337/450/540)" 337; case "$ANSWER" in 337|450|540) break ;; esac; done
+            turn_on "fixed=$ANSWER" ;;
+          *) turn_on "$name" ;;
+        esac
+      fi
+    done 3<<EOF
+$EXTRAS
+EOF
+    echo
+  else
+    preset "$PRESET"
+    [ "$BRANCH" = personal ] && add s4
+  fi
+  if [ "$DEBUG" = 0 ] && yes_no "Add the diagnostics? (Debug builds only)" n; then DEBUG=1; fi
+  if [ "$HAVE_MERGE" = 0 ]; then
+    current="$(running_args)"
+    if [ -n "$current" ]; then
+      echo; echo "Current boot-args: $current"
+      if yes_no "Show the merged result, too?" y; then MERGE="$current"; HAVE_MERGE=1; fi
+    fi
+  fi
+}
+
+need() { [ $# -ge 2 ] || fail "$1 needs a value"; }
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -b|--branch) need "$@"
+      case "$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')" in
+        master|main|experimental) BRANCH=master ;;
+        personal*) BRANCH=personal ;;
+        *) fail "--branch master, personal" ;;
+      esac; shift 2 ;;
+    -p|--preset) need "$@"; PRESET="$2"; MODE=direct; shift 2 ;;
+    --on) need "$@"; ON="$ON,$2"; MODE=direct; shift 2 ;;
+    --off) need "$@"; OFF="$OFF,$2"; MODE=direct; shift 2 ;;
+    -d|--debug) DEBUG=1; shift ;;
+    --merge) need "$@"; MERGE="$2"; HAVE_MERGE=1; shift 2 ;;
+    -e|--explain) MODE=explain; shift
+      # Whatever follows is the boot-args, which can start with a dash themselves
+      if [ -n "${1:-}" ]; then EXPLAIN="$1"; shift; fi ;;
+    -l|--list) MODE=list; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) fail "unknown option: $1 (--help)" ;;
+  esac
+done
+
+case "$MODE" in
+  list) list; exit 0 ;;
+  explain) explain "${EXPLAIN:-$(running_args)}"; exit 0 ;;
+  ask) wizard ;;
+  direct)
+    [ -n "$BRANCH" ] || fail "add --branch master or --branch personal"
+    if [ -n "$PRESET" ]; then preset "$PRESET"
+    elif [ "$BRANCH" = personal ]; then
+      # Without a preset start from what the branch does by itself
+      for name in $(printf '%s\n' "$BITS" | cut -d'|' -f1); do add "$name"; done
+    fi
+    [ "$BRANCH" = personal ] && add s4
+    set -f
+    for word in $(printf '%s' "$ON" | tr ',' ' '); do turn_on "$word"; done
+    for word in $(printf '%s' "$OFF" | tr ',' ' '); do turn_off "$word"; done
+    set +f ;;
+esac
+if has drrsbat && [ "$BRANCH" = personal ]; then fail "drrsbat exists on master only"; fi
+result
