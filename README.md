@@ -178,7 +178,7 @@ From a checkout:
 | `igfxpwr=MASK` | `igfxpwr` property on IGPU, or the named properties below | Power options of KBL, CFL and CML, see the table below |
 | `igfxfbc=1` | `igfxfbc` property on IGPU | Force FBC. Safety and memory checks only log and no longer turn it off |
 | `igfxfbc=2` | `igfxfbc` property on IGPU | Force FBC and dynamic FBC. Dynamic FBC has panicked in earlier testing |
-| `-igfxdynfbc` | `enable-dynamic-fbc` property on IGPU | With `igfxpwr=2`, also request dynamic FBC |
+| `-igfxdynfbc` | `enable-dynamic-fbc` property on IGPU | With `igfxpwr=2`, also request dynamic FBC. Works on one Comet Lake laptop with a DVMT of 96 MB; it has panicked in earlier testing |
 | `-igfxfbctimerguard` | `enable-fbc-timer-guard` property on IGPU | Guard the native FBC timer (CFL framebuffer of macOS 15.8.2, 24H232) |
 | `-igfxpmlifecycle` | `enable-pm-lifecycle` property on IGPU | Track controller power states and supervise FBC (same framebuffer) |
 | `igfxrpsc=2`-`6` | `rps-control` property on IGPU | Additional RPS control modes. `2` always boosts to the maximum, `3` only measures (DEBUG binaries), `5` and `6` follow AC/battery and temperature limits |
@@ -209,7 +209,7 @@ Add the values to combine them: `igfxpwr=107522` (`2+1024+8192+32768+65536`) tur
 | Value | DeviceProperties | Description |
 |---	|---	|---	|
 | `1` | `enable-power-diagnose` | Observe power states, change nothing (DEBUG binaries) |
-| `2` | `enable-fbc` | Frame buffer compression |
+| `2` | `enable-fbc` | Frame buffer compression. Stays off when the DVMT set in the BIOS is too small, see below |
 | `4` | `enable-dynamic-cdclk` | Dynamic CDCLK as in Linux: the slowest display clock that can feed the mode, 675 MHz with an external display. **Not tested on hardware.** See "Display clock" in `Manual/IntelPowerExperiments.md`. `-igfxnocdclk` or `disable-dynamic-cdclk` turns it off |
 | `8` | `enable-epp-boost` | Let the CPU HWP EPP steer the RPS boost |
 | `16` | `disable-psr` | Turn PSR off |
@@ -231,6 +231,14 @@ Add the values to combine them: `igfxpwr=107522` (`2+1024+8192+32768+65536`) tur
 | `1048576` | `enable-rps-defaults` | i915 video frequency and RP idle hysteresis (needs no Apple GuC) |
 | `2097152` | `enable-gpgpu-tlb-workaround` | i915 WaIncreaseDefaultTLBEntries, for compute performance |
 | `4194304` | `enable-efficient-frequency` | With `igfxrpsc=6`: base frequency from the pcode instead of 300 MHz |
+
+DVMT that FBC and dynamic FBC need with a framebuffer of 57 MB stolen memory such as `0x3E9B0000`, from the check of Apple's driver. The values change with `framebuffer-stolenmem` and `framebuffer-fbmem`.
+
+| HiDPI mode | Rendered | Needed | DVMT |
+|---	|---	|---	|---	|
+| 1280x720 | 2560x1440 | 81 MB | 96 MB |
+| 1600x900 | 3200x1800 | 88 MB | 96 MB |
+| 1920x1080 | 3840x2160 | 98 MB | 128 MB |
 
 The `enable-*`, `disable-*`, `limit-*`, `report-*` and `force-*` properties are on for any non-zero value. Numeric properties (`igfxpwr`, `igfxfbc`, `rps-control`, `gt-floor-freq`, `cdclk-freq`, `dpst-level`, `dc6config`, `hibernate-display-cycle-delay`) need 4 bytes of little-endian Data. A boot argument wins over the property of the same setting.
 
