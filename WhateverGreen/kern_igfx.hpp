@@ -1689,6 +1689,12 @@ private:
 		// The ratio may go below Apple's request only when a measured load or an idle GT backs it
 		static constexpr unsigned GovernorStrict = 1U << 8;
 		bool governorStrict {false};
+		// -igfxflipboost: the policy's top ratio while the next frame of an animation is late and the GPU was busy
+		static constexpr uint32_t FlipBoostLoad = 750;
+		bool flipBoost {false}, governorBusy {false};
+		uint32_t governorTop {0}, flipBoosts {0};
+		uint64_t boostedFlip {0};
+		FlipTracker animation;
 		// Apple's last requested ratio, for the DEBUG report
 		[[maybe_unused]] uint32_t appleRatio {0};
 		uint64_t policyAt {0}, previousBusySample {0};
@@ -2001,9 +2007,12 @@ private:
 		/**
 		 *  A page flip starts. PanelDRRS hooks the same function and calls this from there when it is on.
 		 */
-		void flipped() {
-			if (flips)
-				__atomic_store_n(&lastFlip, mach_absolute_time(), __ATOMIC_RELEASE);
+		void flipped(const void *framebuffer) {
+			if (!flips)
+				return;
+			const uint64_t now = mach_absolute_time();
+			animation.flip(now, framebuffer);
+			__atomic_store_n(&lastFlip, now, __ATOMIC_RELEASE);
 		}
 		
 		// MARK: Patch Submodule IMP

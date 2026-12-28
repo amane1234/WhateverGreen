@@ -23,6 +23,7 @@ rpe|4194304|-igfxnorpe|disable-efficient-frequency|n|Efficient frequency of the 
 
 # name | tested | description
 EXTRAS='governor|n|GPU frequency policy of Linux, favours page flips (igfxrpsc=6)
+flipboost|n|GPU boost for a late animation frame, turns on governor (-igfxflipboost)
 drrs|y|DRRS: lower refresh rate while the screen is still
 drrsbat|n|DRRS on battery only (master only)
 drrsforce|n|DRRS even if the firmware (VBT) does not declare it, may flicker (master only)
@@ -84,6 +85,7 @@ turn_on() {
   esac
   add "$name"
   case "$name" in drrsbat|drrsforce) add drrs ;; esac
+  [ "$name" = flipboost ] && { add governor; add rpe; }
   [ "$name" = governor ] && add rpe
   [ "$name" = dynfbc ] && add fbc
   return 0
@@ -92,7 +94,7 @@ turn_on() {
 turn_off() {
   known "$1" || fail "unknown feature: $1 (--list)"
   del "$1"
-  case "$1" in dpst) DPST=0 ;; fixed) FIXED=0 ;; drrs) del drrsbat; del drrsforce ;; fbc) del dynfbc ;; esac
+  case "$1" in dpst) DPST=0 ;; fixed) FIXED=0 ;; drrs) del drrsbat; del drrsforce ;; fbc) del dynfbc ;; governor) del flipboost ;; esac
 }
 
 preset() {
@@ -176,6 +178,7 @@ EOF
   MASK=$((MASK | KEEP))
   if [ "$MASK" -gt 0 ]; then arg "igfxpwr=$MASK"; property igfxpwr "$MASK"; fi
   if has governor; then arg igfxrpsc=6; property rps-control 6; fi
+  if has flipboost; then arg -igfxflipboost; property enable-flip-boost 1; fi
   if has fixed; then arg "igfxcdclk=$FIXED"; property cdclk-freq "$FIXED"; fi
   if has drrs; then arg -igfxdrrs; property enable-drrs 1; fi
   if has drrsbat; then arg -igfxdrrsbat; property drrs-battery-only 1; fi
@@ -197,7 +200,7 @@ EOF
 # Boot-args this script sets, which a merge replaces
 managed() {
   case "$1" in
-    igfxpwr=*|igfxrpsc=*|igfxcdclk=*|igfxdpst=*|dc6config=*|-igfxdrrs|-igfxdrrsbat|-igfxdrrsforce|-igfxdmc|-igfxs4cycle|-igfxnos4fix|-igfxpmlifecycle|-igfxdynfbc|-igfxfbctimerguard) return 0 ;;
+    igfxpwr=*|igfxrpsc=*|igfxcdclk=*|igfxdpst=*|dc6config=*|-igfxdrrs|-igfxdrrsbat|-igfxdrrsforce|-igfxdmc|-igfxs4cycle|-igfxnos4fix|-igfxpmlifecycle|-igfxdynfbc|-igfxfbctimerguard|-igfxflipboost) return 0 ;;
   esac
   printf '%s\n' "$BITS" | cut -d'|' -f3 | grep -qx -- "$1"
 }
@@ -389,6 +392,7 @@ EOF
       -igfxnos4fix) echo "$word: turns the hibernation fix off (Personal)" ;;
       -igfxnodiag) echo "$word: turns the diagnostics of Debug builds off" ;;
       -igfxnointeractive) echo "$word: does not favour page flips" ;;
+      -igfxflipboost) echo "$word: GPU boost for a late animation frame, with igfxrpsc=6" ;;
       *) found=0 ;;
     esac
     [ "$found" = 1 ] && continue
@@ -440,6 +444,7 @@ EOF
     while IFS='|' read -r name tested text <&3; do
       case "$name" in
         drrsbat|drrsforce) if [ "$BRANCH" != master ] || ! has drrs; then continue; fi ;;
+        flipboost) if ! has governor; then continue; fi ;;
       esac
       default=n; [ "$name" = s4 ] && [ "$BRANCH" = personal ] && default=y
       if yes_no "$text$(mark "$tested")" "$default"; then

@@ -241,7 +241,66 @@ static void testStepsDouble() {
 	}
 }
 
+static FlipTracker tracker() {
+	FlipTracker t;
+	t.minPeriod = 8000;
+	t.maxPeriod = 22000;
+	return t;
+}
+
+// Times in us: flips every `gap`, returns the time of the last one
+static uint64_t animate(FlipTracker &t, uint64_t now, uint64_t gap, int flips, const void *fb) {
+	for (int i = 0; i < flips; ++i)
+		t.flip(now += gap, fb);
+	return now;
+}
+
+static void testFlipTracker() {
+	const int a = 0, b = 0;
+	{
+		auto t = tracker();
+		auto now = animate(t, 1000, 16667, FlipTracker::Steady, &a);
+		CHECK(!t.late(now + 33333), "one interval short of an animation");
+		now = animate(t, now, 16667, 1, &a);
+		CHECK(!t.late(now + 16667), "a frame on time is not late");
+		CHECK(t.late(now + 25001) && t.late(now + 60000), "a missing frame is late");
+		CHECK(!t.late(now + 70000), "after 4 periods the animation has ended");
+		t.flip(now += 33333, &a);
+		CHECK(t.lateFrames == 1 && !t.late(now + 33333), "a late flip counts and restarts the animation");
+	}
+	{
+		auto t = tracker();
+		auto now = animate(t, 1000, 8333, 20, &a);
+		t.flip(now += 16667, &a);
+		CHECK(t.lateFrames == 1, "a missed frame at 120 Hz is late, not a new period");
+	}
+	for (uint64_t gap : {33333ULL, 41667ULL, 4000ULL}) {
+		auto t = tracker();
+		const auto now = animate(t, 1000, gap, 40, &a);
+		CHECK(!t.late(now + gap * 2) && !t.lateFrames, "gap %llu must not be an animation", static_cast<unsigned long long>(gap));
+	}
+	{
+		// 24 fps on 60 Hz
+		auto t = tracker();
+		uint64_t now = 1000;
+		for (int i = 0; i < 40; ++i) {
+			t.flip(now += i & 1 ? 33333 : 50000, &a);
+			CHECK(!t.late(now + 30000), "3:2 pulldown is never steady");
+		}
+	}
+	{
+		auto t = tracker();
+		uint64_t now = 1000;
+		for (int i = 0; i < 40; ++i) {
+			t.flip(now += 16667, &a);
+			t.flip(now + 8000, &b);
+		}
+		CHECK(!t.late(now + 40000) && !t.lateFrames, "two displays are not one animation");
+	}
+}
+
 int main() {
+	testFlipTracker();
 	testInteractive();
 	testStepsDouble();
 	testEfficientRatio();

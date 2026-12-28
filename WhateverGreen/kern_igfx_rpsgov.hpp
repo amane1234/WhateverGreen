@@ -11,6 +11,53 @@
 #ifndef kern_igfx_rpsgov_hpp
 #define kern_igfx_rpsgov_hpp
 
+/**
+ *  Page flips of one steady animation, and whether its next frame is late (-igfxflipboost). i915 boosts for a frame that
+ *  is not ready at the vblank; here only the flips are seen, so a frame is late 1.5 to 4 periods after the last one.
+ *  30 and 24 fps content never counts as steady. One thread feeds flip(), others only call late().
+ */
+struct FlipTracker {
+	// Intervals in a row, each within 15% of their running average, that make an animation
+	static constexpr uint32_t Steady = 8;
+	// Absolute time units, set once: the periods that count (8 to 22 ms, 48 to 120 Hz)
+	uint64_t minPeriod {0}, maxPeriod {0};
+	// shortcut: one animation at a time, two displays that flip together are never steady. Track each framebuffer if wanted
+	const void *source {nullptr};
+	uint64_t last {0}, period {0};
+	uint32_t streak {0}, lateFrames {0};
+
+	static bool overdue(uint64_t gap, uint64_t p) { return gap * 2 >= p * 3 && gap <= p * 4; }
+
+	void flip(uint64_t now, const void *framebuffer) {
+		const uint64_t gap = framebuffer == source && last && now > last ? now - last : 0;
+		uint64_t p = period;
+		uint32_t n = streak;
+		if (n >= Steady && overdue(gap, p)) {
+			__atomic_fetch_add(&lateFrames, 1U, __ATOMIC_RELAXED);
+			n = 0;
+		} else if (gap < minPeriod || gap > maxPeriod) {
+			n = 0;
+		} else if (n && gap * 100 >= p * 85 && gap * 100 <= p * 115) {
+			p = (p * 7 + gap) / 8;
+			if (n < Steady) ++n;
+		} else {
+			p = gap;
+			n = 1;
+		}
+		source = framebuffer;
+		__atomic_store_n(&period, p, __ATOMIC_RELAXED);
+		__atomic_store_n(&last, now, __ATOMIC_RELAXED);
+		__atomic_store_n(&streak, n, __ATOMIC_RELEASE);
+	}
+
+	bool late(uint64_t now) const {
+		if (__atomic_load_n(&streak, __ATOMIC_ACQUIRE) < Steady)
+			return false;
+		const uint64_t previous = __atomic_load_n(&last, __ATOMIC_RELAXED);
+		return now > previous && overdue(now - previous, __atomic_load_n(&period, __ATOMIC_RELAXED));
+	}
+};
+
 struct RPSGovernor {
 	// i915 power zones (rps->power.mode)
 	enum Power : uint8_t { LowPower, Between, HighPower };

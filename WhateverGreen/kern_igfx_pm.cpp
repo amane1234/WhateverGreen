@@ -216,6 +216,10 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 		flips = !checkKernelArgument("-igfxnointeractive") &&
 			!(info->videoBuiltin && propertyOn(info->videoBuiltin, "disable-rps-interactive"));
 		nanoseconds_to_absolutetime(2 * 16666667ULL, &flipTime);
+		nanoseconds_to_absolutetime(8000000ULL, &animation.minPeriod);
+		nanoseconds_to_absolutetime(22000000ULL, &animation.maxPeriod);
+		flipBoost = flips && (checkKernelArgument("-igfxflipboost") ||
+			(info->videoBuiltin && propertyOn(info->videoBuiltin, "enable-flip-boost")));
 	}
 	// Modes 5 and 6 share the AC/battery and thermal ceiling
 	if (mode >= 5) {
@@ -808,7 +812,7 @@ void IGFX::RPSControlPatch::trackCounter(uint32_t ticks, uint64_t now) {
 
 IOReturn IGFX::RPSControlPatch::wrapPerformFlip(void *framebuffer, void *transaction, unsigned long long id, void *params) {
 	auto &self = callbackIGFX->modRPSControlPatch;
-	self.flipped();
+	self.flipped(framebuffer);
 	return self.orgPerformFlip(framebuffer, transaction, id, params);
 }
 
@@ -828,6 +832,7 @@ unsigned IGFX::RPSControlPatch::hardwareBusy(uint64_t now, uint32_t heldMask) {
 		governorRatio = 0;
 		governorAt = 0;
 		governorStrict = false;
+		governorBusy = false;
 		busyRc6 = 0;
 		busyRc6At = 0;
 	}
@@ -946,6 +951,10 @@ unsigned IGFX::RPSControlPatch::hardwareBusy(uint64_t now, uint32_t heldMask) {
 					efficient && (known & RatioKnown) ? max(known & 0xFFU, rpn) : 0);
 				governorStrict = load != UINT32_MAX || governor.parked;
 				governorAt = now;
+				governorTop = top;
+				// An upper bound says nothing about a busy GPU: keep the last measurement unless the GT idled
+				if (load != UINT32_MAX || governor.parked)
+					governorBusy = !governor.parked && load >= FlipBoostLoad;
 			} else {
 				governorRatio = 0;
 			}
@@ -968,9 +977,19 @@ unsigned IGFX::RPSControlPatch::hardwareBusy(uint64_t now, uint32_t heldMask) {
 	const bool fresh = lastHeldSample && now >= lastHeldSample && now - lastHeldSample <= (mode == 5 ? 2 : 3) * busySamplePeriod;
 	unsigned boost = fresh ? (mode == 5 ? measuredTier : static_cast<unsigned>(now < busyUntil)) : 0;
 	// Mode 6 returns the governor's ratio while it is recent; idle samples keep it current between holds
-	if (mode == 6)
+	if (mode == 6) {
 		boost = governorRatio && governorAt && now >= governorAt && now - governorAt <= 10 * busySamplePeriod ?
 			governorRatio | (governorStrict ? GovernorStrict : 0U) : 0;
+		// Without GovernorStrict the top ratio only raises Apple's request
+		if (boost && flipBoost && governorBusy && animation.late(now)) {
+			boost = governorTop;
+			const uint64_t flip = __atomic_load_n(&animation.last, __ATOMIC_RELAXED);
+			if (flip != boostedFlip) {
+				boostedFlip = flip;
+				__atomic_fetch_add(&flipBoosts, 1U, __ATOMIC_RELAXED);
+			}
+		}
+	}
 	__atomic_fetch_and(&rc6Sampler, ~1U, __ATOMIC_RELEASE);
 	return boost;
 }
@@ -1218,6 +1237,8 @@ void IGFX::RPSControlPatch::reportEvent(const Event &event) {
 				__atomic_load_n(&governor.parked, __ATOMIC_RELAXED) ? "parked (GT idle)" : zones[zone < 3 ? zone : 0]);
 			publish("weg-rps-gov-strict", static_cast<uint32_t>(__atomic_load_n(&governorStrict, __ATOMIC_RELAXED)));
 			publish("weg-rps-gov-interactive", !flips ? "off" : __atomic_load_n(&governor.interactive, __ATOMIC_RELAXED) ? "page flips" : "no page flips");
+			publish("weg-rps-late-frames", __atomic_load_n(&animation.lateFrames, __ATOMIC_RELAXED));
+			publish("weg-rps-flip-boosts", __atomic_load_n(&flipBoosts, __ATOMIC_RELAXED));
 			publish("weg-rps-apple-mhz", __atomic_load_n(&appleRatio, __ATOMIC_RELAXED) * 50);
 		}
 		else if (mode == 3) {
@@ -3334,7 +3355,7 @@ void IGFX::PanelDRRS::registerWritten(void *, uint32_t, uint32_t) {
 
 IOReturn IGFX::PanelDRRS::wrapPerformFlip(void *framebuffer, void *transaction, unsigned long long id, void *params) {
 	auto &self = callbackIGFX->modPanelDRRS;
-	callbackIGFX->modRPSControlPatch.flipped();
+	callbackIGFX->modRPSControlPatch.flipped(framebuffer);
 	self.screenUpdate(framebuffer);
 	return self.orgPerformFlip(framebuffer, transaction, id, params);
 }
