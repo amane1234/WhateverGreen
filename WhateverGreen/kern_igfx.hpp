@@ -496,9 +496,55 @@ private:
 	mach_vm_address_t orgLoadFirmware {};
 
 	/**
+	 *  IGScheduler4::systemWillSleep and systemDidWake, to find their vtable slots
+	 */
+	mach_vm_address_t schedulerWillSleep {}, schedulerDidWake {};
+
+	/**
 	 *  Original IGHardwareGuC::initSchedControl function
 	 */
 	mach_vm_address_t orgInitSchedControl {};
+
+	/**
+	 *  IGHardwareGuC::hostToGuCAction, not routed
+	 */
+	mach_vm_address_t orgHostToGuCAction {};
+
+	/**
+	 *  IntelAccelerator::SafeForceWake, not routed
+	 */
+	mach_vm_address_t orgSafeForceWake {};
+
+	/**
+	 *  What i915 4.19 does around GuC and Apple does not. gucMMIO is the register window of the accelerator,
+	 *  set once the firmware runs.
+	 */
+	uint8_t *gucMMIO {nullptr};
+	mach_vm_address_t orgCommitIntoGPUPageTable {}, orgReleaseFromGPUPageTable {}, orgGuCToHostInterrupt {};
+	static uint32_t wrapCommitIntoGPUPageTable(void *that);
+	static uint32_t wrapReleaseFromGPUPageTable(void *that);
+	static void wrapGuCToHostInterrupt(void *that, void *source, int count);
+	static void invalidateGuCTLB();
+
+	/**
+	 *  Buffer type bit patched into the allocation of a context image, to tell it from the other buffers.
+	 *  The page GuC shares with the driver is put in front of it once both context patches are applied.
+	 */
+	static constexpr uint32_t GuCContextBuffer = 0x80000000;
+	bool gucContextPage {false};
+
+#ifdef DEBUG
+	/**
+	 *  Snapshots of the GuC state written to a file, to see where a boot with igfxfw=1 hangs.
+	 *  The address is IGSharedMappedBuffer::getVirtualAddress.
+	 */
+	mach_vm_address_t orgGetVirtualAddress {};
+	void *gucProbeObject {nullptr};
+	void *gucProbeCall {nullptr};
+	uint32_t gucForceWakeStatus {0};
+	static void probeGuC(void *, void *);
+	static void scheduleGuCProbe(uint32_t seconds);
+#endif
 
 	/**
 	 *  Original IGSharedMappedBuffer::withOptions function
@@ -3588,7 +3634,7 @@ private:
 	 *  @param address kinfo load address
 	 *  @param size    kinfo memory size
 	 */
-	void loadIGScheduler4Patches(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size);
+	bool loadIGScheduler4Patches(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size);
 
 	/**
 	 *  Enable framebuffer debugging
