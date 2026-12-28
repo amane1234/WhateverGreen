@@ -2606,6 +2606,18 @@ static struct {
 	uint32_t count, busy, request;
 } gucNotify;
 
+// With the screen off the framebuffer enters DC6 and turns all GPU interrupts off once the accelerator's dpsm timer
+// finds IGScheduler::isGpuIdle, until dpsmKickTimer reports work. isGpuIdle of IGScheduler4 reads what Apple's GuC
+// writes, and its submissions report nothing. Report each as the host scheduler does, and call the GPU idle as
+// i915 intel_engine_is_idle does
+static struct {
+	mach_vm_address_t original, kick; // both or neither
+	uint32_t pushing;
+	uint64_t lastPush; // mach time
+	// Answers, busy and idle, of Apple's isGpuIdle and of the one used
+	uint32_t apple[2], ours[2];
+} gucIdle;
+
 // Only one call is ever queued or running
 static void gucNotifyKick() {
 	if (!__atomic_exchange_n(&gucNotify.pending, 1, __ATOMIC_ACQ_REL))
@@ -2659,6 +2671,14 @@ static void gucNotifyTick(thread_call_param_t, thread_call_param_t) {
 		thread_call_enter_delayed(gucNotify.call, deadline);
 		return;
 	}
+#ifdef DEBUG
+	if (gucIdle.original) {
+		char text[96];
+		snprintf(text, sizeof(text), "apple busy %u idle %u, used busy %u idle %u", gucIdle.apple[0], gucIdle.apple[1],
+			gucIdle.ours[0], gucIdle.ours[1]);
+		static_cast<IOService *>(accelerator)->setProperty("weg-guc-idle", text);
+	}
+#endif
 	gucNotify.time = 0;
 	__atomic_store_n(&gucNotify.pending, 0, __ATOMIC_RELEASE);
 	// A submission in between saw the call still pending
@@ -2667,7 +2687,52 @@ static void gucNotifyTick(thread_call_param_t, thread_call_param_t) {
 }
 
 static bool gucPush(void *that, void *context, uint32_t tail, uint32_t unused, bool stamped, bool flag) {
-	return reinterpret_cast<bool (*)(void *, void *, uint32_t, uint32_t, bool, bool)>(gucRecovery.push)(that, context, tail, unused, stamped, flag);
+	auto push = reinterpret_cast<bool (*)(void *, void *, uint32_t, uint32_t, bool, bool)>(gucRecovery.push);
+	if (!gucIdle.kick)
+		return push(that, context, tail, unused, stamped, flag);
+	__atomic_fetch_add(&gucIdle.pushing, 1, __ATOMIC_ACQ_REL);
+	// Before the GPU can finish the work, so that its interrupt is on by then
+	reinterpret_cast<void (*)(void *)>(gucIdle.kick)(getMember<void *>(that, 0x10));
+	bool r = push(that, context, tail, unused, stamped, flag);
+	__atomic_store_n(&gucIdle.lastPush, mach_absolute_time(), __ATOMIC_RELEASE);
+	__atomic_fetch_sub(&gucIdle.pushing, 1, __ATOMIC_ACQ_REL);
+	return r;
+}
+
+// Every submitted stamp written and every ring stopped
+static bool gucEnginesIdle(void *accelerator) {
+	bool idle = true;
+	IOSimpleLockLock(gucRecovery.lock);
+	for (uint32_t i = gucOldestSubmission(); i < gucRecovery.submissions && idle; i++)
+		idle = !gucUnfinished(accelerator, gucRecovery.log[i % arrsize(gucRecovery.log)]);
+	IOSimpleLockUnlock(gucRecovery.lock);
+	if (!idle)
+		return false;
+
+	auto mmio = getMember<uint8_t *>(accelerator, 0x11F8);
+	auto read = [mmio](uint32_t reg) { return *reinterpret_cast<volatile uint32_t *>(mmio + reg); };
+	auto forceWake = reinterpret_cast<void (*)(void *, bool, uint32_t)>(gucRecovery.forceWake);
+	forceWake(accelerator, true, 7);
+	// As ring_is_idle of i915: HEAD caught up with TAIL, and MODE_IDLE in MI_MODE
+	for (size_t i = 0; i < arrsize(GuCRingIMR) && idle; i++) {
+		uint32_t ring = GuCRingIMR[i] - 0xA8;
+		idle = (read(ring + 0x34) & 0x1FFFFC) == (read(ring + 0x30) & 0x1FFFF8) && (read(ring + 0x9C) & 0x200);
+	}
+	forceWake(accelerator, false, 7);
+	return idle;
+}
+
+static bool wrapGuCIsGpuIdle(void *that) {
+	bool apple = reinterpret_cast<bool (*)(void *)>(gucIdle.original)(that);
+	bool idle = !__atomic_load_n(&gucIdle.pushing, __ATOMIC_ACQUIRE);
+	if (idle) {
+		uint64_t since = 0;
+		absolutetime_to_nanoseconds(mach_absolute_time() - __atomic_load_n(&gucIdle.lastPush, __ATOMIC_ACQUIRE), &since);
+		idle = since > 50 * NSEC_PER_MSEC && gucEnginesIdle(getMember<void *>(that, 0x10));
+	}
+	gucIdle.apple[apple]++;
+	gucIdle.ours[idle]++;
+	return idle;
 }
 
 static bool wrapGuCPush(void *that, void *context, uint32_t tail, uint32_t unused, bool stamped, bool flag) {
@@ -3214,6 +3279,8 @@ bool IGFX::wrapLoadFirmware(IOService *that) {
 				vtable[i] = reinterpret_cast<mach_vm_address_t>(wrapGuCActiveContexts);
 			else if (vtable[i] == gucRecovery.processReset)
 				vtable[i] = reinterpret_cast<mach_vm_address_t>(wrapGuCProcessReset);
+			else if (gucIdle.original && vtable[i] == gucIdle.original)
+				vtable[i] = reinterpret_cast<mach_vm_address_t>(wrapGuCIsGpuIdle);
 		}
 		MachInfo::setKernelWriting(false, KernelPatcher::kernelWriteLock);
 	}
@@ -3557,6 +3624,15 @@ bool IGFX::loadIGScheduler4Patches(KernelPatcher &patcher, size_t index, mach_vm
 							g.processReset = processReset;
 							// Rides on the push hook, so on the same condition
 							gucNotify.call = thread_call_allocate(gucNotifyTick, nullptr);
+							// So does the idle test: without it the screen off does not reach DC6
+							auto gpuIdle = solve("__ZNK12IGScheduler49isGpuIdleEv");
+							auto dpsmKick = solve("__ZN16IntelAccelerator13dpsmKickTimerEv");
+							if (gpuIdle && dpsmKick) {
+								gucIdle.original = gpuIdle;
+								gucIdle.kick = dpsmKick;
+							} else {
+								SYSLOG("igfx", "no GPU idle test for GuC");
+							}
 							// Without it a hang resets the whole GPU
 							KernelPatcher::RouteRequest resetRequest {"__ZN20IGHardwareRingBuffer19resetGraphicsEngineEP17IGHardwareContext", wrapGuCResetEngine, g.resetEngine};
 							if (!patcher.routeMultiple(index, &resetRequest, 1, address, size)) {
