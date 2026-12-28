@@ -25,11 +25,14 @@ rpe|4194304|-igfxnorpe|disable-efficient-frequency|n|Efficient frequency of the 
 EXTRAS='governor|n|GPU frequency policy of Linux, favours page flips (igfxrpsc=6)
 drrs|y|DRRS: lower refresh rate while the screen is still
 drrsbat|n|DRRS on battery only (master only)
+drrsforce|n|DRRS even if the firmware (VBT) does not declare it, may flicker (master only)
 dpst|l|DPST: content adaptive backlight. 1 measures only, 2/3/4 up to 10/20/30%
 dmc|y|Load the DMC firmware for DC5/DC6 (needs the firmware file)
 dc6|y|dc6config=1: leave DC6 to the hardware
 s4|n|Fix for a black screen after hibernation (-igfxs4cycle)
-fixed|y|Fixed CDCLK 337, 450 or 540 instead of the dynamic one'
+fixed|y|Fixed CDCLK 337, 450 or 540 instead of the dynamic one
+lifecycle|n|Check and restart FBC after every wake, for glitches after sleep (macOS 15.8.2 CFL driver only, -igfxpmlifecycle)
+dynfbc|n|Dynamic FBC, turns on fbc and the FBC timer guard too. Has panicked in earlier testing (-igfxdynfbc)'
 
 BRANCH=""; PRESET=""; ON=""; OFF=""; DEBUG=0; MERGE=""; HAVE_MERGE=0; MODE=ask; EXPLAIN=""
 SELECTED=" "; DPST=0; FIXED=0; MASK=0; KEEP=0; REPLACED=""
@@ -80,15 +83,16 @@ turn_on() {
     *) [ -z "$value" ] || fail "$name=$value" ;;
   esac
   add "$name"
-  [ "$name" = drrsbat ] && add drrs
+  case "$name" in drrsbat|drrsforce) add drrs ;; esac
   [ "$name" = governor ] && add rpe
+  [ "$name" = dynfbc ] && add fbc
   return 0
 }
 
 turn_off() {
   known "$1" || fail "unknown feature: $1 (--list)"
   del "$1"
-  case "$1" in dpst) DPST=0 ;; fixed) FIXED=0 ;; drrs) del drrsbat ;; esac
+  case "$1" in dpst) DPST=0 ;; fixed) FIXED=0 ;; drrs) del drrsbat; del drrsforce ;; fbc) del dynfbc ;; esac
 }
 
 preset() {
@@ -175,9 +179,16 @@ EOF
   if has fixed; then arg "igfxcdclk=$FIXED"; property cdclk-freq "$FIXED"; fi
   if has drrs; then arg -igfxdrrs; property enable-drrs 1; fi
   if has drrsbat; then arg -igfxdrrsbat; property drrs-battery-only 1; fi
+  if has drrsforce; then arg -igfxdrrsforce; property force-drrs 1; fi
   if has dpst; then arg "igfxdpst=$DPST"; property dpst-level "$DPST"; fi
   if has dmc; then arg -igfxdmc; property enable-dmc-load 1; fi
   if has dc6; then arg dc6config=1; property dc6config 1; fi
+  if has dynfbc; then
+    arg -igfxdynfbc; property enable-dynamic-fbc 1
+    # lifecycle has the guard built in
+    if ! has lifecycle; then arg -igfxfbctimerguard; property enable-fbc-timer-guard 1; fi
+  fi
+  if has lifecycle; then arg -igfxpmlifecycle; property enable-pm-lifecycle 1; fi
   if has s4 && [ "$BRANCH" = master ]; then arg -igfxs4cycle; property enable-hibernate-display-cycle 1; fi
   if ! has s4 && [ "$BRANCH" = personal ]; then arg -igfxnos4fix; fi
   return 0
@@ -186,7 +197,7 @@ EOF
 # Boot-args this script sets, which a merge replaces
 managed() {
   case "$1" in
-    igfxpwr=*|igfxrpsc=*|igfxcdclk=*|igfxdpst=*|dc6config=*|-igfxdrrs|-igfxdrrsbat|-igfxdmc|-igfxs4cycle|-igfxnos4fix) return 0 ;;
+    igfxpwr=*|igfxrpsc=*|igfxcdclk=*|igfxdpst=*|dc6config=*|-igfxdrrs|-igfxdrrsbat|-igfxdrrsforce|-igfxdmc|-igfxs4cycle|-igfxnos4fix|-igfxpmlifecycle|-igfxdynfbc|-igfxfbctimerguard) return 0 ;;
   esac
   printf '%s\n' "$BITS" | cut -d'|' -f3 | grep -qx -- "$1"
 }
@@ -247,16 +258,23 @@ warnings() { # all boot-args of the result
   if has fixed; then
     warn "Fixed CDCLK: modes the clock cannot feed, such as 4K at 60 Hz, disappear."
   fi
-  if has drrs && [ "$BRANCH" = master ]; then
-    warn "DRRS on master needs a VBT that declares it. -igfxdrrsforce switches without it and may flicker."
+  if has drrs && ! has drrsforce && [ "$BRANCH" = master ]; then
+    warn "DRRS on master needs a VBT that declares it. If the rate never drops, try drrsforce, which may flicker."
   fi
   if has rpe && ! has governor && [ "$BRANCH" = master ]; then
     warn "The efficient frequency (rpe) does nothing without governor."
+  fi
+  if has dynfbc; then
+    warn "Dynamic FBC has panicked in earlier testing. Try it alone, with an EFI without it at hand."
+  fi
+  if has lifecycle && [ "$BRANCH" = master ] && ! has fbc; then
+    warn "lifecycle has no FBC to look after without fbc."
   fi
   case "$all" in *" igfxfw=2 "*) warn "With igfxfw=2 (Apple GuC) pg, rc6cfg and rps do not work." ;; esac
   if [ "$DEBUG" = 1 ]; then
     warn "The diagnostics (igfxpwr=1) work in Debug builds only: ioreg -lw0 | grep weg-"
   fi
+  warn "DeviceProperties already in config.plist are not looked at. Remove those of features you turn off."
   warn "Back up a working EFI to a USB drive first, and add one option per boot."
 }
 
@@ -297,16 +315,20 @@ result() {
 }
 
 explain() {
-  local args="$1" word name bit off prop tested text value rest found
+  local args="$1" word name bit off prop tested text value key rest found
   [ -n "$args" ] || fail "no boot-args to explain"
   echo "$args"; echo
   set -f
   for word in $args; do
-    found=1; value="${word#*=}"
+    found=1; value=""; key="$word"
     case "$word" in
-      igfxpwr=*)
-        value="$(number "$value")"
+      igfxpwr=*|igfxrpsc=*|igfxcdclk=*|igfxdpst=*|igfxfbc=*|igfxfw=*|igfxgtfloor=*|igfxs4cycledelay=*|dc6config=*)
+        value="$(number "${word#*=}")"
         if [ -z "$value" ]; then echo "$word: not a number"; continue; fi
+        key="${word%%=*}=$value" ;;
+    esac
+    case "$key" in
+      igfxpwr=*)
         rest="$value"; echo "$word"
         while IFS='|' read -r name bit off prop tested text; do
           if [ $((rest & bit)) -ne 0 ]; then
@@ -326,21 +348,38 @@ $(printf '%s\n' "$BITS" | awk -F'|' '{print $2"|"$2"|"$3"|"$4"|"$5"|"$6}')
 4096|4096|||n|Report the eDP link
 16384|16384|||n|Keep managing SAGV
 EOF
-        [ "$rest" -eq 0 ] || echo "    unknown bits: $rest"
+        [ "$rest" -eq 0 ] || echo "    unknown bits: $rest, so the driver ignores igfxpwr altogether"
         continue ;;
       igfxrpsc=6) echo "$word: GPU frequency policy of Linux, favours page flips" ;;
-      igfxrpsc=*) echo "$word: another GPU frequency mode (6 is that of Linux)" ;;
+      igfxrpsc=0) echo "$word: RPS control off" ;;
+      igfxrpsc=1) echo "$word: GPU boost under sustained load" ;;
+      igfxrpsc=2) echo "$word: GPU always boosts to its maximum" ;;
+      igfxrpsc=3) echo "$word: measures the GPU load only (Debug builds)" ;;
+      igfxrpsc=4) echo "$word: GPU boost on measured load" ;;
+      igfxrpsc=5) echo "$word: GPU boost on measured load, limited by battery and temperature" ;;
       igfxcdclk=0) echo "$word: display clock feature off" ;;
       igfxcdclk=1) echo "$word: dynamic CDCLK, the same as igfxpwr=4" ;;
       igfxcdclk=337|igfxcdclk=450|igfxcdclk=540) echo "$word: fixed display clock" ;;
+      igfxdpst=0) echo "$word: DPST off" ;;
       igfxdpst=1) echo "$word: DPST, measures only" ;;
       igfxdpst=[234]) echo "$word: DPST, up to $(((value - 1) * 10))% less backlight" ;;
+      igfxfbc=0) echo "$word: FBC not forced" ;;
       igfxfbc=1) echo "$word: FBC forced, safety checks only log" ;;
       igfxfbc=2) echo "$word: FBC and dynamic FBC forced (has panicked)" ;;
       igfxfw=2) echo "$word: Apple GuC; pg, rc6cfg and rps do not work" ;;
       dc6config=1) echo "$word: DC6 left to the hardware" ;;
       dc6config=3) echo "$word: Apple's default, the same as none" ;;
-      dc6config=*) echo "$word: DC6 setting of Apple's driver" ;;
+      dc6config=0|dc6config=2) echo "$word: DC6 setting of Apple's driver" ;;
+      igfxgtfloor=0) echo "$word: minimum GPU frequency not changed" ;;
+      igfxgtfloor=*) echo "$word: lowers the minimum GPU frequency requested with Apple GuC (igfxfw=2)" ;;
+      igfxs4cycledelay=*) echo "$word: wait of the hibernation fix in milliseconds, at most 30000" ;;
+      igfxrpsc=*|igfxcdclk=*|igfxdpst=*|igfxfbc=*|dc6config=*) echo "$word: NOT A VALID VALUE" ;;
+      -igfxpmlifecycle) echo "$word: checks and restarts FBC after every wake (macOS 15.8.2 CFL driver only)" ;;
+      -igfxdynfbc) echo "$word: dynamic FBC, needs FBC (has panicked in earlier testing)" ;;
+      -igfxfbctimerguard) echo "$word: guards the FBC timer (macOS 15.8.2 CFL driver only)" ;;
+      -igfxvblboost) echo "$word: boost shortly before the display refresh, with igfxrpsc=5 only" ;;
+      -igfxfreqprofile) echo "$word: GPU frequency histogram, with igfxpwr=1 (Debug builds)" ;;
+      -igfxrc6fix) echo "$word: reports the RC6 setup, changes nothing (Debug builds)" ;;
       -igfxdrrs) echo "$word: lower refresh rate while the screen is still" ;;
       -igfxdrrsbat) echo "$word: DRRS on battery only" ;;
       -igfxdrrsforce) echo "$word: DRRS without the VBT allowing it" ;;
@@ -398,7 +437,7 @@ $BITS
 EOF
     while IFS='|' read -r name tested text <&3; do
       case "$name" in
-        drrsbat) if [ "$BRANCH" != master ] || ! has drrs; then continue; fi ;;
+        drrsbat|drrsforce) if [ "$BRANCH" != master ] || ! has drrs; then continue; fi ;;
       esac
       default=n; [ "$name" = s4 ] && [ "$BRANCH" = personal ] && default=y
       if yes_no "$text$(mark "$tested")" "$default"; then
@@ -471,5 +510,5 @@ case "$MODE" in
     for word in $(printf '%s' "$OFF" | tr ',' ' '); do turn_off "$word"; done
     set +f ;;
 esac
-if has drrsbat && [ "$BRANCH" = personal ]; then fail "drrsbat exists on master only"; fi
+if [ "$BRANCH" = personal ] && { has drrsbat || has drrsforce; }; then fail "drrsbat and drrsforce exist on master only"; fi
 result

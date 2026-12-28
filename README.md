@@ -70,10 +70,15 @@ The options of this fork are described in detail in [IntelPowerExperiments](./Ma
 
 `Tools/weg-options.sh` works out the values for the Intel power options of this fork. It asks which features you want and prints the boot-args and the DeviceProperties for them. It only prints and changes nothing.
 
+Without downloading anything first:
+
 ```bash
-# ask step by step, without downloading anything first
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/amane1234/WhateverGreen/master/Tools/weg-options.sh)"
-# explain the boot-args in use
+```
+
+Explain the boot-args in use:
+
+```bash
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/amane1234/WhateverGreen/master/Tools/weg-options.sh)" weg-options -e
 ```
 
