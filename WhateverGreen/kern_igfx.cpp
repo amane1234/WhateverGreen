@@ -271,6 +271,10 @@ void IGFX::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 			for (auto &p : powerProperties)
 				if (propertyOn(info->videoBuiltin, p.name))
 					options |= p.bit;
+			// Debug builds observe unless told not to, as with igfxpwr=1. It changes nothing but reads every 5 seconds
+			if (ObservationBuild)
+				options |= Diagnose;
+			if (checkKernelArgument("-igfxnodiag") || propertyOn(info->videoBuiltin, "disable-power-diagnose")) powerDisabled |= Diagnose;
 			if (checkKernelArgument("-igfxnofbc") || propertyOn(info->videoBuiltin, "disable-fbc")) powerDisabled |= RequestFBC;
 			if (checkKernelArgument("-igfxnopg") || propertyOn(info->videoBuiltin, "disable-power-gating")) powerDisabled |= PowerGating;
 			if (checkKernelArgument("-igfxnosagv") || propertyOn(info->videoBuiltin, "disable-sagv")) powerDisabled |= ManageSAGV | ForceSAGV;

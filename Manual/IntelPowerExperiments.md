@@ -12,7 +12,7 @@ The options that change behaviour publish nothing at runtime. In a Debug build a
 
 | Boot argument | Behaviour |
 | --- | --- |
-| `igfxpwr=1` | Observe: GT RC6 residency and the display registers the Apple framebuffer already reads. No new timer. Changes nothing. |
+| `igfxpwr=1` | On by default in Debug builds (`-igfxnodiag` or `disable-power-diagnose` turns it off). Observe: GT RC6 residency and the display registers the Apple framebuffer already reads. No new timer. Changes nothing. |
 | `igfxpwr=2` | Or `enable-fbc`. Request native FBC (`0x4`) and reserve its compressed buffer, after the same DVMT check Apple's driver makes (see below). |
 | `igfxpwr=4` | Dynamic CDCLK: the slowest display clock that can feed the mode, chosen at every modeset as in i915 (see "Display clock"). On Macs with Apple firmware it only requests Apple's own dynamic clock (`0x200000`). |
 | `igfxpwr=8` | With `igfxrpsc=1`, `4` or `5`, follow the CPU's HWP EPP (see below). |
@@ -65,6 +65,8 @@ Add the `igfxpwr` values to combine them. Try one policy change per boot. The di
 * `-igfxrc6fix` (Debug builds only) publishes `weg-rc6-*` status properties, which change only on RC6 events.
 
 ## Observation (`igfxpwr=1` or `256`)
+
+Debug builds do this without the boot-arg. Wherever this document asks for a Debug build with `igfxpwr=1`, the Debug build is enough unless `-igfxnodiag` is given.
 
 Run this after using the desktop for a few seconds:
 

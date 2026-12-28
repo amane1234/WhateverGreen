@@ -190,6 +190,7 @@ From a checkout:
 | `-igfxrc6fix` | `enable-rc6-fix` property on IGPU | Report the RC6 setup (DEBUG binaries) |
 | `-igfxfreqprofile` | N/A | With `igfxpwr=1`, record a GT frequency histogram (DEBUG binaries) |
 | `dc6config=0`-`3` | `dc6config` property on IGPU | DC6 setting read by the Apple framebuffer (Apple boot argument, default 3) |
+| `-igfxnodiag` | `disable-power-diagnose` property on IGPU | Turn the observation of DEBUG binaries off, e.g. to measure power |
 | `-igfxnofbc` | `disable-fbc` property on IGPU | Turn FBC off, even if `igfxpwr` or `igfxfbc` asks for it |
 | `-igfxnopg` | `disable-power-gating` property on IGPU | Turn power gating off, even if `igfxpwr` asks for it |
 | `-igfxnosagv` | `disable-sagv` property on IGPU | Turn SAGV management off, even if `igfxpwr` asks for it |
@@ -208,7 +209,7 @@ Add the values to combine them: `igfxpwr=107522` (`2+1024+8192+32768+65536`) tur
 
 | Value | DeviceProperties | Description |
 |---	|---	|---	|
-| `1` | `enable-power-diagnose` | Observe power states, change nothing (DEBUG binaries) |
+| `1` | `enable-power-diagnose` | Observe power states, change nothing. On by default in DEBUG binaries, ignored by RELEASE ones |
 | `2` | `enable-fbc` | Frame buffer compression. Stays off when the DVMT set in the BIOS is too small, see below |
 | `4` | `enable-dynamic-cdclk` | Dynamic CDCLK as in Linux: the slowest display clock that can feed the mode, 675 MHz with an external display. **Not tested on hardware.** See "Display clock" in `Manual/IntelPowerExperiments.md`. `-igfxnocdclk` or `disable-dynamic-cdclk` turns it off |
 | `8` | `enable-epp-boost` | Let the CPU HWP EPP steer the RPS boost |
