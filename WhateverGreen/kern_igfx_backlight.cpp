@@ -230,7 +230,7 @@ void IGFX::BacklightRegistersFix::wrapCFLWriteRegisterPWMDuty1(void *controller,
 	} else {
 		// Otherwise invoke the original function
 		DBGLOG("igfx", "BLR: [CFL+] Will pass the rescaled value 0x%08x to the original version.", value);
-		callbackIGFX->writeRegister32(controller, reg, value);
+		callbackIGFX->modDisplayPowerSaving.writeBacklight(controller, reg, value);
 	}
 }
 
@@ -1559,7 +1559,7 @@ bool IGFX::BacklightSmoother::writeIfCurrent(const BrightnessRequest &active, ui
 	auto irq = IOSimpleLockLockDisableInterrupt(requestLock);
 	bool current = callbackIGFX->admitted() && active.powerToken == callbackIGFX->token() && request.id == active.id && request.controller == active.controller;
 	if (current) {
-		callbackIGFX->writeRegister32(active.controller, active.address, value);
+		callbackIGFX->modDisplayPowerSaving.writeBacklight(active.controller, active.address, value);
 		if (final)
 			request.controller = nullptr;
 	}
@@ -1573,7 +1573,7 @@ void IGFX::BacklightSmoother::submitRequest(void *controller, uint32_t address, 
 	const auto epoch = callbackIGFX->token();
 	if (!callbackIGFX->admitted()) {
 		IOSimpleLockUnlockEnableInterrupt(smoother.requestLock, irq);
-		return callbackIGFX->modMMIORegistersWriteSupport.orgWriteRegister32(controller, address, value);
+		return callbackIGFX->modDisplayPowerSaving.writeBacklight(controller, address, value);
 	}
 	// Coalesce identical pending nonzero requests without restarting the fade.
 	if ((value & mask) && smoother.request.powerToken == epoch && smoother.request.controller == controller && smoother.request.address == address &&
@@ -1588,7 +1588,7 @@ void IGFX::BacklightSmoother::submitRequest(void *controller, uint32_t address, 
 	smoother.readingPWM = !off;
 	if (off) {
 		smoother.request.controller = nullptr;
-		callbackIGFX->writeRegister32(controller, address, value);
+		callbackIGFX->modDisplayPowerSaving.writeBacklight(controller, address, value);
 	}
 	IOSimpleLockUnlockEnableInterrupt(smoother.requestLock, irq);
 	if (off)
@@ -1596,7 +1596,7 @@ void IGFX::BacklightSmoother::submitRequest(void *controller, uint32_t address, 
 
 	// The framebuffer caller still owns the controller. Recheck the request
 	// after MMIO so an intervening panel-off or replacement wins.
-	auto start = callbackIGFX->nativeReadRegister32(controller, address);
+	auto start = callbackIGFX->modDisplayPowerSaving.readBacklight(controller, address);
 	irq = IOSimpleLockLockDisableInterrupt(smoother.requestLock);
 	const bool current = smoother.request.id == id && smoother.request.controller == controller;
 	if (current) {
@@ -1693,15 +1693,15 @@ void IGFX::DisplayPowerSaving::processFramebufferKext(KernelPatcher &, size_t in
 		return;
 	}
 	auto &writes = callbackIGFX->modMMIORegistersWriteSupport.replacerList;
-	// The KBL driver packs the backlight into other registers, and the backlight options replace the same writes
-	if (level > 1 && (framebuffer != &kextIntelCFLFb || writes.getInjector(DPST::Duty) || callbackIGFX->modBacklightRegistersFix.enabled ||
-		callbackIGFX->modBacklightRegistersAltFix.enabled || callbackIGFX->modBacklightSmoother.enabled)) {
-		SYSLOG("igfx", "DPST: igfxdpst=%u needs the CFL framebuffer without -igfxblr, -igfxblt and -igfxbls, it only measures", level);
+	// The KBL driver packs the backlight into other registers, and -igfxblt writes it without going through writeBacklight()
+	if (level > 1 && (framebuffer != &kextIntelCFLFb || callbackIGFX->modBacklightRegistersAltFix.enabled)) {
+		SYSLOG("igfx", "DPST: igfxdpst=%u needs the CFL framebuffer without -igfxblt, it only measures", level);
 		level = 1;
 	}
 	writes.add(&dControl);
 	writes.add(&dBin);
-	if (level > 1)
+	// -igfxblr and -igfxbls, added before, call writeBacklight() themselves
+	if (level > 1 && !writes.getInjector(DPST::Duty))
 		writes.add(&dDuty);
 	__atomic_store_n(&installed, true, __ATOMIC_RELEASE);
 	SYSLOG("igfx", "DPST: level %u, the backlight is reduced by up to %u%%", level, most());
@@ -1729,6 +1729,22 @@ void IGFX::DisplayPowerSaving::dutyWritten(void *controller, uint32_t, uint32_t 
 	auto irq = IOSimpleLockLockDisableInterrupt(self.lock);
 	self.engine.dutyWritten(value, Access {controller}, Access {controller});
 	IOSimpleLockUnlockEnableInterrupt(self.lock, irq);
+}
+
+void IGFX::DisplayPowerSaving::writeBacklight(void *controller, uint32_t address, uint32_t value) {
+	if (reduces(address))
+		dutyWritten(controller, address, value);
+	else
+		callbackIGFX->writeRegister32(controller, address, value);
+}
+
+uint32_t IGFX::DisplayPowerSaving::readBacklight(void *controller, uint32_t address) {
+	if (!reduces(address))
+		return callbackIGFX->nativeReadRegister32(controller, address);
+	auto irq = IOSimpleLockLockDisableInterrupt(lock);
+	const uint32_t value = engine.wanted(callbackIGFX->nativeReadRegister32(controller, address));
+	IOSimpleLockUnlockEnableInterrupt(lock, irq);
+	return value;
 }
 
 // Requires the lock

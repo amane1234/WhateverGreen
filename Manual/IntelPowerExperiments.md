@@ -160,7 +160,7 @@ Off by default, Kaby, Coffee and Comet Lake, internal LCD panel on pipe A only. 
 | Level | |
 | --- | --- |
 | `1` | Only measures. Reads the histogram and reports how much the backlight could be reduced. The picture and the backlight are not changed. |
-| `2`, `3`, `4` | Reduce the backlight by up to 10, 20 or 30%. CFL framebuffer only, and not with `-igfxblr`, `-igfxblt` or `-igfxbls`: otherwise it only measures. |
+| `2`, `3`, `4` | Reduce the backlight by up to 10, 20 or 30%. CFL framebuffer only, and not with `-igfxblt`: otherwise it only measures. Works together with `-igfxblr` and `-igfxbls`. |
 
 * Start with `1` and use the machine as usual. Debug builds publish `weg-dpst-status`, `weg-dpst-possible-percent` (now, at most 30), `weg-dpst-average-permille` (since boot, by the time each picture was shown), `weg-dpst-cut-percent` and `weg-dpst-apple-writes`; every build logs the average every ten minutes of use (`DPST:`). With an average of a few percent there is nothing to gain: a white page allows 0%.
 * Up to 3% of the pixels may be brighter than what can be made up for. They lose at most as much light as the backlight, and their shades stay apart.

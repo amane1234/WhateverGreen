@@ -3066,6 +3066,7 @@ private:
 		uint32_t possible {0};
 		const char *status {nullptr}, *logged {nullptr};
 		
+		bool reduces(uint32_t address) const { return __atomic_load_n(&installed, __ATOMIC_ACQUIRE) && level > 1 && address == DPST::Duty; }
 		uint32_t most() const { return level < 2 ? 0 : (level - 1) * 10; }
 		const char *look(void *controller, bool &seen);
 		void report(uint64_t now);
@@ -3095,6 +3096,16 @@ private:
 		 *  The GPU did something, so the picture may have changed. Can be called from any context.
 		 */
 		void activity();
+		
+		/**
+		 *  The last step of a backlight write of -igfxblr and -igfxbls, which own the writes of the driver
+		 */
+		void writeBacklight(void *controller, uint32_t address, uint32_t value);
+		
+		/**
+		 *  Read back what was last passed to writeBacklight(), without the reduction
+		 */
+		uint32_t readBacklight(void *controller, uint32_t address);
 		
 		// MARK: Patch Submodule IMP
 		void init() override;

@@ -181,6 +181,13 @@ namespace DPST {
 		}
 
 		/**
+		 *  @return the duty Apple's driver wants where the register holds our reduced one, so that it is not reduced twice
+		 */
+		uint32_t wanted(uint32_t value) const {
+			return active && value == duty(requested, ramp.cut) ? requested : value;
+		}
+
+		/**
 		 *  Only with the backlight off: the table changes under the old mode
 		 */
 		template <typename Read, typename Write>
