@@ -14,6 +14,7 @@
 #include "kern_igfx_rpsgov.hpp"
 #include "kern_igfx_regbit.hpp"
 #include "kern_igfx_i915.hpp"
+#include "kern_igfx_wa.hpp"
 #include "kern_igfx_dpst.hpp"
 #include "kern_igfx_pcode.hpp"
 
@@ -24,6 +25,7 @@
 #include <IOKit/IOService.h>
 #include <IOKit/IOLocks.h>
 #include <IOKit/IOTimerEventSource.h>
+#include <sys/sysctl.h>
 
 /**
  *  Publish a diagnostic IORegistry property
@@ -1768,6 +1770,13 @@ private:
 		uint32_t irqEvents {0}, irqSubmitted {0};
 		// The request in 16.67 MHz units, 0 while this mode does not drive the GT
 		uint32_t irqRatio {0};
+		// The range of the last request, minimum in the upper half
+		uint32_t irqRange {0};
+		// debug.weg_gt_min_mhz and weg_gt_max_mhz, 0: no limit
+		uint32_t userMinMHz {0}, userMaxMHz {0};
+		void registerSysctls();
+		uint32_t actualMHz();
+		void limitRequest(uint32_t &freq);
 		// Down, up and down timeout interrupts seen
 		uint32_t irqCounts[3] {}, irqDeadTicks {0}, irqRc6 {0};
 		// Boosts: waits for work the GPU has not started, and until when a flip waiting for the GPU is late
@@ -1787,6 +1796,10 @@ private:
 		static void updateThresholds(void *that, uint32_t index);
 		static void irqWork(thread_call_param_t param, thread_call_param_t);
 		void irqStep();
+		static int pmNotify(unsigned int a0, unsigned int a1, unsigned long long *a2, unsigned int *freq);
+
+		// arg2: 0 the floor, 1 the cap, 2 the actual clock
+		static int sysctlClock(struct sysctl_oid *oid, void *arg1, int arg2, struct sysctl_req *req);
 		uint64_t policyAt {0}, previousBusySample {0};
 		int (*thermalMsr)(uint32_t, uint32_t *, uint32_t *) {nullptr};
 		uint64_t busySamplePeriod {0}, busyNext {0}, busyPublish {0}, busyUntil {0};
@@ -2338,6 +2351,29 @@ private:
 		void processKernel(KernelPatcher &patcher, DeviceInfo *info) override;
 		void processGraphicsKext(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) override;
 	} modReadDescriptorPatch;
+
+	/**
+	 *  The i915 hardware workarounds the accelerator driver leaves out: written unless -igfxnolinuxwa
+	 */
+	class LinuxWorkarounds: public PatchSubmodule {
+		bool apply {false};
+		size_t count {0};
+		void *accelerator {nullptr};
+		void (*forceWake)(void *, bool, uint32_t) {nullptr};
+		void (*orgPopulate)(void *) {nullptr};
+		// Debug builds read once more, after contexts have run
+		thread_call_t later {nullptr};
+		const uint64_t *lastWake {nullptr};
+		uint64_t wake {0};
+		void visit(bool write, const char *property);
+		static void readLater(thread_call_param_t param, thread_call_param_t);
+		static void populateResetRegisterList(void *that);
+	public:
+		// MARK: Patch Submodule IMP
+		void init() override;
+		void processKernel(KernelPatcher &patcher, DeviceInfo *info) override;
+		void processGraphicsKext(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) override;
+	} modLinuxWorkarounds;
 	
 	/**
 	 *  A submodule to patch backlight register values and thus avoid 3-minute black screen on KBL+
@@ -3472,7 +3508,7 @@ private:
 	/**
 	 *  A collection of submodules
 	 */
-	PatchSubmodule *submodules[25] = {
+	PatchSubmodule *submodules[26] = {
 		&modDVMTCalcFix,
 		&modDPCDMaxLinkRateFix,
 		&modCoreDisplayClockFix,
@@ -3489,6 +3525,7 @@ private:
 		&modBlackScreenFix,
 		&modPAVPDisabler,
 		&modReadDescriptorPatch,
+		&modLinuxWorkarounds,
 		&modBacklightRegistersFix,
 		&modBacklightRegistersAltFix,
 		&modBacklightSmoother,

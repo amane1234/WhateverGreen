@@ -336,7 +336,25 @@ static void testInterrupts() {
 	CHECK(RPSGovernor::interval(16000) == 12000 && RPSGovernor::interval(1000000) == 750000, "Gen9 interval units");
 }
 
+static void testUserRange() {
+	uint32_t lo = 18, hi = 69; // 300 to 1150 MHz
+	RPSGovernor::userRange(0, 0, lo, hi);
+	CHECK(lo == 18 && hi == 69, "no limits, got %u %u", lo, hi);
+	RPSGovernor::userRange(0, 700, lo, hi);
+	CHECK(lo == 18 && hi == 42, "cap 700 MHz, got %u %u", lo, hi);
+	lo = 18, hi = 69;
+	RPSGovernor::userRange(900, 700, lo, hi);
+	CHECK(lo == 42 && hi == 42, "the floor never passes the cap, got %u %u", lo, hi);
+	lo = 18, hi = 43;
+	RPSGovernor::userRange(1000, 0, lo, hi);
+	CHECK(lo == 43 && hi == 43, "the floor stays under the policy ceiling, got %u %u", lo, hi);
+	lo = 18, hi = 69;
+	RPSGovernor::userRange(50, 5000, lo, hi);
+	CHECK(lo == 18 && hi == 69, "limits outside the fused range, got %u %u", lo, hi);
+}
+
 int main() {
+	testUserRange();
 	testInterrupts();
 	testFlipTracker();
 	testInteractive();

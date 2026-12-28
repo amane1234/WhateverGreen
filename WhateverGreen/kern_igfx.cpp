@@ -2003,6 +2003,87 @@ IOReturn IGFX::PAVPDisabler::wrapPavpSessionCallback(void *intelAccelerator, int
 	return callbackIGFX->modPAVPDisabler.orgPavpSessionCallback(intelAccelerator, sessionCommand, sessionAppId, a4, flag);
 }
 
+// MARK: - Linux Workarounds
+
+void IGFX::LinuxWorkarounds::init() {
+	requiresPatchingGraphics = true;
+}
+
+void IGFX::LinuxWorkarounds::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
+	auto cpu = BaseDeviceInfo::get().cpuGeneration;
+	// The offsets are those of 24H232, the list is the one of i915 for Coffee and Comet Lake
+	enabled = getKernelVersion() == KernelVersion::Sequoia &&
+		(cpu == CPUInfo::CpuGeneration::CoffeeLake || cpu == CPUInfo::CpuGeneration::CometLake);
+	if (!enabled)
+		return;
+	count = arrsize(i915Workarounds) - (cpu != CPUInfo::CpuGeneration::CometLake);
+	// Off switches only read and report
+	apply = !checkKernelArgument("-igfxnolinuxwa") && !propertyOn(info->videoBuiltin, "disable-linux-workarounds");
+}
+
+void IGFX::LinuxWorkarounds::processGraphicsKext(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) {
+	forceWake = reinterpret_cast<decltype(forceWake)>(patcher.solveSymbol(index, "__ZN16IntelAccelerator13SafeForceWakeEbj", address, size));
+	// startGraphicsEngine calls this after its own register writes and before the first context runs
+	KernelPatcher::RouteRequest request {"__ZN16IntelAccelerator25populateResetRegisterListEv", populateResetRegisterList, orgPopulate};
+	if (!forceWake || !patcher.routeMultiple(index, &request, 1, address, size)) {
+		SYSLOG("igfx", "i915 workarounds: the accelerator driver is not recognised");
+		patcher.clearError();
+		return;
+	}
+#ifdef DEBUG
+	lastWake = reinterpret_cast<const uint64_t *>(patcher.solveSymbol(KernelPatcher::KernelID, "_gIOLastWakeAbsTime"));
+	patcher.clearError();
+	later = thread_call_allocate(readLater, this);
+#endif
+}
+
+void IGFX::LinuxWorkarounds::visit(bool write, const char *property) {
+	char report[768] {};
+	size_t length = 0;
+	auto mmio = getMember<uint8_t *>(accelerator, 0x11F8);
+	forceWake(accelerator, true, 7);
+	for (size_t i = 0; i < count; i++) {
+		const auto &wa = i915Workarounds[i];
+		auto reg = reinterpret_cast<volatile uint32_t *>(mmio + wa.reg);
+		const uint32_t before = *reg;
+		uint32_t after = before;
+		const bool missing = !wa.present(before);
+		if (missing && write && !wa.reportOnly) {
+			*reg = wa.fixed(before);
+			after = *reg;
+		}
+		if (missing)
+			SYSLOG("igfx", "i915 workaround %X: %08X, bits %08X differ, now %08X", wa.reg, before, (before & wa.mask) ^ wa.value, after);
+		// register=value, or register:before>after where the bits differ
+		if (length < sizeof(report))
+			length += missing ? snprintf(report + length, sizeof(report) - length, "%X:%08X>%08X ", wa.reg, before, after) :
+				snprintf(report + length, sizeof(report) - length, "%X=%08X ", wa.reg, before);
+	}
+	forceWake(accelerator, false, 7);
+	diagProperty(static_cast<IORegistryEntry *>(accelerator), property, report);
+}
+
+void IGFX::LinuxWorkarounds::readLater(thread_call_param_t param, thread_call_param_t) {
+	auto &self = *static_cast<LinuxWorkarounds *>(param);
+	// A sleep in between runs the hook again, and this read with it
+	if (self.lastWake && __atomic_load_n(self.lastWake, __ATOMIC_RELAXED) == self.wake && callbackIGFX->admitted())
+		self.visit(false, "weg-wa-later");
+}
+
+void IGFX::LinuxWorkarounds::populateResetRegisterList(void *that) {
+	auto &self = callbackIGFX->modLinuxWorkarounds;
+	self.accelerator = that;
+	// Before the original, so that whatever it reads holds the fixed values
+	self.visit(self.apply, "weg-wa");
+	self.orgPopulate(that);
+	if (self.later) {
+		self.wake = self.lastWake ? __atomic_load_n(self.lastWake, __ATOMIC_RELAXED) : 0;
+		uint64_t deadline = 0;
+		clock_interval_to_deadline(60, kSecondScale, &deadline);
+		thread_call_enter_delayed(self.later, deadline);
+	}
+}
+
 // MARK: - Read Descriptors Patch
 
 void IGFX::ReadDescriptorPatch::init() {
