@@ -299,7 +299,45 @@ static void testFlipTracker() {
 	}
 }
 
+static void testInterrupts() {
+	// 16.67 MHz units: RPn 300 MHz, RPe 450, RP1 1000, RP0 1150
+	const uint32_t lo = 18, eff = 27, rp1 = 60, rp0 = 69;
+	auto g = make();
+	uint32_t f = g.unpark(lo, rp0, eff, rp1, rp0);
+	CHECK(f == eff, "the first start is at RPe, got %u", f);
+	uint32_t expected[] {28, 30, 34, 42, 58, 69, 69};
+	for (auto want : expected) {
+		f = g.interrupt(RPSGovernor::UpThreshold, lo, rp0, eff, rp1, rp0);
+		CHECK(f == want, "up steps double up to RP0, got %u for %u", f, want);
+	}
+	f = g.interrupt(RPSGovernor::DownThreshold, lo, rp0, eff, rp1, rp0);
+	CHECK(f == 68, "the first down step is one bin, got %u", f);
+	f = g.interrupt(RPSGovernor::DownTimeout, lo, rp0, eff, rp1, rp0);
+	CHECK(f == eff, "a down timeout falls to RPe, got %u", f);
+	f = g.interrupt(RPSGovernor::DownTimeout, lo, rp0, eff, rp1, rp0);
+	CHECK(f == lo, "and then to the minimum, got %u", f);
+	g.park(lo, eff);
+	f = g.unpark(lo, rp0, eff, rp1, rp0);
+	CHECK(f == eff, "a resume is at least at RPe, got %u", f);
+	// i915 client_boost: straight to the ceiling, which the down events then leave alone
+	f = g.interrupt(0, lo, rp0, eff, rp1, rp0, true);
+	CHECK(f == rp0, "a boost goes to the ceiling, got %u", f);
+	f = g.interrupt(RPSGovernor::DownThreshold, lo, rp0, eff, rp1, rp0, true);
+	CHECK(f == rp0, "no step down during a boost, got %u", f);
+	f = g.interrupt(RPSGovernor::DownTimeout, lo, rp0, eff, rp1, rp0, true);
+	CHECK(f == rp0, "no down timeout during a boost, got %u", f);
+	f = g.interrupt(RPSGovernor::DownThreshold, lo, rp0, eff, rp1, rp0);
+	CHECK(f == rp0 - 1, "a step down after the boost, got %u", f);
+	// i915 gen6_rps_pm_mask and intel_rps_limits
+	CHECK(RPSGovernor::pmMask(lo, lo, rp0, true) == 0xFFFFFDDF, "only up at the minimum, got %08X", RPSGovernor::pmMask(lo, lo, rp0, true));
+	CHECK(RPSGovernor::pmMask(rp0, lo, rp0, false) == 0x7FFFFFAF, "only down at the maximum, got %08X", RPSGovernor::pmMask(rp0, lo, rp0, false));
+	CHECK(RPSGovernor::interruptLimits(eff, lo, rp0) == 69U << 23, "no down limit above the minimum");
+	CHECK(RPSGovernor::interruptLimits(lo, lo, rp0) == (69U << 23 | 18U << 14), "down limit at the minimum");
+	CHECK(RPSGovernor::interval(16000) == 12000 && RPSGovernor::interval(1000000) == 750000, "Gen9 interval units");
+}
+
 int main() {
+	testInterrupts();
 	testFlipTracker();
 	testInteractive();
 	testStepsDouble();

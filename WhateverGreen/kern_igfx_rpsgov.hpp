@@ -123,6 +123,79 @@ struct RPSGovernor {
 		power = zone;
 	}
 
+	// rps-control=7 runs i915 4.19 as it is: RP interrupts instead of samples, ratios in 16.67 MHz units.
+	// GEN6_PM_RPS_EVENTS, the bits of the PM interrupt registers
+	static constexpr uint32_t DownThreshold = 1U << 4, UpThreshold = 1U << 5, DownTimeout = 1U << 6;
+	static constexpr uint32_t Events = DownThreshold | UpThreshold | DownTimeout;
+
+	// i915 GT_INTERVAL_FROM_US of Gen9: the RP registers count 1.33 us
+	static uint32_t interval(uint32_t us) { return us * 3 >> 2; }
+
+	// i915 gen6_rps_pm_mask: the interrupts which can still move the frequency, the rest is masked. GuC needs
+	// the ARAT interrupt, without GuC the bit that would redirect to GuC stays clear
+	static uint32_t pmMask(uint32_t val, uint32_t minF, uint32_t maxF, bool guc) {
+		uint32_t mask = 0;
+		if (val > minF) mask |= DownThreshold | DownTimeout;
+		if (val < maxF) mask |= UpThreshold;
+		return ~mask & ~(guc ? 1U << 9 : 1U << 31);
+	}
+
+	// i915 intel_rps_limits: no down interrupt below the minimum
+	static uint32_t interruptLimits(uint32_t val, uint32_t minF, uint32_t maxF) {
+		return maxF << 23 | (val <= minF ? minF << 14 : 0);
+	}
+
+	// The frequency to start with and to resume from after a park
+	uint32_t unpark(uint32_t minF, uint32_t maxF, uint32_t eff, uint32_t rp1, uint32_t rp0) {
+		parked = false;
+		freq = clamp(freq > eff ? freq : eff, minF, maxF);
+		setPower(freq, minF, maxF, eff, rp1, rp0);
+		return freq;
+	}
+
+	// i915 intel_rps_park: the next start is one step lower
+	void park(uint32_t minF, uint32_t eff) {
+		parked = true;
+		lastAdj = lastAdj < 0 ? (lastAdj > -MaxAdj ? lastAdj * 2 : -MaxAdj) : -2;
+		freq = freq > minF + static_cast<uint32_t>(-lastAdj) ? freq + lastAdj : minF;
+		if (freq < eff) {
+			freq = eff;
+			lastAdj = 0;
+		}
+	}
+
+	// i915 rps work for the events of one interrupt, returns the ratio to request. A boost (i915 client_boost) takes
+	// the GT to the ceiling at once and keeps the down events away
+	uint32_t interrupt(uint32_t events, uint32_t minF, uint32_t maxF, uint32_t eff, uint32_t rp1, uint32_t rp0, bool boost = false) {
+		int32_t adj = lastAdj;
+		uint32_t next = clamp(freq, minF, maxF);
+		if (boost && next < maxF) {
+			next = maxF;
+			adj = 0;
+		} else if (events & UpThreshold) {
+			adj = adj > 0 ? (adj < MaxAdj ? adj * 2 : MaxAdj) : 1;
+			if (next >= maxF) adj = 0;
+		} else if (boost) {
+			adj = 0;
+		} else if (events & DownTimeout) {
+			if (next > eff) next = eff;
+			else if (next > minF) next = minF;
+			adj = 0;
+		} else if (events & DownThreshold) {
+			adj = adj < 0 ? (adj > -MaxAdj ? adj * 2 : -MaxAdj) : -1;
+			if (next <= minF) adj = 0;
+		} else {
+			adj = 0;
+		}
+		lastAdj = adj;
+		const int64_t stepped = static_cast<int64_t>(next) + adj;
+		next = stepped < minF ? minF : stepped > maxF ? maxF : static_cast<uint32_t>(stepped);
+		if (next != freq)
+			setPower(next, minF, maxF, eff, rp1, rp0);
+		freq = next;
+		return freq;
+	}
+
 	/**
 	 *  i915 intel_rps_mark_interactive: the first flip puts a GT that is not parked into the high power zone at once, and
 	 *  setPower() keeps it there. The end changes nothing by itself: the zone follows the next frequency step.

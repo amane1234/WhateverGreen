@@ -1748,6 +1748,45 @@ private:
 		FlipTracker animation;
 		// Apple's last requested ratio, for the DEBUG report
 		[[maybe_unused]] uint32_t appleRatio {0};
+		// rps-control=7: i915 4.19 RPS, driven by the PM interrupts of the GT. It is mode 6 for everything else,
+		// and the sampled policy of mode 6 drives the GT until the first submission and if no interrupt arrives
+		bool linuxIrq {false}, irqGuC {false}, irqDead {false}, irqParked {true};
+		RPSGovernor irqGovernor;
+		IOLock *irqLock {nullptr};
+		thread_call_t irqCall {nullptr}, irqTick {nullptr};
+		void *irqAccelerator {nullptr};
+		void (*irqInterruptLock)(void *) {nullptr};
+		void (*irqInterruptUnlock)(void *) {nullptr};
+		// *lastWake as of the last sleep and as of the last irqStep
+		uint64_t irqSleepStamp {UINT64_MAX}, irqWakeSeen {0};
+		// For the DEBUG report: how far the interrupt path got
+		[[maybe_unused]] const char *irqRoute {"graphics kext not reached"};
+		uint32_t irqFilterCalls {0}, irqSteps {0}, irqSleeps {0}, irqIMR {0}, irqIER {0};
+		void (*irqForceWake)(void *, bool, uint32_t) {nullptr};
+		mach_vm_address_t orgProcessInterrupt {0}, orgInitBridge {0}, orgBridgeSleep {0}, orgUpdateThresholds {0}, orgPMHandler {0};
+		// Set in the interrupt filter and by submissions, taken by irqWork
+		uint32_t irqEvents {0}, irqSubmitted {0};
+		// The request in 16.67 MHz units, 0 while this mode does not drive the GT
+		uint32_t irqRatio {0};
+		// Down, up and down timeout interrupts seen
+		uint32_t irqCounts[3] {}, irqDeadTicks {0}, irqRc6 {0};
+		// Boosts: waits for work the GPU has not started, and until when a flip waiting for the GPU is late
+		uint32_t irqWaiters {0}, irqWaitBoosts {0}, irqLateBoosts {0};
+		uint64_t irqLateUntil {0};
+		// The head of each display pipe's flip queue and since when it waits
+		uint32_t irqHead[4] {};
+		uint64_t irqHeadSince[4] {};
+		mach_vm_address_t orgWaitForStamp {0}, orgEventInterrupt {0};
+		static IOReturn waitForStamp(void *that, int32_t index, uint32_t stamp, uint32_t *result);
+		static void eventInterrupt(void *that);
+		uint64_t irqRc6At {0}, irqPublishAt {0};
+		static bool processInterrupt(void *that);
+		static bool initBridge(void *that, void *accelerator, void *service);
+		static void pmHandler(void *that, uint32_t index);
+		static void bridgeSleep(void *that);
+		static void updateThresholds(void *that, uint32_t index);
+		static void irqWork(thread_call_param_t param, thread_call_param_t);
+		void irqStep();
 		uint64_t policyAt {0}, previousBusySample {0};
 		int (*thermalMsr)(uint32_t, uint32_t *, uint32_t *) {nullptr};
 		uint64_t busySamplePeriod {0}, busyNext {0}, busyPublish {0}, busyUntil {0};
@@ -2057,6 +2096,11 @@ private:
 
 		~RPSControlPatch() override { deinit(); }
 		
+		/**
+		 *  IOAcceleratorFamily2 is loaded: the boosts of igfxrpsc=7
+		 */
+		void processAccelKext(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size);
+
 		/**
 		 *  A page flip starts. PanelDRRS hooks the same function and calls this from there when it is on.
 		 */
