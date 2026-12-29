@@ -317,8 +317,17 @@ static void testInterrupts() {
 	f = g.interrupt(RPSGovernor::DownTimeout, lo, rp0, eff, rp1, rp0);
 	CHECK(f == lo, "and then to the minimum, got %u", f);
 	g.park(lo, eff);
+	CHECK(g.resume(lo, rp0, eff) == eff, "the resume frequency is known while parked");
 	f = g.unpark(lo, rp0, eff, rp1, rp0);
 	CHECK(f == eff, "a resume is at least at RPe, got %u", f);
+	auto h = make();
+	h.freq = 50;
+	h.park(lo, eff);
+	const uint32_t announced = h.resume(lo, 40, eff);
+	CHECK(announced == h.unpark(lo, 40, eff, rp1, rp0) && announced == 40, "and within the ceiling, got %u", announced);
+	CHECK(RPSGovernor::thermalCeiling(true, 60) == 2 && RPSGovernor::thermalCeiling(true, 25) == 2, "RP0 while cool");
+	CHECK(RPSGovernor::thermalCeiling(true, 24) == 1 && RPSGovernor::thermalCeiling(true, 0) == 1, "the middle however hot");
+	CHECK(RPSGovernor::thermalCeiling(false, 60) == 0, "Apple without a sensor");
 	// i915 client_boost: straight to the ceiling, which the down events then leave alone
 	f = g.interrupt(0, lo, rp0, eff, rp1, rp0, true);
 	CHECK(f == rp0, "a boost goes to the ceiling, got %u", f);

@@ -774,10 +774,15 @@ int IGFX::RPSControlPatch::pmNotify(unsigned int a0, unsigned int a1, unsigned l
 		tier = self.hardwareBusy(mach_absolute_time());
 		// Mode 7 drives the GT itself, the sample above only keeps the AC/thermal policy current
 		if (self.linuxIrq && self.irqCall) {
-			__atomic_store_n(&self.irqSubmitted, 1, __ATOMIC_RELEASE);
-			if (self.irqParked)
+			// In this order, irqWork looks in the opposite one: either it sees the submission or this sees the park
+			__atomic_store_n(&self.irqSubmitted, 1, __ATOMIC_SEQ_CST);
+			auto ratio = __atomic_load_n(&self.irqRatio, __ATOMIC_ACQUIRE);
+			if (__atomic_load_n(&self.irqParked, __ATOMIC_SEQ_CST)) {
 				thread_call_enter(self.irqCall);
-			const auto ratio = __atomic_load_n(&self.irqRatio, __ATOMIC_ACQUIRE);
+				// Apple writes this answer, maybe after irqWork wrote its own: it must not be the parked minimum
+				if (ratio)
+					ratio = __atomic_load_n(&self.irqResume, __ATOMIC_ACQUIRE);
+			}
 			if (ratio && freq && ret == 0) {
 				*freq = ratio << GEN9_FREQUENCY_SHIFT;
 				return ret;
@@ -1017,7 +1022,11 @@ void IGFX::RPSControlPatch::updateThresholds(void *that, uint32_t index) {
 void IGFX::RPSControlPatch::irqWork(thread_call_param_t param, thread_call_param_t) {
 	auto &self = *static_cast<RPSControlPatch *>(param);
 	IOLockLock(self.irqLock);
+	const bool ran = !self.irqParked;
 	self.irqStep();
+	// A submission during that step may have found the GT not parked yet, and did not call
+	if (ran && self.irqParked && __atomic_load_n(&self.irqSubmitted, __ATOMIC_SEQ_CST))
+		self.irqStep();
 	const bool again = !self.irqParked && !self.irqDead;
 	IOLockUnlock(self.irqLock);
 	if (again) {
@@ -1100,8 +1109,9 @@ void IGFX::RPSControlPatch::limitRequest(uint32_t &freq) {
 bool IGFX::RPSControlPatch::gucSubmitted() {
 	if (!linuxIrq || irqDead || !irqCall || !__atomic_load_n(&irqRatio, __ATOMIC_ACQUIRE))
 		return false;
-	__atomic_store_n(&irqSubmitted, 1, __ATOMIC_RELEASE);
-	if (irqParked)
+	// In the order of pmNotify
+	__atomic_store_n(&irqSubmitted, 1, __ATOMIC_SEQ_CST);
+	if (__atomic_load_n(&irqParked, __ATOMIC_SEQ_CST))
 		thread_call_enter(irqCall);
 	return true;
 }
@@ -1195,13 +1205,19 @@ void IGFX::RPSControlPatch::irqStep() {
 			if (irqGovernor.power != zone)
 				thresholds();
 			request(value, RPSGovernor::pmMask(value, minF, maxF, irqGuC));
+		} else if (*reg(0xA008) >> GEN9_FREQUENCY_SHIFT != irqRatio) {
+			// An answer to pmNotify from before the last step was written after it
+			irqReplaced++;
+			request(irqRatio, RPSGovernor::pmMask(irqRatio, minF, maxF, irqGuC));
 		}
 		// i915 parks once no request is left. Here: nothing submitted and the GT in RC6 for 100 ms
 		if (now - irqRc6At >= 100000000) {
 			const uint64_t resting = static_cast<uint32_t>(rc6 - irqRc6) * 1280ULL * 1000 / (now - irqRc6At);
 			if (!__atomic_exchange_n(&irqSubmitted, 0, __ATOMIC_ACQ_REL) && resting >= 950 && !boost) {
-				irqParked = true;
 				irqGovernor.park(minF, eff);
+				__atomic_store_n(&irqResume, irqGovernor.resume(minF, maxF, eff), __ATOMIC_RELEASE);
+				// First, so that a submission from here on calls irqWork
+				__atomic_store_n(&irqParked, true, __ATOMIC_SEQ_CST);
 				request(rpn, off); // i915 parks below the soft minimum, at RPn
 			} else if (minF < maxF && !irqCounts[0] && !irqCounts[1] && !irqCounts[2] && resting < 500 && ++irqDeadTicks >= 100) {
 				// 10 s: a steady load between the thresholds raises no interrupt either
@@ -1612,12 +1628,24 @@ void IGFX::RPSControlPatch::refreshPolicy() {
 	unsigned limit = 0;
 	const int ac = externalPower(mach_absolute_time());
 	uint32_t lo = 0, hi = 0;
+	if (linuxIrq && !__atomic_load_n(&irqDead, __ATOMIC_RELAXED)) {
+		// The hotter one of this core and the package counts
+		bool known = thermalMsr && !thermalMsr(0x19c, &lo, &hi) && (lo & (1U << 31));
+		uint32_t margin = (lo & 1) ? 0 : (lo >> 16) & 0x7f;
+		if (known && packageSensor) {
+			known = !thermalMsr(0x1b1, &lo, &hi) && lo != UINT32_MAX;
+			margin = min(margin, (lo & 1) ? 0U : (lo >> 16) & 0x7fU);
+		}
+		__atomic_store_n(&policyLimit, RPSGovernor::thermalCeiling(known, margin) | (ac == 0 ? BatteryPolicy : 0U), __ATOMIC_RELAXED);
+		__atomic_store_n(&policyGeneration, acConsumed, __ATOMIC_RELEASE);
+		__atomic_store_n(&policyAt, mach_absolute_time(), __ATOMIC_RELEASE);
+		return;
+	}
 	// Read the executing core's digital thermal sensor. Unknown input leaves Apple's request intact.
 	if (ac >= 0 && thermalMsr && !thermalMsr(0x19c, &lo, &hi) && (lo & (1U << 31))) {
 		unsigned margin = (lo >> 16) & 0x7f;
 		if (!(lo & 1) && margin >= 15)
-			// Mode 7 as Linux: the same maximum on battery
-			limit = (ac == 1 || linuxIrq) && margin >= 25 ? 2 : 1;
+			limit = ac == 1 && margin >= 25 ? 2 : 1;
 	}
 	if (packageSensor) {
 		if (!thermalMsr || thermalMsr(0x1b1, &lo, &hi) || lo == UINT32_MAX) {
@@ -1670,6 +1698,7 @@ void IGFX::RPSControlPatch::reportEvent(const Event &event) {
 			publish("weg-rps-irq-accelerator", static_cast<uint32_t>(__atomic_load_n(&irqAccelerator, __ATOMIC_RELAXED) != nullptr));
 			publish("weg-rps-irq-linux", static_cast<uint32_t>(linuxIrq));
 			publish("weg-rps-irq-sleeps", irqSleeps);
+			publish("weg-rps-irq-replaced", irqReplaced);
 			publish("weg-rps-irq-wait-boosts", __atomic_load_n(&irqWaitBoosts, __ATOMIC_RELAXED));
 			publish("weg-rps-irq-late-boosts", __atomic_load_n(&irqLateBoosts, __ATOMIC_RELAXED));
 			// As found before the last unmask

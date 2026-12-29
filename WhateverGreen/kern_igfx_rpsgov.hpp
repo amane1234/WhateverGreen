@@ -154,10 +154,16 @@ struct RPSGovernor {
 		return maxF << 23 | (val <= minF ? minF << 14 : 0);
 	}
 
+	// The ceiling of rps-control=7: 2 is RP0, 1 the middle between RPn and RP0, 0 leaves the GT to Apple. Linux has no
+	// ceiling of its own and does not look at the power source. Here a CPU within 25 degrees of its limit takes the middle,
+	// and keeps it however hot it gets: Apple's own requests can be higher
+	static uint32_t thermalCeiling(bool known, uint32_t margin) { return !known ? 0 : margin >= 25 ? 2 : 1; }
+
 	// The frequency to start with and to resume from after a park
+	uint32_t resume(uint32_t minF, uint32_t maxF, uint32_t eff) const { return clamp(freq > eff ? freq : eff, minF, maxF); }
 	uint32_t unpark(uint32_t minF, uint32_t maxF, uint32_t eff, uint32_t rp1, uint32_t rp0) {
 		parked = false;
-		freq = clamp(freq > eff ? freq : eff, minF, maxF);
+		freq = resume(minF, maxF, eff);
 		setPower(freq, minF, maxF, eff, rp1, rp0);
 		return freq;
 	}

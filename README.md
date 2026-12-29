@@ -161,6 +161,7 @@ From a checkout:
 | `igfxhswpf=1` 	  | N/A 	| Force panel fitter modeset on Haswell when the display is garbled on startup 	|
 | `igfxfcmsfbs=` 	  | `complete-modeset-framebuffers` property on IGPU 	| Specify indices of connectors for which complete modeset must be enforced. Each index is a byte in a 64-bit word; for example, value `0x010203` specifies connectors 1, 2, 3. If a connector is not in the list, the driver's logic is used to determine whether complete modeset is needed. Pass `-1` to disable.  	|
 | `igfxframe=frame` | `AAPL,ig-platform-id` or `AAPL,snb-platform-id` property on IGPU 	| Inject a dedicated framebuffer identifier into IGPU (only for TESTING purposes) 	|
+| `igfxfw=1` | `igfxfw` property on IGPU | Let the GuC firmware of Intel schedule the GPU (macOS 15.8.2). An experiment, tested on one Comet Lake laptop, without a measured gain. |
 | `igfxfw=2` 		    | `igfxfw` property on IGPU 	| Force loading of Apple GuC firmware 	|
 | `igfxgl=1` 		    | `disable-metal` 	| Disable Metal support on Intel 	|
 | `igfxmetal=1` 	  | `enable-metal` 	| Force enable Metal support on Intel for offline rendering 	|
@@ -181,7 +182,7 @@ From a checkout:
 | `-igfxdynfbc` | `enable-dynamic-fbc` property on IGPU | With `igfxpwr=2`, also request dynamic FBC. Works on one Comet Lake laptop with a DVMT of 96 MB; it has panicked in earlier testing |
 | `-igfxfbctimerguard` | `enable-fbc-timer-guard` property on IGPU | Guard the native FBC timer (CFL framebuffer of macOS 15.8.2, 24H232) |
 | `-igfxpmlifecycle` | `enable-pm-lifecycle` property on IGPU | Track controller power states and supervise FBC (same framebuffer) |
-| `igfxrpsc=2`-`6` | `rps-control` property on IGPU | Additional RPS control modes. `2` always boosts to the maximum, `3` only measures (DEBUG binaries), `5` and `6` follow AC/battery and temperature limits |
+| `igfxrpsc=2`-`7` | `rps-control` property on IGPU | Additional RPS control modes. `2` always boosts to the maximum, `3` only measures (DEBUG binaries), `5` and `6` follow AC/battery and temperature limits. `7` is the policy of `6` on GPU interrupts, as Linux i915 4.19, with boosts for late frames and while the CPU waits for the GPU, and with the full clock on battery, too. Tested on one Comet Lake laptop |
 | `-igfxvblboost` | N/A | With `igfxrpsc=5`, boost shortly before the predicted VBL |
 | `-igfxnointeractive` | `disable-rps-interactive` property on IGPU | With `igfxrpsc=6`: do not favour a higher GPU frequency while pages flip (on by default with it, as in Linux) |
 | `-igfxrpsboost` | `enable-rps-boost` property on IGPU | With `igfxrpsc=7`: its two boosts (the CPU waiting for the GPU, a late page flip) on macOS 13, 14 and 26 too, on 15 they are on without it. Only compared in the drivers: not booted on those versions, and the accelerator driver side of `7` was not checked there. May panic |

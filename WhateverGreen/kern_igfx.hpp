@@ -14,6 +14,7 @@
 #include "kern_igfx_rpsgov.hpp"
 #include "kern_igfx_regbit.hpp"
 #include "kern_igfx_i915.hpp"
+#include "kern_igfx_guclog.hpp"
 #include "kern_igfx_dpst.hpp"
 #include "kern_igfx_pcode.hpp"
 
@@ -1772,12 +1773,18 @@ private:
 		mach_vm_address_t orgProcessInterrupt {0}, orgInitBridge {0}, orgBridgeSleep {0}, orgUpdateThresholds {0}, orgPMHandler {0};
 		// Set in the interrupt filter and by submissions, taken by irqWork
 		uint32_t irqEvents {0}, irqSubmitted {0};
-		// The request in 16.67 MHz units, 0 while this mode does not drive the GT
-		uint32_t irqRatio {0};
+		// The request in 16.67 MHz units, 0 while this mode does not drive the GT, and the one a parked GT resumes with
+		uint32_t irqRatio {0}, irqResume {0};
+		// Requests of others found in RPNSWREQ and replaced
+		uint32_t irqReplaced {0};
 		// The range of the last request, minimum in the upper half
 		uint32_t irqRange {0};
 		// debug.weg_gt_min_mhz and weg_gt_max_mhz, 0: no limit
 		uint32_t userMinMHz {0}, userMaxMHz {0};
+	public:
+		// Whether igfxrpsc=7 writes the GT frequency request itself
+		bool drivesGT() const { return __atomic_load_n(&irqRatio, __ATOMIC_ACQUIRE) != 0; }
+	private:
 		void registerSysctls();
 		uint32_t actualMHz();
 		void limitRequest(uint32_t &freq);

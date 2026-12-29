@@ -38,6 +38,8 @@ jobs:
           ./i915_test
           clang++ -std=c++17 -Wall -Wextra -fsanitize=address,undefined Tests/DPST/dpst_test.cpp -o dpst_test
           ./dpst_test
+          clang++ -std=c++17 -Wall -Wextra -fsanitize=address,undefined Tests/GuCSubmissions/guclog_test.cpp -o guclog_test
+          ./guclog_test
           clang++ -std=c++17 -Wall -Wextra -fsanitize=address,undefined Tests/DRRS/drrs_test.cpp -o drrs_test
           ./drrs_test
           clang++ -std=c++17 -Wall -Wextra -fsanitize=address,undefined Tests/VBT/vbt_test.cpp -o vbt_test
