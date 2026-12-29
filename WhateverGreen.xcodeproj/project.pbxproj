@@ -11,6 +11,16 @@
 		1C9CB7B01C789FF500231E41 /* kern_rad.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 1C9CB7AE1C789FF500231E41 /* kern_rad.cpp */; };
 		1C9CB7B11C789FF500231E41 /* kern_rad.hpp in Headers */ = {isa = PBXBuildFile; fileRef = 1C9CB7AF1C789FF500231E41 /* kern_rad.hpp */; };
 		2F30012424A00F2800C590C3 /* kern_igfx_pm.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 2F30012324A00F2800C590C3 /* kern_igfx_pm.cpp */; };
+		2FB646F86E77B85533B36676 /* kern_igfx_panel.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 2F478C5F171AC01681065D42 /* kern_igfx_panel.cpp */; };
+		2F5C4C0690CF9A99A3EDC823 /* kern_igfx_hibernate.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 2F0AA204C9AF5D3C5C8A302A /* kern_igfx_hibernate.cpp */; };
+		2F4FBD5E714C271CE405AA0D /* kern_igfx_forcewake.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 2F9FEEA9E80F633F5E3081A5 /* kern_igfx_forcewake.cpp */; };
+		2F91DC8FA4F250F208CBE792 /* kern_igfx_telemetry.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 2FF723184D8376FFDC5F4986 /* kern_igfx_telemetry.cpp */; };
+		2FCFA6BB837A1326B175801B /* kern_igfx_displaypolicy.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 2F406E2F084B25588B305A65 /* kern_igfx_displaypolicy.cpp */; };
+		2FF7CCEECACF61F3011F3962 /* kern_igfx_dmc.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 2F592124CCCB093A97E8B025 /* kern_igfx_dmc.cpp */; };
+		2FDFCA44112933B4787F0C2B /* kern_igfx_pcode.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 2F05656966F331DC37B777FB /* kern_igfx_pcode.cpp */; };
+		2F26E0E3FFEEC4ABD5AB7FF4 /* kern_igfx_gtpower.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 2FA639193572DE1AF67EE989 /* kern_igfx_gtpower.cpp */; };
+		2F7CF1BBA6CEFB724788DE35 /* kern_igfx_rpsirq.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 2F893178FFA1E5F1CE6BCCB7 /* kern_igfx_rpsirq.cpp */; };
+		2FFE5EF6C7A7E6F221388783 /* kern_igfx_rps.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 2F5DB9D5447BD5544A6A9B55 /* kern_igfx_rps.cpp */; };
 		2F340D519EFB363AD755CF57 /* kern_igfx_guc.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 2FCB44FA3DF381F29D50C62B /* kern_igfx_guc.cpp */; };
 		CE1970FF21C380DF00B02AB4 /* kern_nvhda.cpp in Sources */ = {isa = PBXBuildFile; fileRef = CE1970FD21C380DF00B02AB4 /* kern_nvhda.cpp */; };
 		CE19710021C380DF00B02AB4 /* kern_nvhda.hpp in Headers */ = {isa = PBXBuildFile; fileRef = CE1970FE21C380DF00B02AB4 /* kern_nvhda.hpp */; };
@@ -91,6 +101,16 @@
 		1CF01C921C8CF997002DCEA3 /* Changelog.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = Changelog.md; sourceTree = "<group>"; };
 		1CF01C931C8DF02E002DCEA3 /* LICENSE.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = LICENSE.txt; sourceTree = "<group>"; };
 		2F30012324A00F2800C590C3 /* kern_igfx_pm.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = kern_igfx_pm.cpp; sourceTree = "<group>"; };
+		2F478C5F171AC01681065D42 /* kern_igfx_panel.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = kern_igfx_panel.cpp; sourceTree = "<group>"; };
+		2F0AA204C9AF5D3C5C8A302A /* kern_igfx_hibernate.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = kern_igfx_hibernate.cpp; sourceTree = "<group>"; };
+		2F9FEEA9E80F633F5E3081A5 /* kern_igfx_forcewake.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = kern_igfx_forcewake.cpp; sourceTree = "<group>"; };
+		2FF723184D8376FFDC5F4986 /* kern_igfx_telemetry.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = kern_igfx_telemetry.cpp; sourceTree = "<group>"; };
+		2F406E2F084B25588B305A65 /* kern_igfx_displaypolicy.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = kern_igfx_displaypolicy.cpp; sourceTree = "<group>"; };
+		2F592124CCCB093A97E8B025 /* kern_igfx_dmc.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = kern_igfx_dmc.cpp; sourceTree = "<group>"; };
+		2F05656966F331DC37B777FB /* kern_igfx_pcode.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = kern_igfx_pcode.cpp; sourceTree = "<group>"; };
+		2FA639193572DE1AF67EE989 /* kern_igfx_gtpower.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = kern_igfx_gtpower.cpp; sourceTree = "<group>"; };
+		2F893178FFA1E5F1CE6BCCB7 /* kern_igfx_rpsirq.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = kern_igfx_rpsirq.cpp; sourceTree = "<group>"; };
+		2F5DB9D5447BD5544A6A9B55 /* kern_igfx_rps.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = kern_igfx_rps.cpp; sourceTree = "<group>"; };
 		2FCB44FA3DF381F29D50C62B /* kern_igfx_guc.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = kern_igfx_guc.cpp; sourceTree = "<group>"; };
 		5B9131F2258A8EFB0008530D /* FAQ.IntelHD.en.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = FAQ.IntelHD.en.md; sourceTree = "<group>"; };
 		5B9131F3258A8F090008530D /* FAQ.IntelHD.cn.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = FAQ.IntelHD.cn.md; sourceTree = "<group>"; };
@@ -226,6 +246,16 @@
 				D531F20726BE4DAC00224998 /* kern_igfx_kexts.cpp */,
 				D531F20826BE4DAC00224998 /* kern_igfx_kexts.hpp */,
 				2F30012324A00F2800C590C3 /* kern_igfx_pm.cpp */,
+				2F478C5F171AC01681065D42 /* kern_igfx_panel.cpp */,
+				2F0AA204C9AF5D3C5C8A302A /* kern_igfx_hibernate.cpp */,
+				2F9FEEA9E80F633F5E3081A5 /* kern_igfx_forcewake.cpp */,
+				2FF723184D8376FFDC5F4986 /* kern_igfx_telemetry.cpp */,
+				2F406E2F084B25588B305A65 /* kern_igfx_displaypolicy.cpp */,
+				2F592124CCCB093A97E8B025 /* kern_igfx_dmc.cpp */,
+				2F05656966F331DC37B777FB /* kern_igfx_pcode.cpp */,
+				2FA639193572DE1AF67EE989 /* kern_igfx_gtpower.cpp */,
+				2F893178FFA1E5F1CE6BCCB7 /* kern_igfx_rpsirq.cpp */,
+				2F5DB9D5447BD5544A6A9B55 /* kern_igfx_rps.cpp */,
 				2FCB44FA3DF381F29D50C62B /* kern_igfx_guc.cpp */,
 				CE7FC0A820F55E7400138088 /* kern_ngfx.cpp */,
 				CE7FC0A920F55E7400138088 /* kern_ngfx.hpp */,
@@ -493,6 +523,16 @@
 				CE766ED6210763B200A84567 /* kern_guc.cpp in Sources */,
 				CE7FC0B420F6809600138088 /* kern_shiki.cpp in Sources */,
 				2F30012424A00F2800C590C3 /* kern_igfx_pm.cpp in Sources */,
+				2FB646F86E77B85533B36676 /* kern_igfx_panel.cpp in Sources */,
+				2F5C4C0690CF9A99A3EDC823 /* kern_igfx_hibernate.cpp in Sources */,
+				2F4FBD5E714C271CE405AA0D /* kern_igfx_forcewake.cpp in Sources */,
+				2F91DC8FA4F250F208CBE792 /* kern_igfx_telemetry.cpp in Sources */,
+				2FCFA6BB837A1326B175801B /* kern_igfx_displaypolicy.cpp in Sources */,
+				2FF7CCEECACF61F3011F3962 /* kern_igfx_dmc.cpp in Sources */,
+				2FDFCA44112933B4787F0C2B /* kern_igfx_pcode.cpp in Sources */,
+				2F26E0E3FFEEC4ABD5AB7FF4 /* kern_igfx_gtpower.cpp in Sources */,
+				2F7CF1BBA6CEFB724788DE35 /* kern_igfx_rpsirq.cpp in Sources */,
+				2FFE5EF6C7A7E6F221388783 /* kern_igfx_rps.cpp in Sources */,
 				2F340D519EFB363AD755CF57 /* kern_igfx_guc.cpp in Sources */,
 				CE7FC0B120F563CA00138088 /* kern_ngfx_asm.S in Sources */,
 				CEA03B5E20EE825A00BA842F /* kern_weg.cpp in Sources */,
