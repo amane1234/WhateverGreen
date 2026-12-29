@@ -64,6 +64,15 @@ Add the `igfxpwr` values to combine them. Try one policy change per boot. The di
 * `weg-rps-control-mode`, `weg-power-psr-policy`, `weg-power-dc-policy` and `weg-power-native-modeset` confirm the selected modes.
 * `-igfxrc6fix` (Debug builds only) publishes `weg-rc6-*` status properties, which change only on RC6 events.
 
+## macOS 14.8.10: inlined register writes
+
+The controller of the 14.8.10 (23J643) CFL framebuffer calls `WriteRegister32` nowhere: the compiler inlined every write, so the write hook of WhateverGreen missed them (13.7.7, 15.8.2 and 26.7.5 are not like this). The inlined stores of the registers below now call into the hook (`kern_igfx_inline.hpp`). **Not booted**: compared statically, and the replaced instructions were run in user space. Keep a bootable copy of your EFI.
+
+* Backlight (`igfxdpst`, `-igfxblr`, `-igfxbls`), DPST control, pipe dithering (`-igfxdither6`), `DC_STATE_EN` (`igfxpwr=32/64`), pcode mailbox and `PIPECONF` (SAGV) and the link M/N values (`-igfxdrrs`).
+* Apple's code is changed only when one of these options is on. If any site differs from the compared build, none is hooked (`RWS:` in the system log).
+* With `-igfxblt` the backlight writes of `hwSetBacklight`, `LightUpEDP` and `hwSetPanelPower` stay as they are, and DPST only measures as before.
+* Not hooked: the PSR switches, the IPC watermarks and the `orl`/`andl` writes that keep the bits WhateverGreen sets.
+
 ## Observation (`igfxpwr=1` or `256`)
 
 Debug builds do this without the boot-arg. Wherever this document asks for a Debug build with `igfxpwr=1`, the Debug build is enough unless `-igfxnodiag` is given.

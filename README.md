@@ -170,10 +170,10 @@ From a checkout:
 | `igfxpavp=1` 		  | `igfxpavp` property on IGPU 	| Force enable PAVP output 	|
 | `igfxrpsc=1` 		 	| `rps-control` property on IGPU 	| Enable RPS control patch (improves IGPU performance) 	|
 | `igfxsnb=0` 		  | N/A 	| Disable IntelAccelerator name fix for Sandy Bridge CPUs 	|
-| `-igfxdrrs` | `enable-drrs` property on IGPU | Lower the refresh rate of the internal panel after one second without screen updates, using the low rate listed in its EDID. Needs firmware (VBT) that declares seamless DRRS for the panel |
+| `-igfxdrrs` | `enable-drrs` property on IGPU | Lower the refresh rate of the internal panel after one second without screen updates, using the low rate listed in its EDID. Needs firmware (VBT) that declares seamless DRRS for the panel. On macOS 14.8.10 the inlined writes of the framebuffer are hooked for it, **never booted** |
 | `-igfxdrrsbat` | `drrs-battery-only` property on IGPU | With `-igfxdrrs`: lower the refresh rate on battery power only |
 | `-igfxdrrsforce` | `force-drrs` property on IGPU | With `-igfxdrrs`: switch even if the VBT is missing or does not declare seamless DRRS. The panel may flicker or go black |
-| `-igfxdither6` | `enable-dither-6bpc` property on IGPU | Dither an internal panel with 6 bits per color to 6 bpc as Linux i915 does, instead of the 8 bpc of Apple's framebuffer. Not tested on hardware |
+| `-igfxdither6` | `enable-dither-6bpc` property on IGPU | Dither an internal panel with 6 bits per color to 6 bpc as Linux i915 does, instead of the 8 bpc of Apple's framebuffer. Not tested on hardware. On macOS 14.8.10 the inlined writes of the framebuffer are hooked for it, **never booted** |
 | `-igfxdmc` | `enable-dmc-load` and `dmc-firmware-path` properties on IGPU | Load the DMC firmware from a file when the display engine has none |
 | `-igfxs4cycle` | `enable-hibernate-display-cycle` property on IGPU | Put the display to sleep and wake it after a wake from hibernation, to fix a black screen (Skylake+ is where this was seen) |
 | `igfxs4cycledelay=1000` | `hibernate-display-cycle-delay` property on IGPU | Delay of the above in milliseconds, at most 30000 |
@@ -191,7 +191,7 @@ From a checkout:
 | `igfxeu=4` or `6` | `eu-limit` property on IGPU | Render contexts request 4 or 6 EUs per subslice instead of 8 (Kaby, Coffee and Comet Lake, KBL accelerator). A power experiment, large Metal compute work may hang the GPU (off by default, not tested on hardware) |
 | `igfxgtfloor=MHz` | `gt-floor-freq` property on IGPU | Lower the minimum GPU frequency requested with Apple GuC |
 | `igfxcdclk=337`, `450`, `540` | `cdclk-freq` property on IGPU (MHz) | Fixed display clock (CDCLK) instead of 675 MHz on Kaby, Coffee and Comet Lake, from the first display sleep and wake on. Modes the clock cannot feed are rejected. Only `337` was tested, on the panel of one Comet Lake laptop. See "Display clock" in `Manual/IntelPowerExperiments.md` |
-| `igfxdpst=1` to `4` | `dpst-level` property on IGPU | Content adaptive backlight (Intel DPST) for the internal LCD panel on Kaby, Coffee and Comet Lake. `1` only measures, `2` to `4` reduce the backlight by up to 10, 20 or 30% and brighten the pixels instead. Off by default. **Not tested on hardware.** See "Content adaptive backlight" in `Manual/IntelPowerExperiments.md` |
+| `igfxdpst=1` to `4` | `dpst-level` property on IGPU | Content adaptive backlight (Intel DPST) for the internal LCD panel on Kaby, Coffee and Comet Lake. `1` only measures, `2` to `4` reduce the backlight by up to 10, 20 or 30% and brighten the pixels instead. Off by default. **Not tested on hardware.** See "Content adaptive backlight" in `Manual/IntelPowerExperiments.md`. On macOS 14.8.10 the inlined writes of the framebuffer are hooked for it, **never booted** |
 | `-igfxrc6fix` | `enable-rc6-fix` property on IGPU | Report the RC6 setup (DEBUG binaries) |
 | `-igfxfreqprofile` | N/A | With `igfxpwr=1`, record a GT frequency histogram (DEBUG binaries) |
 | `dc6config=0`-`3` | `dc6config` property on IGPU | DC6 setting read by the Apple framebuffer (Apple boot argument, default 3) |
