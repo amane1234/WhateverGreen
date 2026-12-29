@@ -53,14 +53,15 @@ ioreg -rn AppleSmartBattery | grep -E '"(Voltage|Amperage|InstantAmperage|Curren
 
 - 전력(W) ≈ Voltage(mV) × |InstantAmperage|(mA) ÷ 1,000,000
 - `Amperage`와 `InstantAmperage`는 방전 중 음수이며, 부호 없는 64비트 값으로 보일 수 있습니다. 그런 경우 `2^64`를 빼서 해석합니다.
-- 값이 순간적으로 흔들리므로, 1초마다 60~300번 읽어 평균을 냅니다.
+- 이 큰 수는 awk로 빼면 안 됩니다. awk의 숫자는 정밀도가 모자라 결과가 0이 됩니다. bash의 `$((값))`은 음수로 바꿔 줍니다.
+- 값이 흔들리고 60초에 한 번쯤만 갱신되는 기기도 있으니, 10분 이상 평균을 냅니다. `Tools/weg-power.sh`가 이 일을 합니다.
 
 ```sh
-for i in $(seq 1 120); do
-  ioreg -rn AppleSmartBattery | awk -F' = ' '/"Voltage"/{v=$2} /"InstantAmperage"/{a=$2} END{if(a>2^63)a-=2^64; printf "%.3f\n", v*(a<0?-a:a)/1e6}'
-  sleep 1
-done | awk '{s+=$1; n++} END{printf "평균 %.3f W (%d회)\n", s/n, n}'
+Tools/weg-power.sh -l "설정 이름"         # 어댑터를 뽑고, 기본 30분
+sudo Tools/weg-power.sh -l "설정 이름"    # CPU+GPU 패키지 전력(4.2)도 함께
 ```
+
+결과는 `~/weg-power.csv`에 한 줄씩 쌓입니다. `-m`으로 분, `-f`로 파일을 바꿉니다. 잠자기, 밝기 변화, 어댑터 연결이 있었던 측정은 표시해 두고 비교에서 뺍니다. 설정마다 같은 이름으로 3번 이상 잰 뒤 `Tools/weg-power.sh -r`로 비교합니다.
 
 해킹토시에서는 `SMCBatteryManager`(VirtualSMC)가 있어야 `AppleSmartBattery`가 나옵니다. 배터리 통계의 갱신이 느린 기기도 있으니, 평균 구간을 길게 잡으세요.
 
