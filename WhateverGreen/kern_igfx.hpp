@@ -14,7 +14,6 @@
 #include "kern_igfx_rpsgov.hpp"
 #include "kern_igfx_regbit.hpp"
 #include "kern_igfx_i915.hpp"
-#include "kern_igfx_wa.hpp"
 #include "kern_igfx_dpst.hpp"
 #include "kern_igfx_pcode.hpp"
 
@@ -2358,29 +2357,6 @@ private:
 	} modReadDescriptorPatch;
 
 	/**
-	 *  The i915 hardware workarounds the accelerator driver leaves out: written unless -igfxnolinuxwa
-	 */
-	class LinuxWorkarounds: public PatchSubmodule {
-		bool apply {false};
-		size_t count {0};
-		void *accelerator {nullptr};
-		void (*forceWake)(void *, bool, uint32_t) {nullptr};
-		void (*orgPopulate)(void *) {nullptr};
-		// Debug builds read once more, after contexts have run
-		thread_call_t later {nullptr};
-		const uint64_t *lastWake {nullptr};
-		uint64_t wake {0};
-		void visit(bool write, const char *property);
-		static void readLater(thread_call_param_t param, thread_call_param_t);
-		static void populateResetRegisterList(void *that);
-	public:
-		// MARK: Patch Submodule IMP
-		void init() override;
-		void processKernel(KernelPatcher &patcher, DeviceInfo *info) override;
-		void processGraphicsKext(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) override;
-	} modLinuxWorkarounds;
-	
-	/**
 	 *  A submodule to patch backlight register values and thus avoid 3-minute black screen on KBL+
 	 *
 	 *  @note Supported Platforms: KBL, CFL, ICL.
@@ -3513,7 +3489,7 @@ private:
 	/**
 	 *  A collection of submodules
 	 */
-	PatchSubmodule *submodules[26] = {
+	PatchSubmodule *submodules[25] = {
 		&modDVMTCalcFix,
 		&modDPCDMaxLinkRateFix,
 		&modCoreDisplayClockFix,
@@ -3530,7 +3506,6 @@ private:
 		&modBlackScreenFix,
 		&modPAVPDisabler,
 		&modReadDescriptorPatch,
-		&modLinuxWorkarounds,
 		&modBacklightRegistersFix,
 		&modBacklightRegistersAltFix,
 		&modBacklightSmoother,
