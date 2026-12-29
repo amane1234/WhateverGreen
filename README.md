@@ -66,6 +66,10 @@ Read [FAQs](./Manual/) and avoid asking any questions. No support is provided fo
 
 The options of this fork are described in detail in [IntelPowerExperiments](./Manual/IntelPowerExperiments.md). To measure their effect on power draw, see [MeasuringPower](./Manual/MeasuringPower.md) (Korean).
 
+#### Sources of the Intel power options
+
+`kern_igfx_pm.cpp` holds the hooks and their order. The features are in `kern_igfx_rps.cpp` (load and policy), `kern_igfx_rpsirq.cpp` (`igfxrpsc=7`), `kern_igfx_gtpower.cpp`, `kern_igfx_pcode.cpp` (SAGV, IPC, ring table), `kern_igfx_dmc.cpp`, `kern_igfx_displaypolicy.cpp`, `kern_igfx_panel.cpp` (DRRS, dithering), `kern_igfx_hibernate.cpp`, `kern_igfx_guc.cpp` (`igfxfw=1`), `kern_igfx_forcewake.cpp` and `kern_igfx_telemetry.cpp`. What a branch turns on by itself is in `kern_igfx_defaults.hpp`, the only source file in which `experimental` and `Personal-(UHD-620)` differ.
+
 #### Boot arguments
 
 `Tools/weg-options.sh` works out the values for the Intel power options of this fork. It asks which features you want and prints the boot-args and the DeviceProperties for them. It only prints and changes nothing.
