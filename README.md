@@ -55,8 +55,8 @@ device property는 IGPU 디바이스에 넣습니다. 켜고 끄는 항목(`enab
 | `-igfxdynfbc` | `enable-dynamic-fbc` | 동적 FBC 요청. DVMT 96MB의 Comet Lake 노트북 한 대에서 동작 확인. 이전 시험에서는 패닉이 난 적이 있음 |
 | `-igfxfbctimerguard` | `enable-fbc-timer-guard` | FBC 타이머 보호. CFL 프레임버퍼 드라이버가 15.8.2 (24H232), 13.7.7 (22H722), 14.8.10 (23J643), 26.7.5 (25G450) 빌드와 정확히 같을 때만 동작. 15.8.2 외의 세 버전은 **부팅해 보지 않았습니다** |
 | `-igfxpmlifecycle` | `enable-pm-lifecycle` | 전원 상태 추적과 FBC 검증. CFL 프레임버퍼 드라이버가 15.8.2 (24H232), 13.7.7 (22H722), 14.8.10 (23J643), 26.7.5 (25G450) 빌드와 정확히 같을 때만 동작. 15.8.2 외의 세 버전은 **부팅해 보지 않았습니다** |
-| `-igfxdrrs` | `enable-drrs` | 내장 패널이 1초 동안 그대로면 EDID의 낮은 주사율(예: 60→48Hz)로 낮춤. 꺼져 있음([확인 범위](#확인-범위)) |
-| `-igfxdither6` | `enable-dither-6bpc` | EDID상 색당 6비트인 내장 패널에서 디더링 목표를 8비트 대신 6비트로 함 (Linux i915처럼, Kaby/Coffee/Comet Lake). 실제 Mac에서 확인하지 않음 |
+| `-igfxdrrs` | `enable-drrs` | 내장 패널이 1초 동안 그대로면 EDID의 낮은 주사율(예: 60→48Hz)로 낮춤. 꺼져 있음([확인 범위](#확인-범위)). macOS 14.8.10 (23J643)에서는 드라이버에 인라인된 쓰기를 훅으로 되돌려 동작하게 했으며 **부팅해 보지 않았습니다** |
+| `-igfxdither6` | `enable-dither-6bpc` | EDID상 색당 6비트인 내장 패널에서 디더링 목표를 8비트 대신 6비트로 함 (Linux i915처럼, Kaby/Coffee/Comet Lake). 실제 Mac에서 확인하지 않음. macOS 14.8.10 (23J643)에서는 드라이버에 인라인된 쓰기를 훅으로 되돌려 동작하게 했으며 **부팅해 보지 않았습니다** |
 | `igfxcdclk=540`, `450`, `337` | `cdclk-freq` (숫자, MHz) | 디스플레이 클럭(CDCLK)을 동적 CDCLK 대신 이 값으로 고정 (Kaby/Coffee/Comet Lake). 화면이 한 번 꺼졌다 켜진 뒤부터 적용. 클럭이 감당하지 못하는 해상도는 목록에서 빠짐. `337`은 Comet Lake 노트북 한 대의 내장 화면(1920x1080, HiDPI 1280x720)에서만 확인. `Manual/IntelPowerExperiments.md`의 Display clock 항목 참고 |
 | `igfxpwr=8` | `enable-epp-boost` | CPU의 HWP EPP를 부스트에 반영 |
 | `igfxpwr=16`, `32`, `64` | `disable-psr`, `limit-dc5`, `disable-dc-states` | PSR 끔, DC 상태를 DC5로 제한, DC5/DC6 끔 |
@@ -71,7 +71,7 @@ device property는 IGPU 디바이스에 넣습니다. 켜고 끄는 항목(`enab
 | `sysctl debug.weg_gt_min_mhz`, `weg_gt_max_mhz`, `weg_gt_act_mhz` | boot-arg 아님 (`igfxrpsc=6`, `7`일 때) | Linux의 `gt_min/max/act_freq_mhz`처럼 실행 중에 클럭 하한·상한(MHz, `0`은 없음, `sudo` 필요)을 정하고 실제 클럭을 읽음(`7`에서만). 상한은 대기·늦은 프레임 부스트도 막고, 하한은 온도·전원 상한을 넘지 않음. **실기에서 확인하지 않음** |
 | `igfxgtfloor=MHz` | `gt-floor-freq` (MHz 숫자) | Apple GuC 사용 시 최소 GPU 주파수 하한 낮춤 |
 | `-igfxrc6fix` | `enable-rc6-fix` | RC6 설정 보고 (Debug 빌드에서만 동작) |
-| `igfxdpst=1`~`4` | `dpst-level` (숫자) | 화면 내용에 따라 백라이트를 낮추고 픽셀을 밝게 보정(DPST). `1`은 측정만, `2`~`4`는 최대 10, 20, 30%까지 낮춤. 내장 LCD만. **실기에서 확인하지 않음.** `Manual/IntelPowerExperiments.md`의 Content adaptive backlight 항목 참고 |
+| `igfxdpst=1`~`4` | `dpst-level` (숫자) | 화면 내용에 따라 백라이트를 낮추고 픽셀을 밝게 보정(DPST). `1`은 측정만, `2`~`4`는 최대 10, 20, 30%까지 낮춤. 내장 LCD만. **실기에서 확인하지 않음.** `Manual/IntelPowerExperiments.md`의 Content adaptive backlight 항목 참고. macOS 14.8.10 (23J643)에서는 드라이버에 인라인된 쓰기를 훅으로 되돌려 동작하게 했으며 **부팅해 보지 않았습니다** (`-igfxblt` 없이 사용) |
 | `-igfxbls` | `enable-backlight-smoother` | 백라이트 부드럽게 |
 | `-igfxblr` | `enable-backlight-registers-fix` | 백라이트 레지스터 수정 |
 | `-igfxblt` | `enable-backlight-registers-alternative-fix` | 백라이트 대체 수정 |

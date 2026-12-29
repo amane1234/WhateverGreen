@@ -1,6 +1,7 @@
  WhateverGreen Changelog
 =======================
 #### v1.7.1
+- macOS 14.8.10: `igfxdpst`, `-igfxdither6`, `-igfxdrrs`, the DC state and SAGV options and `-igfxblr` see the register writes again that the CFL framebuffer inlined into its controller. Compared statically with that build only, not booted.
 - Fixed `igfxfw=1` hanging the GPU on macOS 10.15 to 14 and 26: Apple's reference scheduler was selected there without the GuC patches. 10.15 to 12 use the host scheduler now (not tested on those versions)
 - `igfxfw=1` on macOS 13.7.7, 14.8.10 and 26.7.5 too. Their accelerator drivers were compared with 15.8.2, any other build keeps the host scheduler. Not booted on those versions, a hang or panic is possible
 - `-igfxfbctimerguard` on macOS 13.7.7, 14.8.10 and 26.7.5 too (the controller of 14.8.10 has other offsets). Compared with 15.8.2 in the CFL framebuffer drivers, not booted on those versions.

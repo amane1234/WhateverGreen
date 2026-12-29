@@ -10,6 +10,7 @@
 #include "kern_guc.hpp"
 #include "kern_agdc.hpp"
 #include "kern_igfx_kexts.hpp"
+#include "kern_igfx_inline.hpp"
 
 #include <Headers/kern_api.hpp>
 #include <Headers/kern_cpu.hpp>
@@ -1653,7 +1654,102 @@ void IGFX::MMIORegistersWriteSupport::processFramebufferKext(KernelPatcher &patc
 	if (!patcher.routeMultiple(index, &request, 1, address, size)) {
 		SYSLOG("igfx", "RWS: Failed to resolve the symbol of WriteRegister32. Will disable all submodules that rely on this one.");
 		disableDependentSubmodules();
+	} else if (framebuffer.isOneOf(&kextIntelCFLFb)) {
+		installInlinedWrites(patcher, index, address, size);
 	}
+}
+
+// Where each patched write of inlinedWrites returns to
+static mach_vm_address_t inlinedReturns[arrsize(inlinedWrites)];
+
+// What the patched instructions call. Every register and the flags come back as the replaced instructions would
+// leave them; Apple's functions there use no XMM register, and the kernel keeps nothing below the stack pointer
+__attribute__((naked)) static void inlinedWriteStub() {
+	__asm__ volatile(
+		"pushfq\n"
+		"pushq %r15\n pushq %r14\n pushq %r13\n pushq %r12\n pushq %r11\n pushq %r10\n pushq %r9\n pushq %r8\n"
+		"pushq %rdi\n pushq %rsi\n pushq %rbp\n pushq %rsp\n pushq %rbx\n pushq %rdx\n pushq %rcx\n pushq %rax\n"
+		"movq %rsp, %rdi\n"
+		"movq %rsp, %rbx\n"
+		"andq $-16, %rsp\n"
+		"callq _wegInlinedWrite\n"
+		"movq %rbx, %rsp\n"
+		"popq %rax\n popq %rcx\n popq %rdx\n popq %rbx\n addq $8, %rsp\n popq %rbp\n popq %rsi\n popq %rdi\n"
+		"popq %r8\n popq %r9\n popq %r10\n popq %r11\n popq %r12\n popq %r13\n popq %r14\n popq %r15\n"
+		"popfq\n"
+		"retq"
+	);
+}
+
+// The registers as the stub pushed them, by their x86-64 numbers, then the flags and the address behind the call
+void IGFX::MMIORegistersWriteSupport::inlinedWrite(uint64_t *registers) {
+	for (size_t i = 0; i < arrsize(inlinedWrites); ++i) {
+		if (inlinedReturns[i] != registers[17])
+			continue;
+		auto &site = inlinedWrites[i];
+		InlinedStore store;
+		if (!decodeInlinedWrite(site.bytes, site.length, site.controller, store))
+			return;
+		auto controller = reinterpret_cast<void *>(registers[site.controller]);
+		uint32_t reg = 0, value = 0;
+		emulateInlinedWrite(store, registers, reinterpret_cast<uint64_t>(getMember<void *>(controller, 0x1A08)), reg, value);
+		return wrapWriteRegister32(controller, reg, value);
+	}
+}
+
+// The CFL framebuffer of macOS 14.8.10 has no call of WriteRegister32 left in its controller, so the hook above misses
+// those writes. Each inlined store of a register that a submodule watches becomes a call into the hook
+void IGFX::MMIORegistersWriteSupport::installInlinedWrites(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) {
+	auto &igfx = *callbackIGFX;
+	// Without a patch that needs those writes Apple's code stays as it is
+	if (!matchesUUID(address, size, InlinedWritesUUID) ||
+		!(igfx.modDisplayPowerSaving.enabled || igfx.modPanelDithering.enabled || igfx.modPanelDRRS.enabled ||
+		  igfx.modBacklightRegistersFix.enabled || igfx.modBacklightSmoother.enabled ||
+		  (igfx.powerOptions & (LimitDC5 | DisableDC | ReportSAGV | ManageSAGV | ForceSAGV))))
+		return;
+
+	const bool blt = igfx.modBacklightRegistersAltFix.enabled;
+	const auto stub = reinterpret_cast<mach_vm_address_t>(inlinedWriteStub);
+	mach_vm_address_t sites[arrsize(inlinedWrites)] {};
+	// Every site is checked before the first one is changed
+	for (size_t i = 0; i < arrsize(inlinedWrites); ++i) {
+		auto &site = inlinedWrites[i];
+		if (blt && site.panel)
+			continue;
+		const auto function = patcher.solveSymbol(index, site.symbol, address, size);
+		if (!function)
+			patcher.clearError();
+		const auto at = function + site.offset;
+		const auto reach = static_cast<int64_t>(stub - (at + 5));
+		InlinedStore store;
+		if (!function || at < address || at + site.length > address + size ||
+			memcmp(reinterpret_cast<const void *>(at), site.bytes, site.length) ||
+			!decodeInlinedWrite(site.bytes, site.length, site.controller, store) || reach != static_cast<int32_t>(reach)) {
+			SYSLOG("igfx", "RWS: inlined write %lu does not match, none is hooked", i);
+			return;
+		}
+		sites[i] = at;
+	}
+
+	size_t hooked = 0;
+	for (size_t i = 0; i < arrsize(inlinedWrites); ++i) {
+		if (!sites[i])
+			continue;
+		// call stub, then nops to the end of the replaced instructions
+		uint8_t patch[sizeof(InlinedWrite::bytes)];
+		memset(patch, 0x90, sizeof(patch));
+		patch[0] = 0xE8;
+		const auto reach = static_cast<int32_t>(stub - (sites[i] + 5));
+		lilu_os_memcpy(patch + 1, &reach, sizeof(reach));
+		inlinedReturns[i] = sites[i] + 5;
+		if (patcher.routeBlock(sites[i], patch, inlinedWrites[i].length) != 0) {
+			SYSLOG("igfx", "RWS: failed to hook inlined write %lu", i);
+			patcher.clearError();
+		} else {
+			++hooked;
+		}
+	}
+	SYSLOG("igfx", "RWS: hooked %lu inlined writes of macOS 14.8.10", hooked);
 }
 
 void IGFX::MMIORegistersWriteSupport::disableDependentSubmodules() {

@@ -990,6 +990,10 @@ private:
 		 *  @note This wrapper function monitors the register address and invokes registered injectors.
 		 */
 		static void wrapWriteRegister32(void *controller, uint32_t address, uint32_t value);
+
+		// macOS 14.8.10 inlined the calls of the controller, see kern_igfx_inline.hpp
+		void installInlinedWrites(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size);
+		static void inlinedWrite(uint64_t *registers) __asm__("_wegInlinedWrite") __attribute__((used));
 		
 		// MARK: Patch Submodule IMP
 		void init() override;
