@@ -2662,12 +2662,15 @@ static bool gucUnfinished(void *accelerator, const GuCRecovery::Submission &subm
 
 // Apple sends pmNotify, on which its own requests for a GPU clock and the power features of WhateverGreen ride,
 // from the execlist command streamer only. Do what submitExecList does from the submissions to GuC: ask, write
-// the answer to RPNSWREQ and ask again every 40 ms while the GPU works
+// the answer to RPNSWREQ and ask again while the GPU works: every 40 ms, or 100 ms while the interrupts of
+// igfxrpsc=7 drive the clock and a submission wakes it
 static struct {
 	thread_call_t call;
 	void *accelerator;
 	uint32_t type;    // of the context submitted last on the render engine, an argument of the notification
 	uint32_t pushes, pending, asleep;
+	// Between two notifications
+	uint32_t interval;
 	// Of the last tick
 	uint32_t seen, rc6, idle;
 	uint64_t time;
@@ -2686,6 +2689,10 @@ static struct {
 	// Answers, busy and idle, of Apple's isGpuIdle and of the one used
 	uint32_t apple[2], ours[2];
 } gucIdle;
+
+bool IGFX::gucClockSubmitted() {
+	return callbackIGFX->modRPSControlPatch.gucSubmitted();
+}
 
 // Only one call is ever queued or running
 static void gucNotifyKick() {
@@ -2734,9 +2741,11 @@ static void gucNotifyTick(thread_call_param_t, thread_call_param_t) {
 
 	gucNotify.idle = pushes != gucNotify.seen || busy > 5 ? 0 : gucNotify.idle + 1;
 	gucNotify.seen = pushes;
-	if (gucNotify.idle < 5) {
+	const uint32_t interval = __atomic_load_n(&gucNotify.interval, __ATOMIC_RELAXED);
+	// 200 ms of idle ends the calls
+	if (gucNotify.idle < 200 / interval) {
 		uint64_t deadline = 0;
-		clock_interval_to_deadline(40, kMillisecondScale, &deadline);
+		clock_interval_to_deadline(interval, kMillisecondScale, &deadline);
 		thread_call_enter_delayed(gucNotify.call, deadline);
 		return;
 	}
@@ -2822,6 +2831,7 @@ static bool wrapGuCPush(void *that, void *context, uint32_t tail, uint32_t unuse
 			gucNotify.type = getMember<uint8_t>(context, 0x66);
 		gucNotify.accelerator = getMember<void *>(that, 0x10);
 		__atomic_fetch_add(&gucNotify.pushes, 1, __ATOMIC_RELEASE);
+		__atomic_store_n(&gucNotify.interval, IGFX::gucClockSubmitted() ? 100 : 40, __ATOMIC_RELAXED);
 		gucNotifyKick();
 	}
 	return r;
