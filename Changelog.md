@@ -1,6 +1,7 @@
  WhateverGreen Changelog
 =======================
 #### v1.7.1
+- The power management sources are split by feature, and `kern_igfx_defaults.hpp` is the only source file in which the experimental and the Personal branch differ. No change in behaviour intended (not booted). This branch gains `-igfxdrrsbat` / `drrs-battery-only`, `igfxhswpf=1` and the `enable-*` properties of what is on by default; `-igfxdrrs` still does not ask the VBT
 - Fixed the dynamic display clock (`igfxpwr=4`) staying too low with `-igfxnos4fix` for an external display that is connected while the panel is on: that option turns off the display cycle after hibernation only now (not tested on hardware)
 - macOS 14.8.10: `igfxpwr=524288` and `4194304` see the pcode requests of Apple's driver, so that theirs no longer mix with them (not booted)
 - `igfxrpsc=7`: page flips program the thresholds of the high power zone into the GPU at the next step or within 100 ms, as in i915, instead of only changing the zone in WhateverGreen (not tested on hardware)

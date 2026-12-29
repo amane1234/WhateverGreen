@@ -56,6 +56,7 @@ device property는 IGPU 디바이스에 넣습니다. 켜고 끄는 항목(`enab
 | `-igfxfbctimerguard` | `enable-fbc-timer-guard` | FBC 타이머 보호. CFL 프레임버퍼 드라이버가 15.8.2 (24H232), 13.7.7 (22H722), 14.8.10 (23J643), 26.7.5 (25G450) 빌드와 정확히 같을 때만 동작. 15.8.2 외의 세 버전은 **부팅해 보지 않았습니다** |
 | `-igfxpmlifecycle` | `enable-pm-lifecycle` | 전원 상태 추적과 FBC 검증. CFL 프레임버퍼 드라이버가 15.8.2 (24H232), 13.7.7 (22H722), 14.8.10 (23J643), 26.7.5 (25G450) 빌드와 정확히 같을 때만 동작. 15.8.2 외의 세 버전은 **부팅해 보지 않았습니다** |
 | `-igfxdrrs` | `enable-drrs` | 내장 패널이 1초 동안 그대로면 EDID의 낮은 주사율(예: 60→48Hz)로 낮춤. 꺼져 있음([확인 범위](#확인-범위)). macOS 14.8.10 (23J643)에서는 드라이버에 인라인된 쓰기를 훅으로 되돌려 동작하게 했으며 **부팅해 보지 않았습니다** |
+| `-igfxdrrsbat` | `drrs-battery-only` | `-igfxdrrs`를 배터리에서만 사용. **실기에서 확인하지 않음** |
 | `-igfxdither6` | `enable-dither-6bpc` | EDID상 색당 6비트인 내장 패널에서 디더링 목표를 8비트 대신 6비트로 함 (Linux i915처럼, Kaby/Coffee/Comet Lake). 실제 Mac에서 확인하지 않음. macOS 14.8.10 (23J643)에서는 드라이버에 인라인된 쓰기를 훅으로 되돌려 동작하게 했으며 **부팅해 보지 않았습니다** |
 | `igfxcdclk=540`, `450`, `337` | `cdclk-freq` (숫자, MHz) | 디스플레이 클럭(CDCLK)을 동적 CDCLK 대신 이 값으로 고정 (Kaby/Coffee/Comet Lake). 화면이 한 번 꺼졌다 켜진 뒤부터 적용. 클럭이 감당하지 못하는 해상도는 목록에서 빠짐. `337`은 Comet Lake 노트북 한 대의 내장 화면(1920x1080, HiDPI 1280x720)에서만 확인. `Manual/IntelPowerExperiments.md`의 Display clock 항목 참고 |
 | `igfxpwr=8` | `enable-epp-boost` | CPU의 HWP EPP를 부스트에 반영 |
@@ -191,6 +192,12 @@ igfxfbc=2 -igfxfbctimerguard
 | --- | --- |
 | `WhateverGreen/kern_igfx.cpp` | boot-arg 파싱(`processKernel`), 플랫폼 플래그 처리(`applyPowerFlags`), 감독 veto 우회(`wrapWriteFBCControl`, `refreshFBC`), 로그(`noteForcedFBC`) |
 | `WhateverGreen/kern_igfx.hpp` | `forceFBC`, `forceDynamicFBC`, `noteForcedFBC` 선언 |
+| `WhateverGreen/kern_igfx_defaults.hpp` | **이 브랜치에서 기본으로 켜는 것.** `experimental`과 다른 소스는 이 파일뿐입니다 |
+| `WhateverGreen/kern_igfx_pm.cpp` | 전원 관리의 중심: 후킹과 순서, 이벤트, RC6 감시 |
+| `WhateverGreen/kern_igfx_rps.cpp`, `kern_igfx_rpsirq.cpp` | GPU 부하 측정과 정책(`igfxrpsc=3`~`6`), 인터럽트 방식(`igfxrpsc=7`) |
+| `WhateverGreen/kern_igfx_gtpower.cpp`, `kern_igfx_pcode.cpp`, `kern_igfx_dmc.cpp` | 파워 게이팅과 GT 레지스터, SAGV·IPC·링 표, DMC 펌웨어 로드 |
+| `WhateverGreen/kern_igfx_panel.cpp`, `kern_igfx_displaypolicy.cpp`, `kern_igfx_hibernate.cpp` | DRRS와 디더링, PSR·DC·eDP 링크, 하이버네이트 뒤 화면 |
+| `WhateverGreen/kern_igfx_guc.cpp`, `kern_igfx_forcewake.cpp`, `kern_igfx_telemetry.cpp` | `igfxfw=1`, ForceWake, Debug 빌드의 `weg-*` 값 |
 | `Manual/IntelPowerExperiments.md` | 기존 `igfxpwr` 등 전원 실험 옵션과 FBC 관련 상세 설명 |
 | `Changelog.md` | 변경 내역 |
 
