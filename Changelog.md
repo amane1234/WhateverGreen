@@ -1,6 +1,10 @@
  WhateverGreen Changelog
 =======================
 #### v1.7.2
+- Fixed `igfxpwr=4` leaving the display clock too low for an external display that is connected while the panel is on, unless `-igfxs4cycle` was set too: the displays are turned off and on for it without that option now (not tested on hardware)
+- macOS 14.8.10: `igfxpwr=524288` and `4194304` see the pcode requests of Apple's driver, so that theirs no longer mix with them (not booted)
+- `igfxrpsc=7`: page flips program the thresholds of the high power zone into the GPU at the next step or within 100 ms, as in i915, instead of only changing the zone in WhateverGreen (not tested on hardware)
+- `igfxrpsc=7` with `igfxfw=1`: when GuC cannot be used, the interrupt mask is the one of the host scheduler (not tested on hardware)
 - macOS 14.8.10: `igfxdpst`, `-igfxdither6`, `-igfxdrrs`, the DC state and SAGV options and `-igfxblr` see the register writes again that the CFL framebuffer inlined into its controller. Compared statically with that build only, not booted.
 - Fixed `igfxfw=1` hanging the GPU on macOS 10.15 to 14 and 26: Apple's reference scheduler was selected there without the GuC patches. 10.15 to 12 use the host scheduler now (not tested on those versions)
 - `igfxfw=1` on macOS 13.7.7, 14.8.10 and 26.7.5 too. Their accelerator drivers were compared with 15.8.2, any other build keeps the host scheduler. Not booted on those versions, a hang or panic is possible

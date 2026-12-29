@@ -1350,6 +1350,11 @@ private:
 		 */
 		bool needsModeset(void *controller, void *framebuffer, void *displayPath, void *crtParams);
 		
+		/**
+		 *  @return true if the displays may have to be turned off and on for the clock (igfxpwr=4)
+		 */
+		bool needsDisplayCycle() const { return enabled && automatic; }
+		
 		// MARK: Patch Submodule IMP
 		void init() override;
 		void processKernel(KernelPatcher &patcher, DeviceInfo *info) override;
@@ -1760,8 +1765,10 @@ private:
 		[[maybe_unused]] uint32_t appleRatio {0};
 		// rps-control=7: i915 4.19 RPS, driven by the PM interrupts of the GT. It is mode 6 for everything else,
 		// and the sampled policy of mode 6 drives the GT until the first submission and if no interrupt arrives
-		bool linuxIrq {false}, irqGuC {false}, irqDead {false}, irqParked {true};
+		bool linuxIrq {false}, irqDead {false}, irqParked {true};
 		RPSGovernor irqGovernor;
+		// The zone whose thresholds the registers hold
+		uint8_t irqZone {RPSGovernor::LowPower};
 		IOLock *irqLock {nullptr};
 		thread_call_t irqCall {nullptr}, irqTick {nullptr};
 		void *irqAccelerator {nullptr};
@@ -1787,6 +1794,8 @@ private:
 	public:
 		// Whether igfxrpsc=7 writes the GT frequency request itself
 		bool drivesGT() const { return __atomic_load_n(&irqRatio, __ATOMIC_ACQUIRE) != 0; }
+		// Whether requests go to the pcode besides those of SAGV: Apple's own have to be seen then
+		bool usesPcode() const { return ringTable || efficient; }
 	private:
 		void registerSysctls();
 		uint32_t actualMHz();

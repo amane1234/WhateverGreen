@@ -205,7 +205,6 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 		if (rpsc == 7) {
 			// Apple's GuC firmware manages the frequency itself
 			linuxIrq = callbackIGFX->fwLoadMode != FW_APPLE;
-			irqGuC = callbackIGFX->fwLoadMode == FW_GENERIC;
 			rpsc = 6;
 		}
 		enabled = rpsc > 0 && available;
@@ -1145,7 +1144,7 @@ void IGFX::RPSControlPatch::irqStep() {
 	auto mmio = getMember<uint8_t *>(accelerator, 0x11F8);
 	auto reg = [mmio](uint32_t offset) { return reinterpret_cast<volatile uint32_t *>(mmio + offset); };
 	auto thresholds = [&]() {
-		const uint8_t zone = irqGovernor.power;
+		const uint8_t zone = irqZone = irqGovernor.power;
 		const uint32_t up = RPSGovernor::upIntervalMs(zone) * 1000;
 		*reg(0xA068) = RPSGovernor::interval(up);                                            // GEN6_RP_UP_EI
 		*reg(0xA02C) = RPSGovernor::interval(up * RPSGovernor::upThreshold(zone) / 1000);    // GEN6_RP_UP_THRESHOLD
@@ -1159,7 +1158,9 @@ void IGFX::RPSControlPatch::irqStep() {
 		__atomic_store_n(&irqRatio, value, __ATOMIC_RELEASE);
 		irqRange = range;
 	};
-	const uint32_t off = RPSGovernor::pmMask(0, 0, 0, irqGuC); // every event masked
+	// Read here: igfxfw=1 can still fall back to the host scheduler when the accelerator driver is patched
+	const bool guc = callbackIGFX->fwLoadMode == FW_GENERIC;
+	const uint32_t off = RPSGovernor::pmMask(0, 0, 0, guc); // every event masked
 
 	const uint32_t events = __atomic_exchange_n(&irqEvents, 0, __ATOMIC_ACQ_REL);
 	for (unsigned i = 0; i < 3; i++)
@@ -1191,22 +1192,23 @@ void IGFX::RPSControlPatch::irqStep() {
 			// Media turbo, hardware normal mode, media is GFX, enable, busy average up, idle average down
 			*reg(0xA024) = 1U << 11 | 2U << 9 | 1U << 8 | 1U << 7 | 2U << 3 | 2U;
 			thresholds();
-			request(value, RPSGovernor::pmMask(value, minF, maxF, irqGuC));
+			request(value, RPSGovernor::pmMask(value, minF, maxF, guc));
 			irqRc6 = rc6;
 			irqRc6At = now;
 		}
 	} else {
 		// A changed range moves the request and the masks without an interrupt
-		if (events || boost || range != irqRange) {
-			const auto zone = irqGovernor.power;
-			const uint32_t value = irqGovernor.interrupt(events, minF, maxF, eff, rp1, rp0, boost);
-			if (irqGovernor.power != zone)
-				thresholds();
-			request(value, RPSGovernor::pmMask(value, minF, maxF, irqGuC));
-		} else if (*reg(0xA008) >> GEN9_FREQUENCY_SHIFT != irqRatio) {
+		const bool step = events || boost || range != irqRange;
+		const uint32_t value = step ? irqGovernor.interrupt(events, minF, maxF, eff, rp1, rp0, boost) : irqRatio;
+		// markInteractive() above changes the zone without a step
+		if (irqGovernor.power != irqZone)
+			thresholds();
+		if (step) {
+			request(value, RPSGovernor::pmMask(value, minF, maxF, guc));
+		} else if (*reg(0xA008) >> GEN9_FREQUENCY_SHIFT != value) {
 			// An answer to pmNotify from before the last step was written after it
 			irqReplaced++;
-			request(irqRatio, RPSGovernor::pmMask(irqRatio, minF, maxF, irqGuC));
+			request(value, RPSGovernor::pmMask(value, minF, maxF, guc));
 		}
 		// i915 parks once no request is left. Here: nothing submitted and the GT in RC6 for 100 ms
 		if (now - irqRc6At >= 100000000) {
@@ -3380,8 +3382,11 @@ bool IGFX::HibernateDisplayCycle::wakingFromHibernate() const {
 }
 
 void IGFX::HibernateDisplayCycle::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
-	enabled = checkKernelArgument("-igfxs4cycle") ||
+	const bool hibernate = checkKernelArgument("-igfxs4cycle") ||
 		(info->videoBuiltin && propertyOn(info->videoBuiltin, "enable-hibernate-display-cycle"));
+	// igfxpwr=4 only calls cycleSoon(). Its submodule comes first in the list, so it has read its options already
+	const bool clock = callbackIGFX->modCoreDisplayClockLimit.needsDisplayCycle();
+	enabled = hibernate || clock;
 	if (!enabled)
 		return;
 
@@ -3392,12 +3397,17 @@ void IGFX::HibernateDisplayCycle::processKernel(KernelPatcher &patcher, DeviceIn
 
 	// The restore sets kIOHibernateStateWakingFromHibernate and the next sleep clears it,
 	// so it tells an S4 wake apart from an S3 wake for the whole time the system is awake.
-	hibernateState = reinterpret_cast<const uint32_t *>(patcher.solveSymbol(KernelPatcher::KernelID, "_gIOHibernateState"));
-	if (!hibernateState) {
-		patcher.clearError();
-		SYSLOG("igfx", "HDC: Failed to resolve gIOHibernateState, the hibernate display cycle stays off.");
-		enabled = false;
-		return;
+	// Without it no wake counts as one from hibernation, and only cycleSoon() is left.
+	if (hibernate) {
+		hibernateState = reinterpret_cast<const uint32_t *>(patcher.solveSymbol(KernelPatcher::KernelID, "_gIOHibernateState"));
+		if (!hibernateState) {
+			patcher.clearError();
+			SYSLOG("igfx", "HDC: Failed to resolve gIOHibernateState, the hibernate display cycle stays off.");
+			if (!clock) {
+				enabled = false;
+				return;
+			}
+		}
 	}
 
 	cycleCall = thread_call_allocate(reinterpret_cast<thread_call_func_t>(cycle), this);
@@ -3412,12 +3422,14 @@ void IGFX::HibernateDisplayCycle::processKernel(KernelPatcher &patcher, DeviceIn
 	OSSafeReleaseNULL(matching);
 
 	if (!systemNotifier || !publishNotifier) {
-		SYSLOG("igfx", "HDC: Failed to register the power notifications, the hibernate display cycle stays off.");
+		SYSLOG("igfx", "HDC: Failed to register the power notifications, the display cycle stays off.");
 		deinit();
 		enabled = false;
 		return;
 	}
 
+	if (!hibernateState)
+		return;
 	if (info->videoBuiltin)
 		diagProperty(info->videoBuiltin, "weg-hibernate-display-cycle-delay", delay, 32);
 	DBGLOG("igfx", "HDC: Enabled, the display is cycled %u ms after it powers on after an S4 wake.", delay);

@@ -1716,7 +1716,7 @@ void IGFX::MMIORegistersWriteSupport::installInlinedWrites(KernelPatcher &patche
 	// Without a patch that needs those writes Apple's code stays as it is
 	if (!matchesUUID(address, size, InlinedWritesUUID) ||
 		!(igfx.modDisplayPowerSaving.enabled || igfx.modPanelDithering.enabled || igfx.modPanelDRRS.enabled ||
-		  igfx.modBacklightRegistersFix.enabled || igfx.modBacklightSmoother.enabled ||
+		  igfx.modBacklightRegistersFix.enabled || igfx.modBacklightSmoother.enabled || igfx.modRPSControlPatch.usesPcode() ||
 		  (igfx.powerOptions & (LimitDC5 | DisableDC | ReportSAGV | ManageSAGV | ForceSAGV))))
 		return;
 
