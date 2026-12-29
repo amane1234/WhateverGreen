@@ -53,7 +53,7 @@ device property는 IGPU 디바이스에 넣습니다. 켜고 끄는 항목(`enab
 | --- | --- | --- |
 | `igfxfbc=1`, `igfxfbc=2` | `igfxfbc` (숫자 1 또는 2) | FBC / 동적 FBC를 안전장치와 무관하게 강제. 기본 FBC와 달리 안전장치가 걸려도 끄지 않음 |
 | `-igfxdynfbc` | `enable-dynamic-fbc` | 동적 FBC 요청. DVMT 96MB의 Comet Lake 노트북 한 대에서 동작 확인. 이전 시험에서는 패닉이 난 적이 있음 |
-| `-igfxfbctimerguard` | `enable-fbc-timer-guard` | FBC 타이머 보호 |
+| `-igfxfbctimerguard` | `enable-fbc-timer-guard` | FBC 타이머 보호. CFL 프레임버퍼 드라이버가 15.8.2 (24H232), 13.7.7 (22H722), 14.8.10 (23J643), 26.7.5 (25G450) 빌드와 정확히 같을 때만 동작. 15.8.2 외의 세 버전은 **부팅해 보지 않았습니다** |
 | `-igfxpmlifecycle` | `enable-pm-lifecycle` | 전원 상태 추적과 FBC 검증 (24H232 CFL) |
 | `-igfxdrrs` | `enable-drrs` | 내장 패널이 1초 동안 그대로면 EDID의 낮은 주사율(예: 60→48Hz)로 낮춤. 꺼져 있음([확인 범위](#확인-범위)) |
 | `-igfxdither6` | `enable-dither-6bpc` | EDID상 색당 6비트인 내장 패널에서 디더링 목표를 8비트 대신 6비트로 함 (Linux i915처럼, Kaby/Coffee/Comet Lake). 실제 Mac에서 확인하지 않음 |

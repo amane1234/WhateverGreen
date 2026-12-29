@@ -404,7 +404,7 @@ EOF
       igfxrpsc=*|igfxcdclk=*|igfxdpst=*|igfxfbc=*|igfxeu=*|igfxfw=*|dc6config=*) echo "$word: NOT A VALID VALUE" ;;
       -igfxpmlifecycle) echo "$word: checks and restarts FBC after every wake (macOS 15.8.2 CFL driver only)" ;;
       -igfxdynfbc) echo "$word: dynamic FBC, needs FBC (has panicked in earlier testing)" ;;
-      -igfxfbctimerguard) echo "$word: guards the FBC timer (macOS 15.8.2 CFL driver only)" ;;
+      -igfxfbctimerguard) echo "$word: guards the FBC timer (CFL driver of macOS 15.8.2; 13.7.7, 14.8.10 and 26.7.5 never booted)" ;;
       -igfxvblboost) echo "$word: boost shortly before the display refresh, with igfxrpsc=5 only" ;;
       -igfxfreqprofile) echo "$word: GPU frequency histogram, with igfxpwr=1 (Debug builds)" ;;
       -igfxrc6fix) echo "$word: reports the RC6 setup, changes nothing (Debug builds)" ;;
