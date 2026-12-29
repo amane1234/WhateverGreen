@@ -61,6 +61,11 @@ void IGFX::RPSControlPatch::unpublish(const char *key) {
 }
 
 void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
+	static const char *removedArguments[] {"-igfxrc6fix", "-igfxfreqprofile", "-igfxvblboost"};
+	for (auto removed : removedArguments)
+		if (checkKernelArgument(removed))
+			SYSLOG(log, "%s was removed and does nothing", removed);
+
 	uint32_t rpsc = 0;
 	if (PE_parse_boot_argn("igfxrpsc", &rpsc, sizeof(rpsc)) ||
 		(info->videoBuiltin && WIOKit::getOSDataValue(info->videoBuiltin, "rps-control", rpsc))) {
@@ -110,7 +115,6 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 	}
 	// Modes 5 and 6 share the AC/battery and thermal ceiling
 	if (mode >= 5) {
-		deadlineBoost = mode == 5 && checkKernelArgument("-igfxvblboost");
 		nanoseconds_to_absolutetime(10000000000ULL, &acCheckInterval);
 		uint32_t features = 0, ecx = 0;
 		if (CPUInfo::getCpuid(1, 0, nullptr, nullptr, &ecx) && !(ecx & (1U << 31)) &&
@@ -122,11 +126,7 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 		}
 	}
 	// The RC6 monitor runs in the same pmNotifyWrapper hook, with or without RPS control
-	// -igfxrc6fix only reports what Apple's driver read, so it is part of the DEBUG observation
-	rc6Fix = ObservationBuild && available && (checkKernelArgument("-igfxrc6fix") ||
-		(info->videoBuiltin && propertyOn(info->videoBuiltin, "enable-rc6-fix")));
 	observe = ObservationBuild && (callbackIGFX->powerOptions & (Diagnose | RequestDynamicFBC)) != 0;
-	frequencyProfile = observe && checkKernelArgument("-igfxfreqprofile");
 	diagnostics = observe || (callbackIGFX->powerOptions & RespectEPP);
 	gtPower.chickenDCPR.value.apply = available && (callbackIGFX->powerOptions & SetChickenDCPR) != 0;
 	gtPower.rc6Latency.value.apply = available && (callbackIGFX->powerOptions & SetRC6EntryLatency) != 0;
@@ -185,7 +185,7 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 			SYSLOG(log, "DMC firmware loading is on, the firmware file is %s", dmcLoader.dmcPath);
 		}
 	}
-	if (rc6Fix || diagnostics || mode >= 3 || workarounds || gtPower.gating || pcodeClient.sagv || dmcLoader.dmc || linuxDefaults()) {
+	if (diagnostics || mode >= 3 || workarounds || gtPower.gating || pcodeClient.sagv || dmcLoader.dmc || linuxDefaults()) {
 		lastWake = reinterpret_cast<const uint64_t *>(patcher.solveSymbol(KernelPatcher::KernelID, "_gIOLastWakeAbsTime"));
 		if (!lastWake)
 			patcher.clearError();
@@ -198,17 +198,14 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 		SYSLOG(log, "igfxpwr=262144 and 1048576 are ignored: they need the host driver (no Apple GuC, igfxfw=2)");
 	if (available && (requested & EfficientRatio) && !pcodeClient.efficient)
 		SYSLOG(log, "igfxpwr=4194304 is ignored: it needs igfxrpsc=6");
-	if (rc6Fix || diagnostics) {
+	if (diagnostics) {
 		enabled = true;
-		if (rc6Fix)
-			nanoseconds_to_absolutetime(1000ULL * 1000 * 1000, &rc6CheckInterval);
-		else
-			rc6CheckInterval = telemetryInterval;
+		rc6CheckInterval = telemetryInterval;
 	}
 	if (displayFilters.displayPolicy)
 		enabled = true;
-	// Only ever set here, as on master: without -igfxrc6fix or an igfxpwr display policy nothing changes
-	if (rc6Fix || displayFilters.displayPolicy || mode >= 3 || gtPower.gating || pcodeClient.sagv || dmcLoader.dmc || workarounds || linuxDefaults())
+	// Only ever set here, as on master: without an igfxpwr display policy nothing changes
+	if (displayFilters.displayPolicy || mode >= 3 || gtPower.gating || pcodeClient.sagv || dmcLoader.dmc || workarounds || linuxDefaults())
 		requiresMMIORegistersWriteAccess = true;
 	if (gtPower.gating || pcodeClient.sagv || dmcLoader.dmc || workarounds || linuxDefaults())
 		enabled = true;
@@ -227,7 +224,7 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 	}
 
 	if (enabled) {
-		if ((mode >= 3 || gtFloorCap || rc6Fix || diagnostics || displayFilters.displayPolicy || gtPower.gating || pcodeClient.sagv || dmcLoader.dmc || workarounds || linuxDefaults()) && info->videoBuiltin && !igpu) {
+		if ((mode >= 3 || gtFloorCap || diagnostics || displayFilters.displayPolicy || gtPower.gating || pcodeClient.sagv || dmcLoader.dmc || workarounds || linuxDefaults()) && info->videoBuiltin && !igpu) {
 			igpu = info->videoBuiltin;
 			igpu->retain();
 		}
@@ -255,8 +252,6 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 			publish("weg-power-dc-policy", "DC5/DC6 disabled");
 		else if (callbackIGFX->powerOptions & LimitDC5)
 			publish("weg-power-dc-policy", "limited to DC5");
-		if (rc6Fix)
-			publish("weg-rc6-status", "waiting for native readback");
 	}
 }
 
@@ -302,7 +297,6 @@ void IGFX::RPSControlPatch::deinit() {
 		acNotifier = nullptr;
 	}
 	OSSafeReleaseNULL(acProvider);
-	OSSafeReleaseNULL(timingFramebuffer);
 	OSSafeReleaseNULL(igpu);
 }
 
@@ -318,7 +312,7 @@ void IGFX::RPSControlPatch::invalidatePower() {
 }
 
 void IGFX::RPSControlPatch::processFramebufferKext(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) {
-	if ((mode >= 3 || rc6Fix || diagnostics) && !rc6LogCall) {
+	if ((mode >= 3 || diagnostics) && !rc6LogCall) {
 		logLock = IOSimpleLockAlloc();
 		if (logLock)
 			rc6LogCall = thread_call_allocate(logRC6, this);
@@ -331,11 +325,9 @@ void IGFX::RPSControlPatch::processFramebufferKext(KernelPatcher &patcher, size_
 				IOSimpleLockFree(logLock);
 				logLock = nullptr;
 			}
-			if (rc6Fix)
-				publish("weg-rc6-status", "disabled: log allocation failed");
 			if (diagnostics)
 				publish("weg-power-status", "disabled: log allocation failed");
-			rc6Fix = observe = frequencyProfile = diagnostics = false;
+			observe = diagnostics = false;
 		}
 	}
 	if (dmcLoader.dmc && !dmcLoader.dmcCall) {
@@ -346,7 +338,7 @@ void IGFX::RPSControlPatch::processFramebufferKext(KernelPatcher &patcher, size_
 		}
 	}
 	// The power gating report, the SAGV management, the DMC firmware load and the workaround bits ride on the same notification
-	if (mode != 0 || rc6Fix || diagnostics || gtPower.gating || pcodeClient.sagv || dmcLoader.dmc || gtPower.chickenDCPR.active || gtPower.rc6Latency.active || linuxDefaults()) {
+	if (mode != 0 || diagnostics || gtPower.gating || pcodeClient.sagv || dmcLoader.dmc || gtPower.chickenDCPR.active || gtPower.rc6Latency.active || linuxDefaults()) {
 		KernelPatcher::RouteRequest routeRequest = {
 			"__ZL15pmNotifyWrapperjjPyPj",
 			wrapPmNotifyWrapper,
@@ -367,11 +359,9 @@ void IGFX::RPSControlPatch::processFramebufferKext(KernelPatcher &patcher, size_
 				rc6LogCall = nullptr;
 				IOSimpleLockFree(logLock);
 				logLock = nullptr;
-				if (rc6Fix)
-					publish("weg-rc6-status", "disabled: pmNotifyWrapper not found");
 				if (diagnostics)
 					publish("weg-power-status", "disabled: pmNotifyWrapper not found");
-				rc6Fix = observe = frequencyProfile = diagnostics = false;
+				observe = diagnostics = false;
 			}
 		}
 	}
@@ -460,7 +450,7 @@ void IGFX::RPSControlPatch::processFramebufferKext(KernelPatcher &patcher, size_
 		callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&pcodeClient.dPlaneWatermarkB);
 		callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&pcodeClient.dPlaneWatermarkC);
 	}
-	if (mode < 3 && !gtFloorCap && !rc6Fix && !diagnostics && !displayFilters.displayPolicy && !gtPower.gating && !pcodeClient.sagv && !dmcLoader.dmc &&
+	if (mode < 3 && !gtFloorCap && !diagnostics && !displayFilters.displayPolicy && !gtPower.gating && !pcodeClient.sagv && !dmcLoader.dmc &&
 		!gtPower.chickenDCPR.active && !gtPower.rc6Latency.active && !linuxDefaults())
 		OSSafeReleaseNULL(igpu);
 }
@@ -569,7 +559,7 @@ int IGFX::RPSControlPatch::pmNotify(unsigned int a0, unsigned int a1, unsigned l
 	int ret = self.orgPmNotifyWrapper(a0, a1, a2, freq);
 	if (!callbackIGFX->admitted())
 		return ret;
-	if (self.rc6Fix || self.diagnostics)
+	if (self.diagnostics)
 		self.checkRC6();
 	if (self.gtPower.gating)
 		self.gtPower.reportPowerGating();
@@ -655,9 +645,6 @@ int IGFX::RPSControlPatch::pmNotify(unsigned int a0, unsigned int a1, unsigned l
 			return ret;
 		auto policy = __atomic_load_n(&self.policyLimit, __ATOMIC_RELAXED);
 		auto ceiling = policy & ~BatteryPolicy;
-		if (tier == 1 && ceiling == 2 && self.deadlineBoost && self.nearVBL(now)) {
-			tier = 2;
-		}
 		const unsigned requestedTier = tier;
 		tier = min(tier, ceiling);
 		if (!tier || !rp0)
@@ -716,10 +703,6 @@ void IGFX::RPSControlPatch::logRC6(void *param0, void *) {
 }
 
 void IGFX::RPSControlPatch::reportEvent(const Event &event) {
-	if (event.kind == RefreshVBL) {
-		sampleVBL();
-		return;
-	}
 	if (event.kind == RPSEventBusy) {
 		if (mode >= 5) {
 			refreshPolicy();
@@ -777,11 +760,8 @@ void IGFX::RPSControlPatch::reportEvent(const Event &event) {
 		return;
 	}
 #ifdef DEBUG
-	const auto events = event.kind;
-	const auto v0 = event.v0;
-	if (events == RC6EventTelemetry) {
+	if (event.kind == RC6EventTelemetry) {
 		publishTelemetry(event);
-		if (igpu && frequencyProfile) publishFrequency();
 		auto ack = __atomic_load_n(&lastGTReleaseAck, __ATOMIC_RELAXED);
 		if (ack != UINT32_MAX) publish("weg-power-last-gt-release-ack", ack);
 		else unpublish("weg-power-last-gt-release-ack");
@@ -789,15 +769,6 @@ void IGFX::RPSControlPatch::reportEvent(const Event &event) {
 		auto eus = __atomic_load_n(&euAwakeMax, __ATOMIC_RELAXED);
 		if (eus) publish("weg-eu-awake-max", eus);
 		return;
-	}
-	if (events == NativeRC6State && event.v1 == currentGeneration()) {
-		publish("weg-gt-observed-reset-generation", __atomic_load_n(&resetRequests, __ATOMIC_RELAXED));
-		publish("weg-gt-counter-discontinuities", __atomic_load_n(&discontinuities, __ATOMIC_RELAXED));
-		publish("weg-gt-invalidation-epoch", currentGeneration());
-		if (v0 == UINT32_MAX) unpublish("weg-rc6-control");
-		else publish("weg-rc6-control", v0);
-		publish("weg-rc6-status", v0 == UINT32_MAX ? "waiting for native readback" :
-			(v0 & GEN6_RC_CTL_RC6_ENABLE) ? "enabled by Apple driver" : "disabled by Apple driver");
 	}
 #endif
 }
@@ -840,27 +811,6 @@ void IGFX::RPSControlPatch::sampleRC6(uint64_t now) {
 			sampleTelemetry(controller);
 #endif
 	}
-#ifdef DEBUG
-	if (rc6Fix) {
-		auto wake = lastWake ? __atomic_load_n(lastWake, __ATOMIC_RELAXED) : 0;
-		if (wake != nativeWake) {
-			nativeWake = wake;
-			__atomic_fetch_add(&resetGeneration, 1U, __ATOMIC_ACQ_REL);
-		}
-		if (!observe && controller && callbackIGFX->modMMIORegistersReadSupport.orgReadRegister32)
-			trackCounter(callbackIGFX->readRegister32(controller, GEN6_GT_GFX_RC6), now);
-		auto generation = currentGeneration();
-		auto sample = __atomic_load_n(&nativeRC6Sample, __ATOMIC_ACQUIRE);
-		auto value = static_cast<uint32_t>(sample);
-		if (generation != sample >> 32)
-			value = UINT32_MAX;
-		if ((value != lastReportedControl || generation != snapshotGeneration) &&
-			postRC6Event(NativeRC6State, value, generation)) {
-			lastReportedControl = value;
-			snapshotGeneration = generation;
-		}
-	}
-#endif
 }
 
 bool IGFX::RPSControlPatch::patchRCSCheck(mach_vm_address_t& start) {

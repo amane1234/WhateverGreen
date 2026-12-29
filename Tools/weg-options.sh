@@ -400,9 +400,7 @@ EOF
       -igfxpmlifecycle) echo "$word: checks and restarts FBC after every wake (CFL driver of macOS 15.8.2; 13.7.7, 14.8.10 and 26.7.5 never booted)" ;;
       -igfxdynfbc) echo "$word: dynamic FBC, needs FBC (has panicked in earlier testing)" ;;
       -igfxfbctimerguard) echo "$word: guards the FBC timer (CFL driver of macOS 15.8.2; 13.7.7, 14.8.10 and 26.7.5 never booted)" ;;
-      -igfxvblboost) echo "$word: boost shortly before the display refresh, with igfxrpsc=5 only" ;;
-      -igfxfreqprofile) echo "$word: GPU frequency histogram, with igfxpwr=1 (Debug builds)" ;;
-      -igfxrc6fix) echo "$word: reports the RC6 setup, changes nothing (Debug builds)" ;;
+      -igfxvblboost|-igfxfreqprofile|-igfxrc6fix) echo "$word: was removed and does nothing, take it out" ;;
       -igfxdrrs) echo "$word: lower refresh rate while the screen is still" ;;
       -igfxdrrsbat) echo "$word: DRRS on battery only" ;;
       -igfxdrrsforce) echo "$word: DRRS without the VBT allowing it" ;;

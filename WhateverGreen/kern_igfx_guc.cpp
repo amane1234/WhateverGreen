@@ -12,9 +12,7 @@
 
 #include <Headers/kern_api.hpp>
 #include <Headers/kern_cpu.hpp>
-#include <Headers/kern_file.hpp>
 
-#include <IOKit/pci/IOPCIDevice.h>
 #include <kern/thread_call.h>
 
 // GDRST, the bits of i915: 0 is the whole GPU, 5 is GuC
@@ -77,37 +75,15 @@ bool IGFX::wrapLoadGuCBinary(void *that, bool flag) {
 		reinterpret_cast<bool (*)(void *, uint32_t, uint32_t, int, uint32_t *)>(callbackIGFX->orgHostToGuCAction)(that, 6, 3, 1500, &status);
 		if (status != 0xF0000000)
 			SYSLOG("igfx", "GuC did not accept SAMPLE_FORCEWAKE, status %08X", status);
-#ifdef DEBUG
-		callbackIGFX->gucForceWakeStatus = status;
-#endif
 	}
 
 	if (accelerator)
 		forceWake(accelerator, false, 7);
 
-#ifdef DEBUG
-	if (r && callbackIGFX->orgGetVirtualAddress && callbackIGFX->orgSafeForceWake) {
-		callbackIGFX->gucProbeObject = that; // a new one after wake
-		if (!callbackIGFX->gucProbeCall)
-			callbackIGFX->gucProbeCall = thread_call_allocate(probeGuC, nullptr);
-		if (callbackIGFX->gucProbeCall)
-			scheduleGuCProbe(2);
-	}
-#endif
-
 	return r;
 }
 
 static mach_vm_address_t orgRoutedHostToGuC, gucSafeForceWake;
-
-#ifdef DEBUG
-// shortcut: the last commands to GuC and what it answered, for the black screen after wake. Log flush
-// acknowledgements (0x30) would crowd out the rest, they are only counted
-static struct GuCCommand {
-	uint32_t ms, action, data, status, freeDoorbells, awake;
-} gucCommands[48];
-static uint32_t gucCommandCount, gucFlushCount;
-#endif
 
 // i915 takes ForceWake around every command to GuC (intel_guc_send_mmio), Apple around none. After sleep nothing
 // else keeps the GT awake: the command is lost, the answer reads 0 and no doorbell is allocated
@@ -117,24 +93,7 @@ static bool wrapHostToGuC(void *that, uint32_t action, uint32_t data, int timeou
 	auto accelerator = getMember<void *>(that, 0x38);
 	uint32_t response = 0;
 	forceWake(accelerator, true, 7);
-#ifdef DEBUG
-	GuCCommand *entry = nullptr;
-	if (action == 0x30) {
-		__atomic_fetch_add(&gucFlushCount, 1, __ATOMIC_RELAXED);
-	} else {
-		entry = &gucCommands[__atomic_fetch_add(&gucCommandCount, 1, __ATOMIC_RELAXED) % arrsize(gucCommands)];
-		uint64_t ns = 0;
-		absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
-		auto mmio = getMember<uint8_t *>(accelerator, 0x11F8);
-		*entry = {static_cast<uint32_t>(ns / 1000000), action, data, UINT32_MAX /* still waiting */,
-			getMember<uint32_t>(that, 0xEC), *reinterpret_cast<volatile uint32_t *>(mmio + 0x130044)};
-	}
-#endif
 	bool r = call(that, action, data, timeout, &response);
-#ifdef DEBUG
-	if (entry)
-		entry->status = response;
-#endif
 	forceWake(accelerator, false, 7);
 	if (status)
 		*status = response;
@@ -154,7 +113,7 @@ static struct GuCRecovery {
 	// Set while Apple's engine reset runs with GuC having done the reset
 	bool byGuC;
 	uint64_t byGuCTime;
-	uint32_t byGuCCount, byGuCEngine;
+	uint32_t byGuCEngine;
 	IOSimpleLock *lock;
 	void *hung, *replay;
 	uint64_t lastTime;
@@ -163,8 +122,8 @@ static struct GuCRecovery {
 	GuCSubmissions submitted;
 	// The ring interrupt masks at the hang
 	uint32_t interruptMask[4];
-	// The last recovery, for the probe
-	uint32_t count, engine, ringStart, stamp, replayed;
+	// For the log
+	uint32_t count, replayed;
 	bool started;
 } gucRecovery;
 
@@ -200,8 +159,6 @@ static struct {
 	// Of the last tick
 	uint32_t seen, rc6, idle;
 	uint64_t time;
-	// For the probe
-	uint32_t count, busy, request;
 } gucNotify;
 
 // With the screen off the framebuffer enters DC6 and turns all GPU interrupts off once the accelerator's dpsm timer
@@ -260,11 +217,8 @@ static void gucNotifyTick(thread_call_param_t, thread_call_param_t) {
 	// igfxrpsc=7 writes the register itself, its later request would be lost here
 	if (!notify(gucNotify.type, 1, &load, &request) && request && !gucNotify.drivesGT()) {
 		*reinterpret_cast<volatile uint32_t *>(mmio + 0xA008) = request;
-		gucNotify.request = request;
 	}
 	forceWake(accelerator, false, 7);
-	gucNotify.busy = static_cast<uint32_t>(busy);
-	gucNotify.count++;
 
 	gucNotify.idle = pushes != gucNotify.seen || busy > 5 ? 0 : gucNotify.idle + 1;
 	gucNotify.seen = pushes;
@@ -408,20 +362,15 @@ static void wrapGuCActiveContexts(void *that, uint32_t engine, void **context, u
 			continue;
 		if (static_cast<uint32_t>(bufferAddress(getMember<void *>(getMember<void *>(s.context, 0x98), 0x78))) == start) {
 			*context = s.context;
-			gucRecovery.stamp = s.stamp;
 		} else if (again && !oldest) {
 			oldest = &s;
 		}
 	}
-	if (!*context && oldest) {
+	if (!*context && oldest)
 		*context = oldest->context;
-		gucRecovery.stamp = oldest->stamp;
-	}
 	gucRecovery.hung = *context;
 	IOSimpleLockUnlock(gucRecovery.lock);
 
-	gucRecovery.engine = engine;
-	gucRecovery.ringStart = start;
 	SYSLOG("igfx", "GPU hang on engine %u, ring start %08X, context %s", engine, start, *context ? "found" : "not found");
 }
 
@@ -476,7 +425,6 @@ static void wrapGuCProcessReset(void *that, uint32_t engine, void *context) {
 		absolutetime_to_nanoseconds(mach_absolute_time(), &gucRecovery.lastTime);
 		gucRecovery.byGuCTime = gucRecovery.lastTime;
 		gucRecovery.byGuCEngine = engine;
-		gucRecovery.byGuCCount++;
 		SYSLOG("igfx", "GPU hang recovery: GuC reset engine %u, %u submissions replayed", engine, gucRecovery.replayed);
 		return;
 	}
@@ -669,208 +617,6 @@ static bool wrapGuCResetEngine(void *that, void *context) {
 	return r;
 }
 
-#ifdef DEBUG
-void IGFX::scheduleGuCProbe(uint32_t seconds) {
-	uint64_t deadline = 0;
-	clock_interval_to_deadline(seconds, kSecondScale, &deadline);
-	thread_call_enter_delayed(static_cast<thread_call_t>(callbackIGFX->gucProbeCall), deadline);
-}
-
-// Every offset below is from AppleIntelKBLGraphics of 24H232. Only reads, but of a hung GPU and of
-// objects that are not locked. Runs every 10 s and keeps the latest snapshots, to catch the hung state.
-// shortcut: diagnostic for one experiment, remove it with the experiment
-void IGFX::probeGuC(void *, void *) {
-	static constexpr size_t Size = 128 * 1024;
-	static char *out = nullptr;
-	static size_t len = 0;
-	static uint32_t shot = 0;
-
-	auto guc = callbackIGFX->gucProbeObject;
-	if (!out)
-		out = Buffer::create<char>(Size);
-	if (!out || !guc)
-		return;
-	// Start over before the next snapshot may not fit
-	if (len > Size - 32 * 1024)
-		len = 0;
-
-	auto print = [](const char *format, auto... args) {
-		if (len < Size - 1)
-			len += snprintf(out + len, Size - len, format, args...);
-		if (len > Size - 1)
-			len = Size - 1;
-	};
-	auto save = []() {
-		// The write does not truncate the file, so mark where this one ends
-		size_t total = len + snprintf(out + len, Size - len, "== end\n");
-		if (total > Size - 1)
-			total = Size - 1;
-		FileIO::writeBufferToFile("/var/log/weg-guc.txt", out, total, O_TRUNC | O_CREAT | FWRITE | O_NOFOLLOW, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
-	};
-	auto address = [](void *buffer) {
-		return buffer ? reinterpret_cast<uint8_t *(*)(void *)>(callbackIGFX->orgGetVirtualAddress)(buffer) : nullptr;
-	};
-
-	// Memory first: it is saved even if reading the registers of the hung GPU panics
-	auto accelerator = getMember<void *>(guc, 0x38);
-	auto count = getMember<uint32_t>(guc, 0x28);
-	auto ids = getMember<uint32_t *>(guc, 0x30);
-	auto entries = getMember<uint8_t *>(guc, 0x50);
-	auto log = address(getMember<void *>(guc, 0x60));
-	auto pool = address(getMember<void *>(guc, 0x68));
-	uint32_t doorbells[8] {};
-	uint32_t doorbellCount = 0;
-
-	clock_sec_t seconds = 0;
-	clock_usec_t microseconds = 0;
-	clock_get_calendar_microtime(&seconds, &microseconds);
-	print("== snapshot %u at %lu, %u contexts, forcewake status %08X\n", shot++, seconds, count, callbackIGFX->gucForceWakeStatus);
-	for (uint32_t i = 0; ids && entries && pool && i < count && i < 64; i++) {
-		uint32_t id = ids[i];
-		if (id >= 0x400)
-			continue;
-		auto desc = pool + id * 0x112;
-		auto queue = getMember<void *>(entries, id * 16);
-		auto process = queue ? getMember<uint8_t *>(queue, 0x38) : nullptr;
-		if (!process)
-			continue;
-		uint32_t head = getMember<uint32_t>(process, 0x0C), tail = getMember<uint32_t>(process, 0x10);
-		if (i != 0 && head == 0 && tail == 0)
-			continue;
-		auto doorbell = getMember<uint32_t *>(desc, 0x0D);
-		uint16_t doorbellId = getMember<uint16_t>(desc, 0x21);
-		if (doorbellId < 0x100 && doorbellCount < arrsize(doorbells))
-			doorbells[doorbellCount++] = doorbellId;
-		print("ctx %u attr %02X priority %u doorbell %u status %u cookie %u | head %X tail %X wq_status %u error %X\n",
-			id, getMember<uint8_t>(desc, 0xE1), getMember<uint32_t>(desc, 0xE2), doorbellId,
-			doorbell ? doorbell[0] : 0, doorbell ? doorbell[1] : 0, head, tail,
-			getMember<uint32_t>(process, 0x24), getMember<uint32_t>(process, 0x14));
-		auto items = getMember<uint8_t *>(process, 0x18);
-		if (items && tail < 0x2000) {
-			auto item = reinterpret_cast<uint32_t *>(items + ((tail + 0x2000 - 16) & 0x1FF0));
-			print("  last item %08X %08X %08X %08X\n", item[0], item[1], item[2], item[3]);
-		}
-		// Items GuC has not taken yet
-		for (uint32_t offset = head, n = 0; items && offset < 0x2000 && offset != tail && n < 9; offset = (offset + 16) & 0x1FF0, n++) {
-			auto item = reinterpret_cast<uint32_t *>(items + (offset & 0x1FF0));
-			print("  pending %08X %08X %08X\n", item[0], item[1], item[2]);
-		}
-		for (uint32_t engine = 0; i == 0 && engine < 4; engine++) {
-			auto lrc = desc + 0x23 + engine * 0x26;
-			print("  engine %u desc %08X id %08X lrca %08X ring %08X\n", engine, getMember<uint32_t>(lrc, 0),
-				getMember<uint32_t>(lrc, 4), getMember<uint32_t>(lrc, 0x0C), getMember<uint32_t>(lrc, 0x10));
-		}
-	}
-	// Three 8-dword log buffer states: marker, marker, read, write, size, sampled write, flush flags, version
-	for (uint32_t i = 0; log && i < 24; i += 8) {
-		auto state = reinterpret_cast<uint32_t *>(log) + i;
-		print("log %u: %08X %08X read %X write %X size %X %X %X %X\n", i / 8,
-			state[0], state[1], state[2], state[3], state[4], state[5], state[6], state[7]);
-	}
-	print("%s", "params");
-	for (uint32_t i = 0; i < 10; i++)
-		print(" %08X", getMember<uint32_t>(guc, 0x8C + i * 4));
-	print("%s", "\n");
-	print("hang recoveries %u: engine %u, ring start %08X, stamp %u, started %d, replayed %u, by GuC %u\n", gucRecovery.count,
-		gucRecovery.engine, gucRecovery.ringStart, gucRecovery.stamp, gucRecovery.started, gucRecovery.replayed, gucRecovery.byGuCCount);
-	print("pm notifications %u, pushes %u, busy %u%%, type %u, request %08X\n", gucNotify.count, gucNotify.pushes,
-		gucNotify.busy, gucNotify.type, gucNotify.request);
-	auto commands = gucCommandCount;
-	print("guc commands %u, flushes %u, free doorbells %08X\n", commands, gucFlushCount, getMember<uint32_t>(guc, 0xEC));
-	for (uint32_t i = commands > arrsize(gucCommands) ? commands - arrsize(gucCommands) : 0; i < commands; i++) {
-		auto &c = gucCommands[i % arrsize(gucCommands)];
-		print("  %u ms: action %X data %X status %08X free %08X awake %X\n", c.ms, c.action, c.data, c.status, c.freeDoorbells, c.awake);
-	}
-	// What GuC itself logged right after a load. Its two 32 KB buffers follow the page with the states
-	for (uint32_t b = 0; log && b < 2; b++) {
-		auto state = reinterpret_cast<uint32_t *>(log) + b * 8;
-		uint32_t read = state[2], written = state[3];
-		if (read || written > 0x600)
-			continue;
-		auto data = reinterpret_cast<uint32_t *>(log + 0x1000 + b * 0x8000);
-		for (uint32_t i = 0; i < written / 4; i++)
-			print("%s %08X", i % 8 ? "" : (b ? "\nlog1:" : "\nlog0:"), data[i]);
-		print("%s", "\n");
-	}
-	save();
-
-	auto mmio = accelerator ? getMember<uint8_t *>(accelerator, 0x11F8) : nullptr;
-	if (mmio) {
-		auto forceWake = reinterpret_cast<void (*)(void *, bool, uint32_t)>(callbackIGFX->orgSafeForceWake);
-		auto read = [mmio](uint32_t reg) { return *reinterpret_cast<volatile uint32_t *>(mmio + reg); };
-		forceWake(accelerator, true, 7);
-		static constexpr uint32_t Global[] {
-			0xC000, 0xC050, 0xC064, 0xC340, 0xC3E4, 0xC4C8, 0xC550, 0xC554, 0xC558, 0x13816C, 0xA168, 0x4094, 0x40A0, 0x4B10, 0x4B14,
-			0xA008, 0xA01C, 0x138108
-		};
-		for (auto reg : Global)
-			print("reg %05X = %08X\n", reg, read(reg));
-		for (uint32_t i = 0; i < 16; i++)
-			print("scratch %2u = %08X\n", i, read(0xC180 + i * 4));
-		for (uint32_t i = 0; i < doorbellCount; i++)
-			print("doorbell %u = %08X %08X\n", doorbells[i], read(0x1000 + doorbells[i] * 8), read(0x1004 + doorbells[i] * 8));
-		// Render, blitter, video, video enhancement
-		static constexpr uint32_t Rings[] {0x2000, 0x22000, 0x12000, 0x1A000};
-		for (auto base : Rings)
-			print("ring %05X mode %08X ctl %08X start %08X head %08X tail %08X acthd %08X ipeir %08X ipehr %08X "
-				"instdone %08X imr %08X execlist %08X %08X csb %08X\n", base,
-				read(base + 0x29C), read(base + 0x3C), read(base + 0x38), read(base + 0x34), read(base + 0x30),
-				read(base + 0x74), read(base + 0x64), read(base + 0x68), read(base + 0x6C), read(base + 0xA8),
-				read(base + 0x234), read(base + 0x238), read(base + 0x3A0));
-		struct { uint32_t base, ctl, start, head, tail; } stopped[] {{0x2000, 0, 0, 0, 0}, {0x22000, 0, 0, 0, 0}};
-		for (auto &ring : stopped) {
-			ring.ctl = read(ring.base + 0x3C);
-			ring.start = read(ring.base + 0x38);
-			ring.head = read(ring.base + 0x34);
-			ring.tail = read(ring.base + 0x30);
-		}
-		forceWake(accelerator, false, 7);
-		save();
-
-		// Commands around where a ring stopped, found through the GGTT page table at 8 MB of BAR0.
-		// Behind an IOMMU the table would hold no physical addresses. Only for a ring that has work
-		// and has not moved since the last snapshot
-		static IOMemoryMap *bar = nullptr;
-		static uint32_t lastHead[arrsize(stopped)] {};
-		auto device = OSDynamicCast(IOPCIDevice, static_cast<IOService *>(accelerator)->getProvider());
-		for (size_t r = 0; r < arrsize(stopped); r++) {
-			auto &ring = stopped[r];
-			uint32_t size = (ring.ctl & 0x1FF000) + 0x1000, head = ring.head & 0x1FFFFC;
-			bool stuck = (ring.ctl & 1) && head != (ring.tail & 0x1FFFFC) && ring.head == lastHead[r];
-			lastHead[r] = ring.head;
-			if (!stuck || head >= size)
-				continue;
-			if (!bar && device && !device->getProperty("iommu-parent"))
-				bar = device->mapDeviceMemoryWithRegister(kIOPCIConfigBaseAddress0);
-			if (!bar || bar->getLength() < 0x1000000)
-				continue;
-			auto gsm = reinterpret_cast<volatile uint64_t *>(bar->getVirtualAddress() + 0x800000);
-			print("ring %05X commands around head %X", ring.base, head);
-			uint32_t page = ~0U;
-			uint64_t physical = 0;
-			for (uint32_t i = 0; i < 128; i++) {
-				uint32_t offset = (head + size - 0x100 + i * 4) % size;
-				if (offset >> 12 != page) {
-					page = offset >> 12;
-					uint64_t entry = gsm[(ring.start >> 12) + page];
-					physical = (entry & 1) ? entry & 0x7FFFFFF000ULL : 0;
-					print("\npage %X entry %llX", page, entry);
-				}
-				if (!physical)
-					break;
-				if (i % 8 == 0)
-					print("\n%05X:", offset);
-				print(" %08X", IOMappedRead32(physical + (offset & 0xFFF)));
-			}
-			print("%s", "\n");
-			save();
-		}
-	}
-
-	scheduleGuCProbe(10);
-}
-#endif
-
 bool IGFX::wrapLoadFirmware(IOService *that) {
 	DBGLOG("igfx", "load firmware setting sleep overrides %d", BaseDeviceInfo::get().cpuGeneration);
 
@@ -931,9 +677,6 @@ void IGFX::wrapSystemWillSleep(IOService *that) {
 
 void IGFX::wrapSystemDidWake(IOService *that) {
 	DBGLOG("igfx", "systemDidWake GuC callback");
-#ifdef DEBUG
-	callbackIGFX->gucProbeObject = nullptr; // released below
-#endif
 
 	// This is IGHardwareGuC class instance.
 	// 0x478 from Ventura on, 0x260 up to Mojave
@@ -1190,15 +933,6 @@ bool IGFX::loadIGScheduler4Patches(KernelPatcher &patcher, size_t index, mach_vm
 
 					if (getKernelVersion() <= KernelVersion::Mojave)
 						return true;
-
-#ifdef DEBUG
-					// Without this there are no snapshots, GuC is used all the same. The probe reads many more
-					// offsets of 24H232, so it runs on Sequoia only
-					if (getKernelVersion() == KernelVersion::Sequoia) {
-						orgGetVirtualAddress = patcher.solveSymbol(index, "__ZNK20IGSharedMappedBuffer17getVirtualAddressEv", address, size);
-						patcher.clearError();
-					}
-#endif
 
 					// Without it GuC does not survive sleep, and the i915 steps below cannot be done
 					orgSafeForceWake = patcher.solveSymbol(index, "__ZN16IntelAccelerator13SafeForceWakeEbj", address, size);

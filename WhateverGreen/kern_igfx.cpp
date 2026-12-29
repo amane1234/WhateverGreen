@@ -1564,23 +1564,14 @@ uint32_t IGFX::MMIORegistersReadSupport::wrapReadRegister32(void *controller, ui
 	}
 	
 	// Invoke the original function
-#ifdef DEBUG
-	auto generation = (address == 0xA090 || address == 0xA01C) ? callbackIGFX->modRPSControlPatch.currentGeneration() : 0;
-#endif
 	uint32_t retVal = callbackIGFX->modMMIORegistersReadSupport.orgReadRegister32(controller, address);
 	if (address == PcodeClient::PcodeDataRegister)
 		retVal = s.modRPSControlPatch.pcodeClient.filterPcodeData(controller, retVal);
 	if (s.lifecycle && s.token() != epoch)
 		return retVal;
 #ifdef DEBUG
-	// Observation of Apple's own reads: frequency profile, RC6 report and display registers
+	// Observation of Apple's own reads of the display registers
 	switch (address) {
-		case 0xA01C:
-			callbackIGFX->modRPSControlPatch.observeFrequency(retVal, generation);
-			break;
-		case 0xA090:
-			callbackIGFX->modRPSControlPatch.observeNativeRC6(retVal, generation);
-			break;
 		case 0x6F840: case 0x6F940: case 0x45504: case 0x80030:
 		case 0x8002C: case 0x43208: case 0x43214: case 0x46000:
 			if (callbackIGFX->powerOptions & (Diagnose | RequestDynamicFBC))

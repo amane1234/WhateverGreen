@@ -188,7 +188,6 @@ From a checkout:
 | `-igfxfbctimerguard` | `enable-fbc-timer-guard` property on IGPU | Guard the native FBC timer (CFL framebuffer of macOS 15.8.2, 24H232; also of 13.7.7, 14.8.10 and 26.7.5, compared statically and **never booted**) |
 | `-igfxpmlifecycle` | `enable-pm-lifecycle` property on IGPU | Track controller power states and supervise FBC (same framebuffer builds; 13.7.7, 14.8.10 and 26.7.5 **never booted**) |
 | `igfxrpsc=2`-`7` | `rps-control` property on IGPU | Additional RPS control modes. `2` always boosts to the maximum, `3` only measures (DEBUG binaries), `5` and `6` follow AC/battery and temperature limits. `7` is the policy of `6` on GPU interrupts, as Linux i915 4.19, with boosts for late frames and while the CPU waits for the GPU, and with the full clock on battery, too. Tested on one Comet Lake laptop |
-| `-igfxvblboost` | N/A | With `igfxrpsc=5`, boost shortly before the predicted VBL |
 | `-igfxnointeractive` | `disable-rps-interactive` property on IGPU | With `igfxrpsc=6`: do not favour a higher GPU frequency while pages flip (on by default with it, as in Linux) |
 | `-igfxflipboost` | `enable-flip-boost` property on IGPU | With `igfxrpsc=6`: request the top GPU frequency of the AC/thermal ceiling while the next frame of a steady animation is late and the GPU is busy (off by default, not tested on hardware) |
 | `sysctl debug.weg_gt_min_mhz`, `weg_gt_max_mhz`, `weg_gt_act_mhz` | none (with `igfxrpsc=6` or `7`) | Set a GPU clock floor and cap in MHz at run time (`sudo`, `0` for none) and read the actual clock (`7` only). The AC/thermal ceiling stays above them. Not tested on hardware |
@@ -196,8 +195,6 @@ From a checkout:
 | `igfxgtfloor=MHz` | `gt-floor-freq` property on IGPU | Lower the minimum GPU frequency requested with Apple GuC |
 | `igfxcdclk=337`, `450`, `540` | `cdclk-freq` property on IGPU (MHz) | Fixed display clock (CDCLK) instead of 675 MHz on Kaby, Coffee and Comet Lake, from the first display sleep and wake on. Modes the clock cannot feed are rejected. Only `337` was tested, on the panel of one Comet Lake laptop. See "Display clock" in `Manual/IntelPowerExperiments.md` |
 | `igfxdpst=1` to `4` | `dpst-level` property on IGPU | Content adaptive backlight (Intel DPST) for the internal LCD panel on Kaby, Coffee and Comet Lake. `1` only measures, `2` to `4` reduce the backlight by up to 10, 20 or 30% and brighten the pixels instead. Off by default. **Not tested on hardware.** See "Content adaptive backlight" in `Manual/IntelPowerExperiments.md`. On macOS 14.8.10 the inlined writes of the framebuffer are hooked for it, **never booted** |
-| `-igfxrc6fix` | `enable-rc6-fix` property on IGPU | Report the RC6 setup (DEBUG binaries) |
-| `-igfxfreqprofile` | N/A | With `igfxpwr=1`, record a GT frequency histogram (DEBUG binaries) |
 | `dc6config=0`-`3` | `dc6config` property on IGPU | DC6 setting read by the Apple framebuffer (Apple boot argument, default 3) |
 | `-igfxnodiag` | `disable-power-diagnose` property on IGPU | Turn the observation of DEBUG binaries off, e.g. to measure power |
 | `-igfxnofbc` | `disable-fbc` property on IGPU | Turn FBC off, even if `igfxpwr` or `igfxfbc` asks for it |

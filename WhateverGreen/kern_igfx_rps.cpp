@@ -87,7 +87,6 @@ void IGFX::RPSControlPatch::trackCounter(uint32_t ticks, uint64_t now) {
 			__atomic_compare_exchange_n(&resetGeneration, &generation, generation + 1, false,
 				__ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
 			++generation;
-			__atomic_fetch_add(&discontinuities, 1U, __ATOMIC_RELAXED);
 			sampleTime = sampleWall = 0;
 		}
 	}
@@ -110,7 +109,7 @@ unsigned IGFX::RPSControlPatch::hardwareBusy(uint64_t now, uint32_t heldMask) {
 	auto generation = __atomic_load_n(&resetGeneration, __ATOMIC_ACQUIRE);
 	if (generation != busyGeneration || (lastWake && busyNext && previousBusySample < __atomic_load_n(lastWake, __ATOMIC_RELAXED))) {
 		busyGeneration = generation;
-		lastHeldSample = nextVBLRefresh = previousBusySample = 0;
+		lastHeldSample = previousBusySample = 0;
 		lastDownWindow = lastIdle = 0;
 		busyNext = busyUntil = busyPublish = 0;
 		busyStreak = holdStreak = lastWindow = lastBusy = measuredTier = 0;
@@ -248,11 +247,6 @@ unsigned IGFX::RPSControlPatch::hardwareBusy(uint64_t now, uint32_t heldMask) {
 		previousBusySample = now;
 		unsigned periods = mode >= 5 && (load == UINT32_MAX || load < 300) ? 4 : 1;
 		busyNext = now + periods * busySamplePeriod;
-		if (deadlineBoost && measuredTier && now >= nextVBLRefresh) {
-			auto period = __atomic_load_n(&vblPeriod, __ATOMIC_RELAXED);
-			nextVBLRefresh = now + (period ? 2 * period : 3 * busySamplePeriod);
-			postRC6Event(RefreshVBL, 0);
-		}
 		if (mode != 4 && now >= busyPublish) {
 			postRC6Event(RPSEventBusy, load, (now < busyUntil ? 1U << 16 : 0) |
 				(bound == UINT32_MAX ? 0xffffU : bound), result);
@@ -344,55 +338,6 @@ int IGFX::RPSControlPatch::externalPower(uint64_t now) {
 			acConsumed = change + 1;
 	}
 	return acState;
-}
-
-void IGFX::RPSControlPatch::sampleVBL() {
-	auto generation = currentGeneration();
-	uint64_t anchor = 0, period = 0;
-	if (discoveryGeneration != generation) {
-		discoveryGeneration = generation;
-		OSSafeReleaseNULL(timingFramebuffer);
-		nextVBLDiscovery = 0;
-	}
-	if (timingFramebuffer && timingFramebuffer->isInactive())
-		OSSafeReleaseNULL(timingFramebuffer);
-	auto now = mach_absolute_time();
-	auto iter = igpu && !timingFramebuffer && now >= nextVBLDiscovery ? IORegistryIterator::iterateOver(igpu, gIOServicePlane, kIORegistryIterateRecursively) : nullptr;
-	if (iter) {
-		while (auto obj = iter->getNextObject()) {
-			auto fb = static_cast<IOFramebuffer *>(obj->metaCast("IOFramebuffer"));
-			uint32_t index;
-			if (fb && !fb->isInactive() && AppleIntelFramebufferExplorer::getIndex(fb, index) && !index) {
-				fb->retain();
-				timingFramebuffer = fb;
-				break;
-			}
-		}
-		iter->release();
-		nextVBLDiscovery = now + 50 * busySamplePeriod;
-	}
-	if (timingFramebuffer)
-		static_cast<IOFramebuffer *>(timingFramebuffer)->getVBLTime(&anchor, &period);
-	uint64_t ns = 0;
-	absolutetime_to_nanoseconds(period, &ns);
-	if (ns < 4000000 || ns > 50000000)
-		period = 0;
-	__atomic_fetch_add(&vblSequence, 1U, __ATOMIC_SEQ_CST);
-	__atomic_store_n(&vblGeneration, generation, __ATOMIC_SEQ_CST);
-	__atomic_store_n(&vblAnchor, anchor, __ATOMIC_SEQ_CST);
-	__atomic_store_n(&vblPeriod, period, __ATOMIC_SEQ_CST);
-	__atomic_fetch_add(&vblSequence, 1U, __ATOMIC_SEQ_CST);
-}
-
-bool IGFX::RPSControlPatch::nearVBL(uint64_t now) {
-	auto seq = __atomic_load_n(&vblSequence, __ATOMIC_SEQ_CST);
-	auto anchor = __atomic_load_n(&vblAnchor, __ATOMIC_SEQ_CST);
-	auto period = __atomic_load_n(&vblPeriod, __ATOMIC_SEQ_CST);
-	if (__atomic_load_n(&vblGeneration, __ATOMIC_SEQ_CST) != currentGeneration() || (seq & 1) || seq != __atomic_load_n(&vblSequence, __ATOMIC_SEQ_CST) ||
-		!period || !anchor || now < anchor || now - anchor >= 6 * period ||
-		(lastWake && anchor < __atomic_load_n(lastWake, __ATOMIC_RELAXED)))
-		return false;
-	return period - (now - anchor) % period <= period / 10;
 }
 
 void IGFX::RPSControlPatch::refreshPolicy() {

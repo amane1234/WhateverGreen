@@ -7,46 +7,6 @@
 
 #include "kern_igfx_pm.hpp"
 
-// Cache a short projection of framebuffer zero's VBL timing outside the PM callback.
-void IGFX::RPSControlPatch::observeFrequency(uint32_t value, uint32_t generation) {
-#ifdef DEBUG
-	if (!frequencyProfile || __atomic_exchange_n(&recordingFrequency, true, __ATOMIC_ACQUIRE))
-		return;
-	auto now = mach_absolute_time();
-	auto wake = lastWake ? __atomic_load_n(lastWake, __ATOMIC_RELAXED) : 0;
-	uint32_t ratio = value == UINT32_MAX ? 0 : value >> 23;
-	unsigned band = ratio ? min(ratio / 3, 31U) : 32;
-	if (generation == currentGeneration()) {
-		if (previousFrequencyAt && previousFrequencyAt >= wake && now > previousFrequencyAt &&
-			frequencyGeneration == generation) {
-			uint64_t ns = 0;
-			absolutetime_to_nanoseconds(now - previousFrequencyAt, &ns);
-			__atomic_fetch_add(&frequencyWindow, ns, __ATOMIC_RELAXED);
-			if (band < 32 && band == previousBand && ns <= 250000000)
-				__atomic_fetch_add(&frequencyBins[band], ns, __ATOMIC_RELAXED);
-		}
-		frequencyGeneration = generation;
-		previousFrequencyAt = now;
-		previousBand = band;
-	}
-	__atomic_store_n(&recordingFrequency, false, __ATOMIC_RELEASE);
-#endif
-}
-
-void IGFX::RPSControlPatch::publishFrequency() {
-#ifdef DEBUG
-	uint64_t bins[32], covered = 0;
-	for (unsigned i = 0; i < arrsize(bins); ++i) {
-		auto ns = __atomic_load_n(&frequencyBins[i], __ATOMIC_RELAXED);
-		covered += ns;
-		bins[i] = ns / 1000000;
-	}
-	diagProperty(igpu, "weg-gt-50mhz-bins-ms", bins, sizeof(bins));
-	diagProperty(igpu, "weg-gt-frequency-covered-ms", covered / 1000000, 64);
-	diagProperty(igpu, "weg-gt-frequency-window-ms", __atomic_load_n(&frequencyWindow, __ATOMIC_RELAXED) / 1000000, 64);
-#endif
-}
-
 void IGFX::RPSControlPatch::sampleTelemetry(void *controller) {
 #ifdef DEBUG
 	// Gen9 mainstream RC6 residency is an uncore register

@@ -51,15 +51,6 @@
 namespace {
 constexpr const char* log = "igfx_pm";
 
-// For debugging
-struct [[gnu::packed]] IGHwCsDesc {
-  char type;
-  char gap[4];
-  char *title;
-  char unk0[48];
-  char unk1[12];
-};
-
 constexpr uint32_t MCHBAR_MIRROR_BASE_SNB = 0x140000;
 constexpr uint32_t GEN6_RP_STATE_CAP = MCHBAR_MIRROR_BASE_SNB + 0x5998;
 
@@ -87,7 +78,6 @@ constexpr uint32_t GEN9_PG_ENABLE_BITS = 3; // render (bit 0) and media (bit 1)
 // i915 writes 250 for Gen9 (Bspec says 25 us, i915 uses a more conservative value for the CS interrupt latency)
 constexpr uint32_t GEN9_PG_HYSTERESIS = 250;
 enum RC6Event : uint32_t {
-	NativeRC6State = 1U << 14, RefreshVBL = 1U << 13,
 	RPSEventEPP = 1U << 9, RPSEventBusy = 1U << 8, RC6EventTelemetry = 1U << 5
 };
 
