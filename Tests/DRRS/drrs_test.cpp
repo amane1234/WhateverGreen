@@ -21,17 +21,20 @@ int main() {
 	};
 	std::memcpy(edid + 54, timings, sizeof(timings));
 	uint32_t high = 0, low = 0;
-	CHECK(drrsFindModes(edid, sizeof(edid), high, low));
+	CHECK(drrsFindModes(edid, sizeof(edid), 0, high, low));
 	CHECK(high == 138650 && low == 110920);
-	CHECK(!drrsFindModes(edid, 127, high, low));
+	CHECK(!drrsFindModes(edid, 127, 0, high, low));
+	// The lowest rate the firmware allows, compared with the rounded rate of the mode
+	CHECK(drrsFindModes(edid, sizeof(edid), 48, high, low));
+	CHECK(!drrsFindModes(edid, sizeof(edid), 49, high, low));
 	// Another timing than the preferred mode is no downclock mode
 	edid[54 + 18 + 5] ^= 1;
-	CHECK(!drrsFindModes(edid, sizeof(edid), high, low));
+	CHECK(!drrsFindModes(edid, sizeof(edid), 0, high, low));
 	edid[54 + 18 + 5] ^= 1;
 	// Below 40 Hz (69.32 MHz = 30 Hz)
 	edid[54 + 18] = 0x14;
 	edid[54 + 19] = 0x1b;
-	CHECK(!drrsFindModes(edid, sizeof(edid), high, low));
+	CHECK(!drrsFindModes(edid, sizeof(edid), 0, high, low));
 
 	// TU size stays, M scales by 4/5
 	CHECK(drrsScaleM(0x7E000000U | 500000, 110920, 138650) == (0x7E000000U | 400000));

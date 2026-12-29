@@ -255,8 +255,8 @@ void IGFX::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 			 cpuGeneration == CPUInfo::CpuGeneration::CoffeeLake ||
 			 cpuGeneration == CPUInfo::CpuGeneration::CometLake);
 		if (powerCapable) {
-			// igfxpwr only adds experimental options. The Linux i915 defaults (see DefaultPowerOptions)
-			// are always on and have their own off switches; PSR, DC states and RC6 are not among them.
+			// Options come from igfxpwr, their IGPU properties and BranchDefaults; the -igfxno* switches win over all of them.
+			// PSR, DC states and RC6 are never among the defaults.
 			// The boot-arg wins over the "igfxpwr" IGPU property
 			if (!PE_parse_boot_argn("igfxpwr", &options, sizeof(options)))
 				WIOKit::getOSDataValue(info->videoBuiltin, "igfxpwr", options);
@@ -264,7 +264,7 @@ void IGFX::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 				SYSLOG("igfx", "igfxpwr=0x%x has unknown bits (valid mask 0x%x), the option is ignored", options, AllPowerOptions);
 				options = 0;
 			}
-			// Each igfxpwr bit that is off by default also has an IGPU property of its own (any value)
+			// Each igfxpwr bit also has an IGPU property of its own (a non-zero value turns it on)
 			static const struct { const char *name; uint32_t bit; } powerProperties[] {
 				{"enable-power-diagnose", Diagnose}, {"enable-dynamic-cdclk", RequestCDCLK},
 				{"enable-epp-boost", RespectEPP}, {"disable-psr", DisablePSR},
@@ -272,7 +272,13 @@ void IGFX::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 				{"disable-forced-complete-modeset", NativeModeset},
 				{"enable-dynamic-fbc-observation", RequestDynamicFBC}, {"report-psr", ReportPSR},
 				{"report-sagv", ReportSAGV}, {"report-edp-link", ReportLink},
-				{"force-sagv-management", ForceSAGV}
+				{"force-sagv-management", ForceSAGV}, {"enable-fbc", RequestFBC},
+				{"enable-power-gating", PowerGating}, {"enable-sagv", ManageSAGV},
+				{"enable-chicken-dcpr-workaround", SetChickenDCPR},
+				{"enable-rc6-entry-latency-workaround", SetRC6EntryLatency},
+				{"enable-ipc", EnableIPC}, {"enable-rc6-timers", ConfigureRC6},
+				{"enable-ring-frequency-table", ProgramRing}, {"enable-rps-defaults", ConfigureRPS},
+				{"enable-gpgpu-tlb-workaround", RaiseTLB}, {"enable-efficient-frequency", EfficientRatio}
 			};
 			for (auto &p : powerProperties)
 				if (propertyOn(info->videoBuiltin, p.name))
@@ -293,12 +299,13 @@ void IGFX::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 			if (checkKernelArgument("-igfxnotlb") || propertyOn(info->videoBuiltin, "disable-gpgpu-tlb-workaround")) powerDisabled |= RaiseTLB;
 			if (checkKernelArgument("-igfxnorpe") || propertyOn(info->videoBuiltin, "disable-efficient-frequency")) powerDisabled |= EfficientRatio;
 			if (checkKernelArgument("-igfxnocdclk") || propertyOn(info->videoBuiltin, "disable-dynamic-cdclk")) powerDisabled |= RequestCDCLK;
-			powerDefaulted = !(options & PowerGating);
-			// The display clock of a Mac stays as it is unless igfxpwr=4 is given
-			const bool keepClock = info->firmwareVendor == DeviceInfo::FirmwareVendor::Apple && !(options & RequestCDCLK);
-			options |= DefaultPowerOptions;
-			if (keepClock)
-				options &= ~RequestCDCLK;
+			powerRequested = options;
+			if (BranchDefaults::LinuxPower) {
+				options |= LinuxPowerOptions;
+				// The display clock of a Mac stays as it is unless igfxpwr=4 is given
+				if (info->firmwareVendor == DeviceInfo::FirmwareVendor::Apple && !(powerRequested & RequestCDCLK))
+					options &= ~RequestCDCLK;
+			}
 		}
 		// igfxfbc=1: force FBC, igfxfbc=2: force FBC and dynamic FBC
 		uint32_t forceLevel = 0;
@@ -1319,6 +1326,15 @@ bool IGFX::processKext(KernelPatcher &patcher, size_t index, mach_vm_address_t a
 
 	if ((currentFramebuffer && currentFramebuffer->loadIndex == index) ||
 		(currentFramebufferOpt && currentFramebufferOpt->loadIndex == index)) {
+		uint32_t panelFitterModeset = 0;
+		if (cpuGeneration == CPUInfo::CpuGeneration::Haswell &&
+			PE_parse_boot_argn("igfxhswpf", &panelFitterModeset, sizeof(panelFitterModeset)) && panelFitterModeset) {
+			KernelPatcher::RouteRequest request("__ZN24AppleIntelAzulController15paramsPFCompareEP21AppleIntelFramebufferPNS_10CRTCParamsES3_", wrapParamsPFCompare);
+			if (!patcher.routeMultiple(index, &request, 1, address, size)) {
+				SYSLOG("igfx", "failed to route paramsPFCompare on Haswell");
+				patcher.clearError();
+			}
+		}
 		
 		if (guardFBCTimer && getRealFramebuffer(index) == &kextIntelCFLFb) {
 			fbcLayout = findFBCLayout(address, size);
@@ -1417,6 +1433,10 @@ bool IGFX::processKext(KernelPatcher &patcher, size_t index, mach_vm_address_t a
 		return true;
 	}
 
+	return false;
+}
+
+bool IGFX::wrapParamsPFCompare(void *that, void *framebuffer, void *params, void *oldParams) {
 	return false;
 }
 

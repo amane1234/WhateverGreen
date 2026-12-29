@@ -695,24 +695,22 @@ void IGFX::CoreDisplayClockLimit::init() {
 }
 
 void IGFX::CoreDisplayClockLimit::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
-	auto generation = BaseDeviceInfo::get().cpuGeneration;
-	const bool supported = !info->reportedFramebufferIsConnectorLess &&
-		(generation == CPUInfo::CpuGeneration::KabyLake || generation == CPUInfo::CpuGeneration::CoffeeLake ||
-		 generation == CPUInfo::CpuGeneration::CometLake);
-	
 	uint32_t mhz = 0;
 	if (!PE_parse_boot_argn("igfxcdclk", &mhz, sizeof(mhz)) &&
 		!WIOKit::getOSDataValue(info->videoBuiltin, "cdclk-freq", mhz))
-		// igfxpwr=4, on by default. A Mac can have the panel controller Apple's own dynamic clock is made for
+		// igfxpwr=4 or the default. A Mac can have the panel controller Apple's own dynamic clock is made for
 		mhz = (callbackIGFX->powerOptions & RequestCDCLK) && info->firmwareVendor != DeviceInfo::FirmwareVendor::Apple;
 	if (!mhz)
 		return;
 	
+	auto generation = BaseDeviceInfo::get().cpuGeneration;
 	automatic = mhz == 1;
 	clock = I915::displayClock(automatic ? 337 : mhz);
 	if (!clock || clock->mhz == 675)
 		SYSLOG("igfx", "CDL: igfxcdclk=%u is not valid (337, 450 or 540), the option is ignored", mhz);
-	else if (!supported)
+	else if (info->reportedFramebufferIsConnectorLess ||
+		(generation != CPUInfo::CpuGeneration::KabyLake && generation != CPUInfo::CpuGeneration::CoffeeLake &&
+		 generation != CPUInfo::CpuGeneration::CometLake))
 		SYSLOG("igfx", "CDL: igfxcdclk=%u is ignored: it needs a Kaby, Coffee or Comet Lake GPU with a display framebuffer", mhz);
 	else
 		enabled = true;

@@ -47,6 +47,7 @@
 #include <Headers/kern_file.hpp>
 #include "kern_igfx_kexts.hpp"
 #include "kern_igfx_drrs.hpp"
+#include "kern_igfx_vbt.hpp"
 
 namespace {
 constexpr const char* log = "igfx_pm";
@@ -100,7 +101,7 @@ constexpr uint32_t PMWORK_GT3_FLOOR = 7;
 
 constexpr uint32_t GEN9_FREQUENCY_SHIFT = 23;
 constexpr uint32_t GEN9_FREQ_SCALER  = 3;
-// With -igfxnorpe, igfxrpsc=6 uses 300 MHz (in 50 MHz ratios) in place of the pcode's efficient (base) frequency:
+// Without igfxpwr=4194304 (or with -igfxnorpe) igfxrpsc=6 uses 300 MHz (in 50 MHz ratios) in place of the pcode's efficient (base) frequency:
 // where it starts, where the down timeout falls to and the least it resumes at after idle
 constexpr uint32_t RPSGovernorBaseRatio = 300 / 50;
 
@@ -318,8 +319,14 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 		if (!lastWake)
 			patcher.clearError();
 	}
-	if ((callbackIGFX->powerOptions & PowerGating) && !gating && !callbackIGFX->powerDefaulted)
+	// Only what was asked for is worth a message, not a default
+	const uint32_t requested = callbackIGFX->powerOptions & callbackIGFX->powerRequested;
+	if ((requested & PowerGating) && !gating)
 		SYSLOG(log, "igfxpwr=1024 is ignored: it needs the host driver (no Apple GuC, igfxfw=2) on a supported GPU");
+	if (available && (requested & (ConfigureRC6 | ConfigureRPS)) && !hostDriver)
+		SYSLOG(log, "igfxpwr=262144 and 1048576 are ignored: they need the host driver (no Apple GuC, igfxfw=2)");
+	if (available && (requested & EfficientRatio) && !efficient)
+		SYSLOG(log, "igfxpwr=4194304 is ignored: it needs igfxrpsc=6");
 	if (rc6Fix || diagnostics) {
 		enabled = true;
 		if (rc6Fix)
@@ -1377,8 +1384,8 @@ unsigned IGFX::RPSControlPatch::hardwareBusy(uint64_t now, uint32_t heldMask) {
 			const auto ceiling = __atomic_load_n(&policyLimit, __ATOMIC_RELAXED) & ~BatteryPolicy;
 			if (rp0 && rpn && ceiling) {
 				const uint32_t top = ceiling >= 2 ? rp0 : rpn + (rp0 - rpn) / 2;
-				// i915: the efficient frequency of the pcode, the fused RP1 until it answered or if it does not. With
-				// -igfxnorpe the base ratio stands in for both. The governor keeps them within RPn and the ceiling
+				// i915: the efficient frequency of the pcode, the fused RP1 until it answered or if it does not. Without
+				// igfxpwr=4194304 the base ratio stands in for both. The governor keeps them within RPn and the ceiling
 				const uint32_t fused = (caps >> 8) & 0xFF, known = __atomic_load_n(&efficientRatio, __ATOMIC_ACQUIRE);
 				const uint32_t base = efficient && fused ? fused : RPSGovernorBaseRatio;
 				governorRatio = governor.update(now, load, bound, rpn, base, rp0, top,
@@ -1826,7 +1833,7 @@ void IGFX::RPSControlPatch::sampleTelemetry(void *controller) {
 }
 
 // igfxpwr=1024: i915 gen9_enable_rc6 turns coarse power gating on right after RC6. Apple's driver programs RC6
-// itself; this adds GEN9_PG_ENABLE only where Apple left it off (on by default; only -igfxnopg or disable-power-gating turns it off). It never turns RC6 on: without it the idle
+// itself; this adds GEN9_PG_ENABLE only where Apple left it off. It never turns RC6 on: without it the idle
 // hysteresis the wells need is not configured. Runs while the driver holds the blitter ForceWake domain.
 const char *IGFX::RPSControlPatch::programPowerGating(void *controller) {
 	auto &s = *callbackIGFX;
@@ -3377,10 +3384,10 @@ bool IGFX::HibernateDisplayCycle::wakingFromHibernate() const {
 }
 
 void IGFX::HibernateDisplayCycle::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
-	// Requested explicitly, or on by default on Skylake and newer (Gen9+ framebuffer drivers) unless -igfxnos4fix is given
 	const bool requested = checkKernelArgument("-igfxs4cycle") ||
 		(info->videoBuiltin && propertyOn(info->videoBuiltin, "enable-hibernate-display-cycle"));
-	const bool byDefault = !checkKernelArgument("-igfxnos4fix") &&
+	// Skylake and newer have the Gen9+ framebuffer drivers
+	const bool byDefault = BranchDefaults::HibernateDisplayCycle && !checkKernelArgument("-igfxnos4fix") &&
 		BaseDeviceInfo::get().cpuGeneration >= CPUInfo::CpuGeneration::Skylake;
 	const bool hibernate = requested || byDefault;
 	// igfxpwr=4 only calls cycleSoon(). Its submodule comes first in the list, so it has read its options already
@@ -3595,6 +3602,31 @@ uint64_t drrsIdleTime() {
 	nanoseconds_to_absolutetime(DRRSIdleNs, &time);
 	return time;
 }
+
+// Copy physical memory of the firmware (not RAM macOS manages). The caller frees the buffer with IOFree
+uint8_t *copyFirmwareMemory(uint64_t address, size_t size) {
+	auto descriptor = IOMemoryDescriptor::withPhysicalAddress(static_cast<IOPhysicalAddress>(address), size, kIODirectionIn);
+	if (!descriptor)
+		return nullptr;
+	uint8_t *copy = nullptr;
+	if (auto map = descriptor->map(kIOMapReadOnly)) {
+		copy = static_cast<uint8_t *>(IOMalloc(size));
+		if (copy)
+			lilu_os_memcpy(copy, reinterpret_cast<const void *>(map->getVirtualAddress()), size);
+		map->release();
+	}
+	descriptor->release();
+	return copy;
+}
+
+// 1 on external power, 0 on battery, -1 when the power source does not tell
+int externalPowerOf(IOService *source) {
+	auto property = source->copyProperty(kIOPMPSExternalConnectedKey);
+	auto connected = OSDynamicCast(OSBoolean, property);
+	const int result = connected ? static_cast<int>(connected->isTrue()) : -1;
+	OSSafeReleaseNULL(property);
+	return result;
+}
 } // namespace
 
 void IGFX::PanelDRRS::init() {
@@ -3613,6 +3645,9 @@ void IGFX::PanelDRRS::processKernel(KernelPatcher &, DeviceInfo *info) {
 	if (!enabled)
 		return;
 	device = info->videoBuiltin;
+	ignoreVBT = checkKernelArgument("-igfxdrrsforce") || propertyOn(info->videoBuiltin, "force-drrs");
+	batteryOnly = checkKernelArgument("-igfxdrrsbat") || propertyOn(info->videoBuiltin, "drrs-battery-only");
+	opRegion = WIOKit::readPCIConfigValue(info->videoBuiltin, PCIConfigASLS, 0, 32);
 	lock = IOSimpleLockAlloc();
 	idleCall = thread_call_allocate(idle, this);
 	if (!lock || !idleCall) {
@@ -3631,6 +3666,7 @@ void IGFX::PanelDRRS::deinit() {
 			IOSleep(1);
 		idleCall = nullptr;
 	}
+	releasePowerSource();
 	if (lock) {
 		IOSimpleLockFree(lock);
 		lock = nullptr;
@@ -3755,8 +3791,16 @@ bool IGFX::PanelDRRS::readEDID() {
 					break;
 				}
 			SYSLOG_COND(!panelFramebuffer, "igfx", "DRRS: the framebuffer of the panel is unknown, updates of every display count");
-			uint32_t high = 0, lower = 0;
-			if (drrsFindModes(static_cast<const uint8_t *>(data->getBytesNoCopy()), data->getLength(), high, lower)) {
+			auto edid = static_cast<const uint8_t *>(data->getBytesNoCopy());
+			uint32_t high = 0, lower = 0, minRefresh = 0;
+			auto refusal = BranchDefaults::DRRSWithoutVBT ? nullptr : checkVBT(edid, data->getLength(), minRefresh);
+			if (refusal && ignoreVBT)
+				SYSLOG("igfx", "DRRS: forced, but the VBT check says %s", refusal);
+			if (refusal && !ignoreVBT) {
+				unsupported = true;
+				status = refusal;
+				SYSLOG("igfx", "DRRS: %s (-igfxdrrsforce ignores this)", status);
+			} else if (drrsFindModes(edid, data->getLength(), minRefresh, high, lower)) {
 				highClock = high;
 				lowClock = lower;
 				SYSLOG("igfx", "DRRS: the panel switches between %u and %u kHz", high, lower);
@@ -3770,6 +3814,94 @@ bool IGFX::PanelDRRS::readEDID() {
 	}
 	iterator->release();
 	return found;
+}
+
+// i915 switches only when the VBT declares seamless DRRS for the panel. Returns the reason if it does not
+const char *IGFX::PanelDRRS::checkVBT(const uint8_t *edid, size_t size, uint32_t &minRefresh) {
+	if (!opRegion || opRegion == UINT32_MAX)
+		return "off: the firmware provides no OpRegion with a VBT";
+	auto region = copyFirmwareMemory(opRegion, VBTLocation::OpRegionSize);
+	if (!region)
+		return "off: the OpRegion of the firmware cannot be read";
+	VBTLocation location {};
+	VBTPanelDRRS panel {};
+	auto support = VBTPanelDRRS::Invalid;
+	if (vbtLocate(region, opRegion, location)) {
+		if (location.externalSize) {
+			if (auto vbt = copyFirmwareMemory(location.external, location.externalSize)) {
+				support = vbtPanelDRRS(vbt, location.externalSize, edid, size, panel);
+				IOFree(vbt, location.externalSize);
+			}
+		}
+		if (support == VBTPanelDRRS::Invalid)
+			support = vbtPanelDRRS(region + location.offset, location.size, edid, size, panel);
+	}
+	IOFree(region, VBTLocation::OpRegionSize);
+	switch (support) {
+		case VBTPanelDRRS::Seamless:
+			SYSLOG("igfx", "DRRS: VBT %u declares seamless DRRS for panel %u, lowest rate %u Hz (0: no limit)",
+				panel.version, panel.panel, panel.minRefresh);
+			minRefresh = panel.minRefresh;
+			return nullptr;
+		case VBTPanelDRRS::Static:
+			return "off: the VBT allows a refresh rate change with a modeset only";
+		case VBTPanelDRRS::Off:
+			return "off: the VBT declares no DRRS for the panel";
+		case VBTPanelDRRS::UnknownPanel:
+			return "off: the VBT does not know the panel";
+		default:
+			return "off: the firmware provides no valid VBT";
+	}
+}
+
+void IGFX::PanelDRRS::releasePowerSource() {
+	if (powerNotifier) {
+		powerNotifier->remove();
+		powerNotifier = nullptr;
+	}
+	OSSafeReleaseNULL(powerSource);
+}
+
+// Only a power source that says so counts as battery power: desktops and laptops without a battery driver do not
+bool IGFX::PanelDRRS::onBattery() {
+	if (__atomic_exchange_n(&powerSourceGone, 0U, __ATOMIC_ACQ_REL))
+		releasePowerSource();
+	if (!powerSource) {
+		auto matching = IOService::serviceMatching("IOPMPowerSource");
+		auto iterator = matching ? IOService::getMatchingServices(matching) : nullptr;
+		OSSafeReleaseNULL(matching);
+		while (iterator && !powerSource) {
+			auto object = iterator->getNextObject();
+			if (!object)
+				break;
+			auto source = OSDynamicCast(IOService, object);
+			if (!source || source->isInactive() || externalPowerOf(source) < 0)
+				continue;
+			source->retain();
+			powerSource = source;
+			// Without the notification the next screen update notices the change
+			powerNotifier = source->registerInterest(gIOGeneralInterest, powerSourceChanged, this);
+		}
+		OSSafeReleaseNULL(iterator);
+	}
+	const bool battery = powerSource && externalPowerOf(powerSource) == 0;
+	__atomic_store_n(&externalPower, battery ? 0U : 1U, __ATOMIC_RELEASE);
+	return battery;
+}
+
+// Battery updates arrive regularly: only a change between battery and external power matters. It counts as activity,
+// which restores the full rate at once and has the idle call look at the power source again
+IOReturn IGFX::PanelDRRS::powerSourceChanged(void *target, void *, UInt32 type, IOService *provider, void *, vm_size_t) {
+	auto &self = *static_cast<PanelDRRS *>(target);
+	if (type == kIOMessageServiceIsTerminated) {
+		__atomic_store_n(&self.powerSourceGone, 1U, __ATOMIC_RELEASE);
+		self.activity();
+	} else if (type == kIOPMMessageBatteryStatusHasChanged && provider) {
+		const uint32_t external = externalPowerOf(provider) != 0;
+		if (__atomic_exchange_n(&self.externalPower, external, __ATOMIC_ACQ_REL) != external)
+			self.activity();
+	}
+	return kIOReturnSuccess;
 }
 
 void IGFX::PanelDRRS::publish() {
@@ -3809,6 +3941,8 @@ void IGFX::PanelDRRS::idle(thread_call_param_t param0, thread_call_param_t) {
 		return;
 	}
 	auto controller = callbackIGFX->defaultController();
+	// A change after this counts as activity: it moves the deadline checked below, or restores the full rate
+	const bool allowed = !self.batteryOnly || self.unsupported || self.onBattery();
 	auto irq = IOSimpleLockLockDisableInterrupt(self.lock);
 	const uint64_t deadline = self.lastActivity + drrsIdleTime();
 	if (self.unsupported) {
@@ -3818,7 +3952,9 @@ void IGFX::PanelDRRS::idle(thread_call_param_t param0, thread_call_param_t) {
 	} else {
 		self.armed = false;
 		const auto epoch = callbackIGFX->token();
-		if (!self.low && !self.powerChanges && controller && callbackIGFX->beginAccess(controller, epoch)) {
+		if (!allowed)
+			self.status = "waiting: not on battery power";
+		else if (!self.low && !self.powerChanges && controller && callbackIGFX->beginAccess(controller, epoch)) {
 			self.status = self.downclock(controller);
 			callbackIGFX->endAccess();
 		}
