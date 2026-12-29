@@ -63,7 +63,7 @@ device property는 IGPU 디바이스에 넣습니다. 켜고 끄는 항목(`enab
 | `igfxpwr=512`, `2048`, `4096` | `report-psr`, `report-sagv`, `report-edp-link` | PSR/eDP 보고, SAGV 쓰기 로그, eDP 링크 로그 (아무것도 바꾸지 않음) |
 | `igfxpwr=16384` | `force-sagv-management` | 프레임버퍼가 SAGV 제어를 써도 계속 관리 |
 | `igfxpwr=1`, `256` | `enable-power-diagnose`, `enable-dynamic-fbc-observation` | 관측/진단. Debug 빌드에서만 동작. `1`은 Debug 빌드에서 기본으로 켜지며 `-igfxnodiag` 또는 `disable-power-diagnose`로 끔 |
-| `igfxrpsc=1`~`7` | `rps-control` (숫자) | RPS 제어(GPU 주파수 부스트/정책). `7`은 Linux처럼 GPU 인터럽트로 정하고, CPU가 GPU를 기다리거나 화면 전환이 늦으면 최대 클럭으로 올리며, 배터리에서도 최대 클럭을 씁니다(온도 상한은 유지. 노트북 한 대에서만 확인). `5`, `6`, `7`은 전원 상태가 필요합니다. 데스크톱 SMBIOS에서 배터리 정보가 없으면 외부 전원으로 보고, 노트북 SMBIOS에서 없으면(배터리 드라이버 없음) Apple 드라이버에 맡깁니다 |
+| `igfxrpsc=1`~`7` | `rps-control` (숫자) | RPS 제어(GPU 주파수 부스트/정책). `7`은 Linux처럼 GPU 인터럽트로 정하고, CPU가 GPU를 기다리거나 화면 전환이 늦으면 최대 클럭으로 올리며, 배터리에서도 최대 클럭을 씁니다(배터리를 아끼려면 `6`). CPU가 한계 온도에 가까우면 중간 클럭까지만 씁니다(노트북 한 대에서만 확인). `5`, `6`, `7`은 전원 상태가 필요합니다. 데스크톱 SMBIOS에서 배터리 정보가 없으면 외부 전원으로 보고, 노트북 SMBIOS에서 없으면(배터리 드라이버 없음) Apple 드라이버에 맡깁니다 |
 | `-igfxnointeractive` | `disable-rps-interactive` | `igfxrpsc=6`에서 화면이 바뀌는 동안 GPU 클럭을 더 쉽게 올리는 동작을 끔 (Linux처럼 기본으로 켜져 있음) |
 | `-igfxrpsboost` | `enable-rps-boost` | `igfxrpsc=7`의 두 부스트(CPU가 GPU를 기다릴 때, 화면 전환이 늦을 때)를 macOS 13, 14, 26에서도 켬. 15는 이 옵션 없이 켜짐. 드라이버 분석으로만 확인: **그 버전들에서는 부팅해 보지 않았고, `7`이 쓰는 가속기 드라이버 위치는 확인하지 못함.** 커널 패닉이 날 수 있음 |
 | `-igfxflipboost` | `enable-flip-boost` | `igfxrpsc=6`에서 애니메이션의 다음 프레임이 늦고 GPU가 바쁘면 잠깐 최고 클럭을 요청 (배터리·발열 상한 안에서). 꺼져 있음. **실기에서 확인하지 않음** |
@@ -82,6 +82,7 @@ device property는 IGPU 디바이스에 넣습니다. 켜고 끄는 항목(`enab
 | `-igfxdbeo` | `enable-dbuf-early-optimizer` | DBUF 수정 (Ice Lake 이상) |
 | `-igfxhdmidivs` | `enable-hdmi-dividers-fix` | 고픽셀클럭 HDMI 연결 루프 수정 |
 | `-igfxlspcon` | `enable-lspcon-support` | LSPCON 지원 |
+| `igfxfw=1` | `igfxfw` (숫자 1) | Intel 범용 GuC 펌웨어가 GPU 작업을 배분 (macOS 15.8.2). 실험용이고 노트북 한 대에서만 확인. 속도나 배터리 이득은 측정되지 않음. Debug 빌드는 10초마다 GPU를 깨워 `/var/log/weg-guc.txt`에 기록하므로 전력은 Release 빌드로 재세요 |
 | `igfxfw=2` | `igfxfw` (숫자 2) | Apple GuC 펌웨어 강제 로드 |
 | `-igfxdmc` | `enable-dmc-load` (값이 0이 아니면 켬), 파일 경로는 `dmc-firmware-path`(문자열) | **꺼져 있습니다.** DMC 펌웨어(DC5/DC6를 실행하는 칩 내부 펌웨어)가 없을 때 파일에서 올립니다. `Manual/IntelPowerExperiments.md`의 DMC firmware 항목 참고 |
 | `dc6config=0`~`3` (Apple의 boot-arg) | `dc6config` (4바이트 Data, 예: `<00000000>`) | Apple 프레임버퍼가 읽는 DC6 설정. 기본값이 3이라 `3`을 주면 달라지는 것이 없습니다. boot-arg가 있으면 boot-arg가 우선하고, 3보다 큰 값은 Apple 코드가 3으로 바꿉니다. 값별 동작은 `Manual/IntelPowerExperiments.md`의 dc6config 항목에 있습니다(macOS 15.8.2의 KBL 프레임버퍼를 읽어 추정한 것). |

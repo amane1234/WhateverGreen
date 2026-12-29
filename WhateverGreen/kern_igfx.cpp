@@ -2545,12 +2545,7 @@ static struct GuCRecovery {
 	uint64_t lastTime;
 	// shortcut: only submissions with a stamp, the last 512 of them. The tail of the next one of the same
 	// context covers those without
-	struct Submission {
-		void *context;
-		uint32_t tail, stamp, index; // index of the stamp, to tell without the context whether it is finished
-		bool flag;
-	} log[512];
-	uint32_t submissions;
+	GuCSubmissions submitted;
 	// The ring interrupt masks at the hang
 	uint32_t interruptMask[4];
 	// The last recovery, for the probe
@@ -2569,12 +2564,8 @@ static void gucRestoreInterrupts(void *accelerator) {
 		*reinterpret_cast<volatile uint32_t *>(mmio + GuCRingIMR[i]) &= gucRecovery.interruptMask[i];
 }
 
-static uint32_t gucOldestSubmission() {
-	return gucRecovery.submissions > arrsize(gucRecovery.log) ? gucRecovery.submissions - arrsize(gucRecovery.log) : 0;
-}
-
 // Whether the GPU has not written this stamp yet. The stamps are those of the event machine
-static bool gucUnfinished(void *accelerator, const GuCRecovery::Submission &submission) {
+static bool gucUnfinished(void *accelerator, const GuCSubmissions::Entry &submission) {
 	auto stamps = getMember<volatile uint32_t **>(getMember<void *>(accelerator, 0x380), 0x28);
 	return static_cast<int32_t>(*stamps[submission.index] - submission.stamp) < 0;
 }
@@ -2585,6 +2576,7 @@ static bool gucUnfinished(void *accelerator, const GuCRecovery::Submission &subm
 // igfxrpsc=7 drive the clock and a submission wakes it
 static struct {
 	thread_call_t call;
+	bool (*drivesGT)(); // whether igfxrpsc=7 writes the request itself
 	void *accelerator;
 	uint32_t type;    // of the context submitted last on the render engine, an argument of the notification
 	uint32_t pushes, pending, asleep;
@@ -2650,7 +2642,8 @@ static void gucNotifyTick(thread_call_param_t, thread_call_param_t) {
 	auto notify = getMember<int (*)(uint32_t, uint32_t, uint64_t *, uint32_t *)>(getMember<void *>(accelerator, 0xDE0), 0x48);
 	uint64_t load = busy;
 	uint32_t request = 0;
-	if (!notify(gucNotify.type, 1, &load, &request) && request) {
+	// igfxrpsc=7 writes the register itself, its later request would be lost here
+	if (!notify(gucNotify.type, 1, &load, &request) && request && !gucNotify.drivesGT()) {
 		*reinterpret_cast<volatile uint32_t *>(mmio + 0xA008) = request;
 		gucNotify.request = request;
 	}
@@ -2700,8 +2693,8 @@ static bool gucPush(void *that, void *context, uint32_t tail, uint32_t unused, b
 static bool gucEnginesIdle(void *accelerator) {
 	bool idle = true;
 	IOSimpleLockLock(gucRecovery.lock);
-	for (uint32_t i = gucOldestSubmission(); i < gucRecovery.submissions && idle; i++)
-		idle = !gucUnfinished(accelerator, gucRecovery.log[i % arrsize(gucRecovery.log)]);
+	for (uint32_t i = gucRecovery.submitted.oldest(); i < gucRecovery.submitted.count && idle; i++)
+		idle = !gucUnfinished(accelerator, gucRecovery.submitted.at(i));
 	IOSimpleLockUnlock(gucRecovery.lock);
 	if (!idle)
 		return false;
@@ -2740,7 +2733,7 @@ static bool wrapGuCPush(void *that, void *context, uint32_t tail, uint32_t unuse
 		auto stamp = getMember<uint32_t>(getMember<void *>(context, 0x98), 0x44);
 		auto index = getMember<uint32_t>(getMember<void *>(context, 0xA0), 0x20);
 		IOSimpleLockLock(gucRecovery.lock);
-		gucRecovery.log[gucRecovery.submissions++ % arrsize(gucRecovery.log)] = {context, tail, stamp, index, flag};
+		gucRecovery.submitted.add({context, tail, stamp, index, flag});
 		IOSimpleLockUnlock(gucRecovery.lock);
 	}
 	bool r = gucPush(that, context, tail, unused, stamped, flag);
@@ -2758,9 +2751,7 @@ static bool wrapGuCPush(void *that, void *context, uint32_t tail, uint32_t unuse
 
 static void wrapGuCContextFree(void *that) {
 	IOSimpleLockLock(gucRecovery.lock);
-	for (auto &submission : gucRecovery.log)
-		if (submission.context == that)
-			submission.context = nullptr;
+	gucRecovery.submitted.forget(that);
 	if (gucRecovery.hung == that)
 		gucRecovery.hung = nullptr;
 	IOSimpleLockUnlock(gucRecovery.lock);
@@ -2794,10 +2785,10 @@ static void wrapGuCActiveContexts(void *that, uint32_t engine, void **context, u
 	// engine which does not run again has none loaded, take its oldest work then for the reset of the whole GPU
 	const bool again = gucRecovery.byGuCTime && now - gucRecovery.byGuCTime < 60 * NSEC_PER_SEC && engine == gucRecovery.byGuCEngine;
 	auto bufferAddress = reinterpret_cast<uint64_t (*)(void *)>(gucRecovery.bufferAddress);
-	const GuCRecovery::Submission *oldest = nullptr;
+	const GuCSubmissions::Entry *oldest = nullptr;
 	IOSimpleLockLock(gucRecovery.lock);
-	for (uint32_t i = gucOldestSubmission(); i < gucRecovery.submissions && !*context; i++) {
-		auto &s = gucRecovery.log[i % arrsize(gucRecovery.log)];
+	for (uint32_t i = gucRecovery.submitted.oldest(); i < gucRecovery.submitted.count && !*context; i++) {
+		auto &s = gucRecovery.submitted.at(i);
 		if (!s.context || !gucUnfinished(accelerator, s) || getMember<uint8_t>(s.context, 0x62) != engine)
 			continue;
 		if (static_cast<uint32_t>(bufferAddress(getMember<void *>(getMember<void *>(s.context, 0x98), 0x78))) == start) {
@@ -2822,9 +2813,17 @@ static void wrapGuCActiveContexts(void *that, uint32_t engine, void **context, u
 // Submit the unfinished work again, of one engine or of all
 static void gucResubmit(void *scheduler, void *hung, uint32_t engine) {
 	auto accelerator = getMember<void *>(scheduler, 0x10);
-	for (uint32_t i = gucOldestSubmission(); i < gucRecovery.submissions; i++) {
-		auto &s = gucRecovery.log[i % arrsize(gucRecovery.log)];
-		if (!s.context || (engine != UINT32_MAX && getMember<uint8_t>(s.context, 0x62) != engine) || !gucUnfinished(accelerator, s))
+	IOSimpleLockLock(gucRecovery.lock);
+	uint32_t i = gucRecovery.submitted.oldest();
+	const uint32_t end = gucRecovery.submitted.count;
+	IOSimpleLockUnlock(gucRecovery.lock);
+	// Only what was there at the start: the other engines run on after a reset by GuC, and so do their submissions
+	for (; i < end; i++) {
+		GuCSubmissions::Entry s {};
+		IOSimpleLockLock(gucRecovery.lock);
+		const bool replay = gucRecovery.submitted.replay(i, end, hung, s);
+		IOSimpleLockUnlock(gucRecovery.lock);
+		if (!replay || (engine != UINT32_MAX && getMember<uint8_t>(s.context, 0x62) != engine) || !gucUnfinished(accelerator, s))
 			continue;
 		// The ring of the hung context is empty now, write only the stamp so that the waiters go on
 		if (s.context == hung)
@@ -2967,8 +2966,8 @@ static void gucPowerState(void *guc, uint32_t action, uint32_t state) {
 static bool gucFillGolden(void *accelerator, void *hung) {
 	bool filled = false;
 	IOSimpleLockLock(gucRecovery.lock); // against the context being freed
-	for (uint32_t i = gucOldestSubmission(); i < gucRecovery.submissions && !filled; i++) {
-		auto &s = gucRecovery.log[i % arrsize(gucRecovery.log)];
+	for (uint32_t i = gucRecovery.submitted.oldest(); i < gucRecovery.submitted.count && !filled; i++) {
+		auto &s = gucRecovery.submitted.at(i);
 		if (!s.context || s.context == hung || getMember<uint8_t>(s.context, 0x62) != 0 || gucUnfinished(accelerator, s))
 			continue;
 		// The image of a render context of Apple has 20 pages, the rest stays zero
@@ -3621,6 +3620,7 @@ bool IGFX::loadIGScheduler4Patches(KernelPatcher &patcher, size_t index, mach_vm
 							g.activeContexts = activeContexts;
 							g.processReset = processReset;
 							// Rides on the push hook, so on the same condition
+							gucNotify.drivesGT = []() { return callbackIGFX->modRPSControlPatch.drivesGT(); };
 							gucNotify.call = thread_call_allocate(gucNotifyTick, nullptr);
 							// So does the idle test: without it the screen off does not reach DC6
 							auto gpuIdle = solve("__ZNK12IGScheduler49isGpuIdleEv");
