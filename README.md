@@ -36,7 +36,6 @@ Intel 내장 GPU의 **FBC(Frame Buffer Compression)** 와 **동적 FBC(Dynamic F
 | GPGPU용 TLB 몫 (`2097152`): `0x4DD4`=`0x67F1427F` | Kaby/Coffee/Comet Lake | `-igfxnotlb` 또는 `disable-gpgpu-tlb-workaround` |
 | 효율 클럭 (`4194304`): `igfxrpsc=6`의 기준 클럭을 pcode에서 읽음 | `igfxrpsc=6`을 쓸 때만 | `-igfxnorpe`(예전처럼 300MHz) 또는 `disable-efficient-frequency` |
 | 동적 CDCLK (`4`): 해상도와 Hz에 필요한 가장 낮은 디스플레이 클럭, 외장 디스플레이가 있으면 675MHz. **실기에서 확인하지 않음** | Kaby/Coffee/Comet Lake. Apple 펌웨어에서는 꺼짐 | `-igfxnocdclk` 또는 `disable-dynamic-cdclk` |
-| Linux 워크어라운드: i915가 하드웨어 결함을 피하려고 켜는 레지스터 비트 중 Apple 드라이버가 빠뜨린 것을 씀. 끄면 읽어서 로그에만 남김. **실기에서 확인하지 않음** | Coffee/Comet Lake, macOS 15.8.2 | `-igfxnolinuxwa` 또는 `disable-linux-workarounds` |
 | 하이버네이트 디스플레이 사이클 (`-igfxs4cycle`) | Skylake 이상 | `-igfxnos4fix` |
 | DP→HDMI 커넥터 패치(디지털 오디오) | Sandy Bridge 이상, 프레임버퍼 패치를 직접 하지 않을 때 | `-igfxnohdmi` 또는 `disable-hdmi-patches` |
 | 외부 디스플레이 complete modeset | Kaby Lake 이상 (Skylake는 `igfxfcms=1`을 줘야 함) | `igfxfcms`로 조정, `igfxpwr=128`로 끔 |
