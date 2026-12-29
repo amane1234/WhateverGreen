@@ -1,6 +1,7 @@
  WhateverGreen Changelog
 =======================
 #### v1.7.1
+- Removed `-igfxvblboost`, `-igfxfreqprofile`, `-igfxrc6fix` / `enable-rc6-fix` (it only reported) and the GuC snapshots that Debug builds with `igfxfw=1` wrote to `/var/log/weg-guc.txt` every 10 s, waking the GPU. The log says so when one of the boot-args is still given
 - The power management sources are split by feature, and `kern_igfx_defaults.hpp` is the only source file in which the experimental and the Personal branch differ. No change in behaviour intended (not booted). This branch gains `-igfxdrrsbat` / `drrs-battery-only`, `igfxhswpf=1` and the `enable-*` properties of what is on by default; `-igfxdrrs` still does not ask the VBT
 - Fixed the dynamic display clock (`igfxpwr=4`) staying too low with `-igfxnos4fix` for an external display that is connected while the panel is on: that option turns off the display cycle after hibernation only now (not tested on hardware)
 - macOS 14.8.10: `igfxpwr=524288` and `4194304` see the pcode requests of Apple's driver, so that theirs no longer mix with them (not booted)

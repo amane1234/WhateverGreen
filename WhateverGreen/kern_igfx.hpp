@@ -282,7 +282,7 @@ private:
 	uint32_t powerDisabled {0}; // PowerOption bits switched off by the -igfxno* arguments
 	/**
 	 *  Observation and measurement exist only in DEBUG builds: igfxpwr bits 1 and 256, igfxrpsc=3,
-	 *  -igfxfreqprofile, the -igfxrc6fix report and the lifecycle and FBC wake diagnostics. A Release
+	 *  and the lifecycle and FBC wake diagnostics. A Release
 	 *  build ignores those options and keeps only the options that change behaviour.
 	 *  Bit 1 is on by default in DEBUG builds, -igfxnodiag turns it off.
 	 */
@@ -544,19 +544,6 @@ private:
 public:
 	static bool gucClockSubmitted();
 private:
-
-#ifdef DEBUG
-	/**
-	 *  Snapshots of the GuC state written to a file, to see where a boot with igfxfw=1 hangs.
-	 *  The address is IGSharedMappedBuffer::getVirtualAddress.
-	 */
-	mach_vm_address_t orgGetVirtualAddress {};
-	void *gucProbeObject {nullptr};
-	void *gucProbeCall {nullptr};
-	uint32_t gucForceWakeStatus {0};
-	static void probeGuC(void *, void *);
-	static void scheduleGuCProbe(uint32_t seconds);
-#endif
 
 	/**
 	 *  Original IGSharedMappedBuffer::withOptions function
@@ -1989,30 +1976,14 @@ private:
 		uint64_t lastNotify {0};
 		uint64_t busyInterval {0};
 
-		/**
-		 *  RC6 monitor (-igfxrc6fix): reports native RC_CONTROL readback
-		 */
 		struct Event;
-		bool rc6Fix {false};
-		uint64_t nativeRC6Sample {UINT64_MAX};
-		[[maybe_unused]] uint64_t nativeWake {0};
-		[[maybe_unused]] uint32_t lastReportedControl {0};
-		uint32_t resetRequests {0}, discontinuities {0};
 		uint32_t counterGeneration {0}, counterTicks {0};
 		uint64_t counterTime {0};
 		void trackCounter(uint32_t ticks, uint64_t now);
 		unsigned hardwareBusy(uint64_t now, uint32_t heldMask = 0);
 		bool measurementStarted {false};
 		uint64_t submissionEpoch {0};
-		uint64_t lastHeldSample {0}, nextVBLRefresh {0}, nextVBLDiscovery {0};
-		IOService *timingFramebuffer {nullptr};
-		uint32_t vblGeneration {0}, discoveryGeneration {UINT32_MAX};
-		bool frequencyProfile {false};
-		// -igfxfreqprofile state, used only in DEBUG builds
-		[[maybe_unused]] bool recordingFrequency {false};
-		[[maybe_unused]] uint32_t previousBand {32}, frequencyGeneration {0};
-		[[maybe_unused]] uint64_t previousFrequencyAt {0}, frequencyBins[32] {}, frequencyWindow {0};
-		void publishFrequency();
+		uint64_t lastHeldSample {0};
 		void (*orgObservedWake)(void *, bool, uint32_t, uint32_t) {nullptr};
 		static void observeWake(void *, bool, uint32_t, uint32_t);
 
@@ -2020,19 +1991,14 @@ private:
 		int externalPower(uint64_t now);
 		// igfxrpsc=5: cached AC state (-1 unknown, 0 battery, 1 AC), only touched by the reporting worker
 		uint32_t resetGeneration {0}, busyGeneration {0};
-		[[maybe_unused]] uint32_t snapshotGeneration {UINT32_MAX};
 		uint32_t lastDownWindow {0}, lastIdle {0};
-		bool packageSensor {false}, deadlineBoost {false};
-		uint64_t vblAnchor {0}, vblPeriod {0};
-		uint32_t vblSequence {0};
-		bool nearVBL(uint64_t now);
+		bool packageSensor {false};
 		uint32_t acGeneration {0}, acConsumed {0}, policyGeneration {0};
 		// Set by a battery notification, consumed by the reporting worker
 		uint32_t acDirty {0};
 		IONotifier *acNotifier {nullptr};
 		IOService *acProvider {nullptr};
 		static IOReturn powerChanged(void *, void *, UInt32, IOService *, void *, vm_size_t);
-		void sampleVBL();
 		int acState {-1};
 		uint64_t acCheckedAt {0}, acCheckInterval {0}, acEpoch {0};
 		// 0 native, 1 middle tier, 2 maximum. Updated by the reporting worker.
@@ -2187,7 +2153,6 @@ private:
 		}
 		void invalidatePower();
 		void observedReset() {
-			__atomic_fetch_add(&resetRequests, 1U, __ATOMIC_RELAXED);
 			__atomic_fetch_add(&resetGeneration, 1U, __ATOMIC_ACQ_REL);
 		}
 		bool wantsWakeHook() const { return observe || mode >= 3 || gtPower.gating || gtPower.rc6Latency.active || gtPower.gtDefaults(); }
@@ -2195,11 +2160,6 @@ private:
 		uint32_t lastGTReleaseAck {UINT32_MAX};
 		// Most EUs seen powered since boot, Debug builds only
 		uint32_t euAwakeMax {0};
-		void observeFrequency(uint32_t value, uint32_t generation);
-		void observeNativeRC6(uint32_t value, uint32_t generation) {
-			if (rc6Fix)
-				__atomic_store_n(&nativeRC6Sample, (static_cast<uint64_t>(generation) << 32) | value, __ATOMIC_RELEASE);
-		}
 
 		~RPSControlPatch() override { deinit(); }
 		
@@ -3515,7 +3475,7 @@ private:
 		// Framebuffer of the panel, only compared. Until it is known, and if it stays unknown, updates of every framebuffer count
 		void *panelFramebuffer {nullptr};
 		uint32_t dataHigh {0}, linkHigh {0}, linkLow {0};
-		const char *status {nullptr}, *published {nullptr};
+		const char *status {nullptr};
 		// Physical address of the ACPI OpRegion (PCI config ASLS), which leads to the VBT
 		static constexpr uint32_t PCIConfigASLS = 0xFC;
 		uint32_t opRegion {0};
@@ -3806,16 +3766,6 @@ private:
 	 *  @param size    kinfo memory size
 	 */
 	bool loadIGScheduler4Patches(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size);
-
-	/**
-	 *  Enable framebuffer debugging
-	 *
-	 *  @param patcher KernelPatcher instance
-	 *  @param index   kinfo handle
-	 *  @param address kinfo load address
-	 *  @param size    kinfo memory size
-	 */
-	void loadFramebufferDebug(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size);
 
 	/**
 	 *  Load user-specified arguments from IGPU device
