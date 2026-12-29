@@ -698,7 +698,7 @@ void IGFX::CoreDisplayClockLimit::processKernel(KernelPatcher &patcher, DeviceIn
 	uint32_t mhz = 0;
 	if (!PE_parse_boot_argn("igfxcdclk", &mhz, sizeof(mhz)) &&
 		!WIOKit::getOSDataValue(info->videoBuiltin, "cdclk-freq", mhz))
-		// igfxpwr=4. A Mac can have the panel controller Apple's own dynamic clock is made for
+		// igfxpwr=4 or the default. A Mac can have the panel controller Apple's own dynamic clock is made for
 		mhz = (callbackIGFX->powerOptions & RequestCDCLK) && info->firmwareVendor != DeviceInfo::FirmwareVendor::Apple;
 	if (!mhz)
 		return;

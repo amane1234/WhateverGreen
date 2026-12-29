@@ -26,8 +26,8 @@ EXTRAS='governor|n|GPU frequency policy of Linux, favours page flips (igfxrpsc=6
 rps7|l|The same on GPU interrupts, with boosts for late frames and the full clock on battery, too (igfxrpsc=7, not on master)
 flipboost|n|GPU boost for a late animation frame, turns on governor (-igfxflipboost)
 drrs|y|DRRS: lower refresh rate while the screen is still
-drrsbat|n|DRRS on battery only (not on Personal)
-drrsforce|n|DRRS even if the firmware (VBT) does not declare it, may flicker (not on Personal)
+drrsbat|n|DRRS on battery only
+drrsforce|n|DRRS even if the firmware (VBT) does not declare it, may flicker (Personal never asks it)
 dpst|l|DPST: content adaptive backlight. 1 measures only, 2/3/4 up to 10/20/30%
 dmc|y|Load the DMC firmware for DC5/DC6 (needs the firmware file)
 dc6|y|dc6config=1: leave DC6 to the hardware
@@ -464,7 +464,8 @@ $BITS
 EOF
     while IFS='|' read -r name tested text <&3; do
       case "$name" in
-        drrsbat|drrsforce) if [ "$BRANCH" != master ] || ! has drrs; then continue; fi ;;
+        drrsbat) if ! has drrs; then continue; fi ;;
+        drrsforce) if [ "$BRANCH" != master ] || ! has drrs; then continue; fi ;;
         flipboost) if ! has governor || has rps7; then continue; fi ;;
         rps7) if [ "$EXPERIMENTAL" = 0 ] || ! has governor; then continue; fi ;;
         guc) if [ "$EXPERIMENTAL" = 0 ]; then continue; fi ;;
@@ -540,6 +541,6 @@ case "$MODE" in
     for word in $(printf '%s' "$OFF" | tr ',' ' '); do turn_off "$word"; done
     set +f ;;
 esac
-if [ "$BRANCH" = personal ] && { has drrsbat || has drrsforce; }; then fail "drrsbat and drrsforce do not exist on Personal"; fi
+if [ "$BRANCH" = personal ] && has drrsforce; then fail "drrsforce is not needed on Personal, which does not ask the VBT"; fi
 if [ "$EXPERIMENTAL" = 0 ] && { has rps7 || has guc; }; then fail "rps7 and guc do not exist on master"; fi
 result

@@ -255,7 +255,8 @@ void IGFX::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 			 cpuGeneration == CPUInfo::CpuGeneration::CoffeeLake ||
 			 cpuGeneration == CPUInfo::CpuGeneration::CometLake);
 		if (powerCapable) {
-			// Every option is off unless igfxpwr or its IGPU property asks for it; the -igfxno* switches win over both.
+			// Options come from igfxpwr, their IGPU properties and BranchDefaults; the -igfxno* switches win over all of them.
+			// PSR, DC states and RC6 are never among the defaults.
 			// The boot-arg wins over the "igfxpwr" IGPU property
 			if (!PE_parse_boot_argn("igfxpwr", &options, sizeof(options)))
 				WIOKit::getOSDataValue(info->videoBuiltin, "igfxpwr", options);
@@ -298,6 +299,13 @@ void IGFX::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 			if (checkKernelArgument("-igfxnotlb") || propertyOn(info->videoBuiltin, "disable-gpgpu-tlb-workaround")) powerDisabled |= RaiseTLB;
 			if (checkKernelArgument("-igfxnorpe") || propertyOn(info->videoBuiltin, "disable-efficient-frequency")) powerDisabled |= EfficientRatio;
 			if (checkKernelArgument("-igfxnocdclk") || propertyOn(info->videoBuiltin, "disable-dynamic-cdclk")) powerDisabled |= RequestCDCLK;
+			powerRequested = options;
+			if (BranchDefaults::LinuxPower) {
+				options |= LinuxPowerOptions;
+				// The display clock of a Mac stays as it is unless igfxpwr=4 is given
+				if (info->firmwareVendor == DeviceInfo::FirmwareVendor::Apple && !(powerRequested & RequestCDCLK))
+					options &= ~RequestCDCLK;
+			}
 		}
 		// igfxfbc=1: force FBC, igfxfbc=2: force FBC and dynamic FBC
 		uint32_t forceLevel = 0;

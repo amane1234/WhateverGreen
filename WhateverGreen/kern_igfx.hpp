@@ -11,6 +11,7 @@
 #include "kern_fb.hpp"
 #include "kern_igfx_lspcon.hpp"
 #include "kern_igfx_backlight.hpp"
+#include "kern_igfx_defaults.hpp"
 #include "kern_igfx_rpsgov.hpp"
 #include "kern_igfx_regbit.hpp"
 #include "kern_igfx_i915.hpp"
@@ -271,8 +272,13 @@ private:
 		// -igfxnoipc, -igfxnorc6cfg, -igfxnoring, -igfxnorpscfg, -igfxnotlb and -igfxnorpe turn them off
 		EnableIPC = 131072, ConfigureRC6 = 262144, ProgramRing = 524288, ConfigureRPS = 1048576,
 		RaiseTLB = 2097152, EfficientRatio = 4194304,
-		AllPowerOptions = 8388607
+		AllPowerOptions = 8388607,
+		// What Linux i915 has on (FBC is a Gen9+ default), on by itself with BranchDefaults::LinuxPower. -igfxnofbc, -igfxnopg,
+		// -igfxnosagv, -igfxnodcprwa, -igfxnorc6wa, -igfxnocdclk and the switches above turn them off
+		LinuxPowerOptions = RequestFBC | RequestCDCLK | PowerGating | ManageSAGV | SetChickenDCPR | SetRC6EntryLatency |
+			EnableIPC | ConfigureRC6 | ProgramRing | ConfigureRPS | RaiseTLB | EfficientRatio
 	};
+	uint32_t powerRequested {0}; // PowerOption bits asked for by igfxpwr or a property, not only by default
 	uint32_t powerDisabled {0}; // PowerOption bits switched off by the -igfxno* arguments
 	/**
 	 *  Observation and measurement exist only in DEBUG builds: igfxpwr bits 1 and 256, igfxrpsc=3,
@@ -1883,7 +1889,7 @@ private:
 		uint64_t pcodeSeen {0};
 		uint32_t dc6Mailbox[3] {};
 		static void observePcode(void *controller, uint32_t address, uint32_t value);
-		// igfxpwr=8192 (off by default): SAGV as in i915 skl_sagv_enable/skl_sagv_disable. Enabled while at most one pipe
+		// igfxpwr=8192: SAGV as in i915 skl_sagv_enable/skl_sagv_disable. Enabled while at most one pipe
 		// is active and not interlaced, disabled otherwise. The framebuffer's own SAGV control writes make WhateverGreen
 		// leave SAGV alone. GEN6_PCODE_DATA1 0x13812C; the mailbox error code is in bits 7:0 after the pcode answers.
 		static constexpr uint32_t PcodeData1 = 0x13812C;
@@ -1949,7 +1955,7 @@ private:
 		MMIOWriteInjectionDescriptor dDDIBuffer {DDIBufferA, observeLink};
 		// igfxpwr=512: which PSR enables the Apple framebuffer wrote (bit 0 PSR1, bit 1 PSR2)
 		uint32_t psrSeen {0};
-		// igfxpwr=1024: coarse render/media power gating (GEN9_PG_ENABLE) on top of Apple's RC6, KBL/CFL/CML, off by default
+		// igfxpwr=1024: coarse render/media power gating (GEN9_PG_ENABLE) on top of Apple's RC6, KBL/CFL/CML
 		bool gating {false};
 		uint32_t gatingBusy {0};
 		uint64_t gatingKey {UINT64_MAX}, gatingNext {0};
@@ -1958,7 +1964,7 @@ private:
 		const char *programPowerGating(void *controller);
 		void tryPowerGating();
 		void reportPowerGating();
-		// igfxpwr=32768 and 65536: two bits i915 sets on every Kaby, Coffee and Comet Lake, off by default. The first is a display
+		// igfxpwr=32768 and 65536: two bits i915 sets on every Kaby, Coffee and Comet Lake. The first is a display
 		// register, checked from the PM notification; the second is in the blitter ForceWake range, checked while the
 		// driver holds that domain. When switched off, igfxpwr=1 (Debug) still reads and reports them.
 		struct Workaround {
@@ -3431,7 +3437,7 @@ private:
 	 *  the panel lists in its EDID (e.g. 48 Hz instead of 60 Hz); any activity sets Apple's values again. Gen9 has
 	 *  no M2/N2 registers, so as i915 intel_drrs.c does there, M1/N1 are rewritten (LINK_N1 last arms them).
 	 *  As in i915 the VBT of the firmware must declare seamless DRRS for the panel; -igfxdrrsforce / force-drrs
-	 *  goes on without it. -igfxdrrsbat / drrs-battery-only switches on battery power only.
+	 *  goes on without it, BranchDefaults::DRRSWithoutVBT does not ask. -igfxdrrsbat / drrs-battery-only switches on battery power only.
 	 */
 	class PanelDRRS: public PatchSubmodule {
 		static constexpr uint32_t PipeConfEDP = 0x7F008, DataM1 = 0x6F030, DataN1 = 0x6F034,
