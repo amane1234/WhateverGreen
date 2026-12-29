@@ -17,6 +17,7 @@
 #include "kern_igfx_guclog.hpp"
 #include "kern_igfx_dpst.hpp"
 #include "kern_igfx_pcode.hpp"
+#include "kern_igfx_dither.hpp"
 
 #include <Headers/kern_patcher.hpp>
 #include <Headers/kern_devinfo.hpp>
@@ -3471,6 +3472,30 @@ private:
 		void processKernel(KernelPatcher &patcher, DeviceInfo *info) override;
 		void processFramebufferKext(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) override;
 	} modPanelDRRS;
+
+	/**
+	 *  Dithers the internal panel to its 6 bits per color (-igfxdither6 / enable-dither-6bpc)
+	 */
+	class PanelDithering: public PatchSubmodule {
+		static constexpr uint32_t PipeMiscA = 0x70030, TransDdiEDP = 0x6F400;
+		// The IGPU, for the DEBUG weg-dither-* properties
+		IORegistryEntry *device {nullptr};
+		thread_call_t edidCall {nullptr};
+		// 0: EDID not read yet, 1: 6 bpc, -1: anything else
+		int panel {0};
+
+		static void readPanel(thread_call_param_t param0, thread_call_param_t);
+		static void wrapPipeMisc(void *controller, uint32_t address, uint32_t value);
+
+		MMIOWriteInjectionDescriptor dPipeMisc {PipeMiscA, wrapPipeMisc};
+
+	public:
+		// MARK: Patch Submodule IMP
+		void init() override;
+		void deinit() override;
+		void processKernel(KernelPatcher &patcher, DeviceInfo *info) override;
+		void processFramebufferKext(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) override;
+	} modPanelDithering;
 	
 	/**
 	 *  A collection of shared submodules
@@ -3484,7 +3509,7 @@ private:
 	/**
 	 *  A collection of submodules
 	 */
-	PatchSubmodule *submodules[25] = {
+	PatchSubmodule *submodules[26] = {
 		&modDVMTCalcFix,
 		&modDPCDMaxLinkRateFix,
 		&modCoreDisplayClockFix,
@@ -3510,6 +3535,7 @@ private:
 		&modDisplayDataBufferEarlyOptimizer,
 		&modHibernateDisplayCycle,
 		&modPanelDRRS,
+		&modPanelDithering,
 	};
 	
 	/**

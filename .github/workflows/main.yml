@@ -42,6 +42,8 @@ jobs:
           ./guclog_test
           clang++ -std=c++17 -Wall -Wextra -fsanitize=address,undefined Tests/DRRS/drrs_test.cpp -o drrs_test
           ./drrs_test
+          clang++ -std=c++17 -Wall -Wextra -fsanitize=address,undefined Tests/PanelDither/dither_test.cpp -o dither_test
+          ./dither_test
           clang++ -std=c++17 -Wall -Wextra -fsanitize=thread Tests/PcodeArbiter/pcode_test.cpp -o pcode_test
           ./pcode_test
 

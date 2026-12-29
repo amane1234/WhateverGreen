@@ -3851,3 +3851,90 @@ IOReturn IGFX::PanelDRRS::wrapSetPowerState(void *framebuffer, uint32_t state) {
 	self.activity();
 	return result;
 }
+
+// MARK: - 6 bpc panel dithering
+
+void IGFX::PanelDithering::init() {
+	requiresPatchingFramebuffer = true;
+	requiresMMIORegistersReadAccess = true;
+	requiresMMIORegistersWriteAccess = true;
+}
+
+void IGFX::PanelDithering::deinit() {
+	if (edidCall) {
+		thread_call_cancel(edidCall);
+		while (!thread_call_free(edidCall))
+			IOSleep(1);
+		edidCall = nullptr;
+	}
+}
+
+void IGFX::PanelDithering::processKernel(KernelPatcher &, DeviceInfo *info) {
+	enabled = checkKernelArgument("-igfxdither6") || propertyOn(info->videoBuiltin, "enable-dither-6bpc");
+	if (!enabled)
+		return;
+	const auto generation = BaseDeviceInfo::get().cpuGeneration;
+	if (generation != CPUInfo::CpuGeneration::KabyLake && generation != CPUInfo::CpuGeneration::CoffeeLake &&
+		generation != CPUInfo::CpuGeneration::CometLake) {
+		SYSLOG("igfx", "DITHER: only Kaby, Coffee and Comet Lake are supported, off");
+		enabled = false;
+		return;
+	}
+	device = info->videoBuiltin;
+}
+
+void IGFX::PanelDithering::processFramebufferKext(KernelPatcher &, size_t index, mach_vm_address_t, size_t) {
+	const auto framebuffer = callbackIGFX->getRealFramebuffer(index);
+	if (framebuffer != &kextIntelKBLFb && framebuffer != &kextIntelCFLFb) {
+		SYSLOG("igfx", "DITHER: only the KBL and CFL framebuffers are supported, off");
+		return;
+	}
+	edidCall = thread_call_allocate(readPanel, this);
+	if (!edidCall) {
+		SYSLOG("igfx", "DITHER: no thread call, off");
+		return;
+	}
+	callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dPipeMisc);
+}
+
+// The registry cannot be searched from inside Apple's register write, so this runs on its own thread
+void IGFX::PanelDithering::readPanel(thread_call_param_t param0, thread_call_param_t) {
+	auto self = static_cast<PanelDithering *>(param0);
+	auto matching = IOService::serviceMatching("AppleBacklightDisplay");
+	if (!matching)
+		return;
+	auto iterator = IOService::getMatchingServices(matching);
+	matching->release();
+	if (!iterator)
+		return;
+	if (auto display = OSDynamicCast(IOService, iterator->getNextObject())) {
+		auto property = display->copyProperty("IODisplayEDID");
+		if (auto data = OSDynamicCast(OSData, property)) {
+			const bool six = edidIsSixBit(static_cast<const uint8_t *>(data->getBytesNoCopy()), data->getLength());
+			__atomic_store_n(&self->panel, six ? 1 : -1, __ATOMIC_RELEASE);
+			SYSLOG("igfx", "DITHER: %s", six ? "6 bpc panel, dithering to 6 bpc from the next modeset" : "off, the panel is not 6 bpc");
+			diagProperty(self->device, "weg-dither-status", six ? "on: 6 bpc panel" : "off: the panel is not 6 bpc");
+		}
+		OSSafeReleaseNULL(property);
+	}
+	iterator->release();
+}
+
+void IGFX::PanelDithering::wrapPipeMisc(void *controller, uint32_t address, uint32_t value) {
+	auto &self = callbackIGFX->modPanelDithering;
+	// Synchronous inside Apple's own write, so not gated even with -igfxpmlifecycle
+	const uint32_t ddi = callbackIGFX->modMMIORegistersReadSupport.orgReadRegister32(controller, TransDdiEDP);
+	const int panel = __atomic_load_n(&self.panel, __ATOMIC_ACQUIRE);
+	uint32_t written = value;
+	// Only pipe A while it drives the internal panel: an external display may use it otherwise
+	if (edpUsesPipeA(ddi)) {
+		if (panel > 0)
+			written = pipeMiscDitherSixBit(value);
+		else if (panel == 0)
+			// shortcut: asks again on every such write until the panel's display exists, which is early in the boot
+			thread_call_enter(self.edidCall);
+		diagProperty(self.device, "weg-dither-pipe-misc", (static_cast<uint64_t>(value) << 32) | written, 64);
+		diagProperty(self.device, "weg-dither-trans-ddi", ddi, 32);
+	}
+	callbackIGFX->modMMIORegistersWriteSupport.orgWriteRegister32(controller, address, written);
+}

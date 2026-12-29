@@ -1,6 +1,7 @@
  WhateverGreen Changelog
 =======================
 #### v1.7.1
+- Added `-igfxdither6` / `enable-dither-6bpc` (off by default, not tested on hardware): an internal panel with 6 bits per color is dithered to 6 bpc as Linux i915 does, instead of the 8 bpc of Apple's framebuffer
 - `igfxrpsc=7`: work that arrives while the GPU is being parked no longer waits for the next submission, the first request after a pause is no longer the minimum, a request of Apple's driver that overwrites a newer one is replaced, and a CPU near its temperature limit keeps the middle ceiling instead of returning the clock to Apple (not tested on hardware)
 - `igfxfw=1`: the replay after a GPU hang no longer submits an older ring tail after a newer one (not tested on hardware)
 - Added `-igfxrpsboost` / `enable-rps-boost`: the two boosts of `igfxrpsc=7` on macOS 13, 14 and 26 too. The structure offsets were compared with 15.8.2 in the drivers of 13.7.8, 14.6.1 and 26.6.2. Not booted on those versions, and the accelerator side of `igfxrpsc=7` was not checked there. A wrong offset panics
