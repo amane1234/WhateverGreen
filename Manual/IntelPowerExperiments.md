@@ -68,7 +68,7 @@ Add the `igfxpwr` values to combine them. Try one policy change per boot. The di
 
 The controller of the 14.8.10 (23J643) CFL framebuffer calls `WriteRegister32` nowhere: the compiler inlined every write, so the write hook of WhateverGreen missed them (13.7.7, 15.8.2 and 26.7.5 are not like this). The inlined stores of the registers below now call into the hook (`kern_igfx_inline.hpp`). **Not booted**: compared statically, and the replaced instructions were run in user space. Keep a bootable copy of your EFI.
 
-* Backlight (`igfxdpst`, `-igfxblr`, `-igfxbls`), DPST control, pipe dithering (`-igfxdither6`), `DC_STATE_EN` (`igfxpwr=32/64`), pcode mailbox and `PIPECONF` (SAGV) and the link M/N values (`-igfxdrrs`).
+* Backlight (`igfxdpst`, `-igfxblr`, `-igfxbls`), DPST control, pipe dithering (`-igfxdither6`), `DC_STATE_EN` (`igfxpwr=32/64`), pcode mailbox (SAGV, `igfxpwr=524288` and `4194304`), `PIPECONF` (SAGV) and the link M/N values (`-igfxdrrs`).
 * Apple's code is changed only when one of these options is on. If any site differs from the compared build, none is hooked (`RWS:` in the system log).
 * With `-igfxblt` the backlight writes of `hwSetBacklight`, `LightUpEDP` and `hwSetPanelPower` stay as they are, and DPST only measures as before.
 * Not hooked: the PSR switches, the IPC watermarks and the `orl`/`andl` writes that keep the bits WhateverGreen sets.
@@ -183,7 +183,7 @@ As in i915 the clock is chosen when a mode is set, not by load: 337.5, 450, 540 
 
 * The clock of this generation can change only while no pipe is on. `initDisplayEngine` starts with 337.5 MHz, and when the first display enables its clocks (`EnableClocks`) the clock is set for it: a request to the pcode, CDCLK_CTL with Display WA #1183, then the voltage level, as i915 `skl_set_cdclk()`. If the pcode is not ready nothing changes.
 * If a new mode of the only active display needs another clock, `hwRegsNeedUpdate` answers that a complete modeset is needed, so the display blinks once. The same happens on the panel when an external display is connected or removed.
-* If an external display is lit up while the panel is on and the clock is too slow, the displays are turned off and on once through the display wrangler, as `-igfxs4cycle` does. This needs that submodule: with `-igfxnos4fix` let the display sleep and wake by hand. At most three times in a row; the count starts again after a minute without one.
+* If an external display is lit up while the panel is on and the clock is too slow, the displays are turned off and on once through the display wrangler, as `-igfxs4cycle` does after hibernation, also with `-igfxnos4fix`. At most three times in a row; the count starts again after a minute without one.
 * The picture of the firmware is left alone at boot: a lower clock comes with the first display sleep or the first complete modeset.
 * Nothing is hooked if a function is missing or starts with other code than expected (log: `CDL: Failed to install the dynamic display clock`). Each change is logged as `CDL: display clock 675 -> 337 MHz`.
 * The rules are in `DisplayClockPolicy` (`kern_igfx_i915.hpp`) and run on the host in `Tests/I915Defaults`.
