@@ -1092,6 +1092,16 @@ void IGFX::RPSControlPatch::limitRequest(uint32_t &freq) {
 	freq = value << GEN9_FREQUENCY_SHIFT;
 }
 
+// i915 gen6_rps_busy() for a submission to GuC. False while the interrupts do not drive the clock
+bool IGFX::RPSControlPatch::gucSubmitted() {
+	if (!linuxIrq || irqDead || !irqCall || !__atomic_load_n(&irqRatio, __ATOMIC_ACQUIRE))
+		return false;
+	__atomic_store_n(&irqSubmitted, 1, __ATOMIC_RELEASE);
+	if (irqParked)
+		thread_call_enter(irqCall);
+	return true;
+}
+
 // i915 4.19 gen9_enable_rps(), gen6_rps_busy(), gen6_pm_rps_work() and gen6_rps_idle() in one, under irqLock
 void IGFX::RPSControlPatch::irqStep() {
 	__atomic_fetch_add(&irqSteps, 1, __ATOMIC_RELAXED);

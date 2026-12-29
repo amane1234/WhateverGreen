@@ -1,6 +1,7 @@
  WhateverGreen Changelog
 =======================
 #### v1.7.2
+- With `igfxfw=1` and `igfxrpsc=7` GuC is now notified every 100 ms instead of 40 while the interrupts drive the clock, and a submission starts the clock at once. The power saving is not measured
 - Added `sysctl debug.weg_gt_min_mhz`, `weg_gt_max_mhz` and `weg_gt_act_mhz` with `igfxrpsc=6` or `7`, as Linux's `gt_min/max/act_freq_mhz`: a clock floor and cap changed at run time, and the actual clock (`7` only). Not tested on hardware
 - The hardware workaround bits of Linux i915 6.6 that Apple's driver leaves out are now written (on by default, Coffee and Comet Lake, macOS 15.8.2, not tested on hardware). `-igfxnolinuxwa` / `disable-linux-workarounds` turns it off, the registers are then only read and logged
 - `igfxfw=1` now also works on macOS 15.8.2 (24H232), as an experiment tested on one Comet Lake laptop only: the reference scheduler with GuC 9.39 instead of the host scheduler, with sleep and wake, recovery from a GPU hang (GuC resets the hung engine, the whole GPU if it cannot), and the scheduling policies, sleep messages, idle count and disabled GuC log of Linux i915. The power notification of Apple's driver, on which the GPU clock requests and several power features ride, is sent on the submissions to GuC too. No speed or battery gain has been measured. The GPU is reported idle and busy as under the host scheduler, so that the screen off can reach DC6

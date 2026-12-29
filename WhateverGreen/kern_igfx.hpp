@@ -534,6 +534,9 @@ private:
 	 */
 	static constexpr uint32_t GuCContextBuffer = 0x80000000;
 	bool gucContextPage {false};
+public:
+	static bool gucClockSubmitted();
+private:
 
 #ifdef DEBUG
 	/**
@@ -2092,6 +2095,8 @@ private:
 			return (epoch << 16) ^ currentGeneration() ^ (wake * 0x9E3779B97F4A7C15ULL);
 		}
 		void invalidatePower();
+		// igfxfw=1: a submission to GuC, true while the interrupts of igfxrpsc=7 drive the clock
+		bool gucSubmitted();
 		void observedReset() {
 			__atomic_fetch_add(&resetRequests, 1U, __ATOMIC_RELAXED);
 			__atomic_fetch_add(&resetGeneration, 1U, __ATOMIC_ACQ_REL);
