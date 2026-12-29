@@ -1755,6 +1755,8 @@ private:
 		// rps-control=7: i915 4.19 RPS, driven by the PM interrupts of the GT. It is mode 6 for everything else,
 		// and the sampled policy of mode 6 drives the GT until the first submission and if no interrupt arrives
 		bool linuxIrq {false}, irqGuC {false}, irqDead {false}, irqParked {true};
+		// -igfxrpsboost: the boosts on a macOS they were not booted on
+		bool boostOptIn {false};
 		RPSGovernor irqGovernor;
 		IOLock *irqLock {nullptr};
 		thread_call_t irqCall {nullptr}, irqTick {nullptr};

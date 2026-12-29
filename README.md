@@ -65,6 +65,7 @@ device property는 IGPU 디바이스에 넣습니다. 켜고 끄는 항목(`enab
 | `igfxpwr=1`, `256` | `enable-power-diagnose`, `enable-dynamic-fbc-observation` | 관측/진단. Debug 빌드에서만 동작. `1`은 Debug 빌드에서 기본으로 켜지며 `-igfxnodiag` 또는 `disable-power-diagnose`로 끔 |
 | `igfxrpsc=1`~`7` | `rps-control` (숫자) | RPS 제어(GPU 주파수 부스트/정책). `7`은 Linux처럼 GPU 인터럽트로 정하고, CPU가 GPU를 기다리거나 화면 전환이 늦으면 최대 클럭으로 올리며, 배터리에서도 최대 클럭을 씁니다(온도 상한은 유지. 노트북 한 대에서만 확인). `5`, `6`, `7`은 전원 상태가 필요합니다. 데스크톱 SMBIOS에서 배터리 정보가 없으면 외부 전원으로 보고, 노트북 SMBIOS에서 없으면(배터리 드라이버 없음) Apple 드라이버에 맡깁니다 |
 | `-igfxnointeractive` | `disable-rps-interactive` | `igfxrpsc=6`에서 화면이 바뀌는 동안 GPU 클럭을 더 쉽게 올리는 동작을 끔 (Linux처럼 기본으로 켜져 있음) |
+| `-igfxrpsboost` | `enable-rps-boost` | `igfxrpsc=7`의 두 부스트(CPU가 GPU를 기다릴 때, 화면 전환이 늦을 때)를 macOS 13, 14, 26에서도 켬. 15는 이 옵션 없이 켜짐. 드라이버 분석으로만 확인: **그 버전들에서는 부팅해 보지 않았고, `7`이 쓰는 가속기 드라이버 위치는 확인하지 못함.** 커널 패닉이 날 수 있음 |
 | `-igfxflipboost` | `enable-flip-boost` | `igfxrpsc=6`에서 애니메이션의 다음 프레임이 늦고 GPU가 바쁘면 잠깐 최고 클럭을 요청 (배터리·발열 상한 안에서). 꺼져 있음. **실기에서 확인하지 않음** |
 | `igfxeu=4`, `6` | `eu-limit` (숫자) | 서브슬라이스당 EU를 8 대신 4나 6으로 요청 (Kaby/Coffee/Comet Lake, KBL 가속기). 전력 실험. 큰 Metal 컴퓨트 작업에서 GPU가 멈출 수 있음. 꺼져 있음. **실기에서 확인하지 않음** |
 | `sysctl debug.weg_gt_min_mhz`, `weg_gt_max_mhz`, `weg_gt_act_mhz` | boot-arg 아님 (`igfxrpsc=6`, `7`일 때) | Linux의 `gt_min/max/act_freq_mhz`처럼 실행 중에 클럭 하한·상한(MHz, `0`은 없음, `sudo` 필요)을 정하고 실제 클럭을 읽음(`7`에서만). 상한은 대기·늦은 프레임 부스트도 막고, 하한은 온도·전원 상한을 넘지 않음. **실기에서 확인하지 않음** |
