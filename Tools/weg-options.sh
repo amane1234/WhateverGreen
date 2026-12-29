@@ -412,6 +412,7 @@ EOF
       -igfxdrrsbat) echo "$word: DRRS on battery only" ;;
       -igfxdrrsforce) echo "$word: DRRS without the VBT allowing it" ;;
       -igfxdmc) echo "$word: load the DMC firmware" ;;
+      -igfxdither6) echo "$word: dithers a 6 bits per color internal panel to 6 bpc (not tested)" ;;
       -igfxs4cycle) echo "$word: display off and on after hibernation" ;;
       -igfxnos4fix) echo "$word: turns the hibernation fix off (Personal)" ;;
       -igfxrpsboost) echo "$word: the boosts of igfxrpsc=7 on macOS 13, 14 and 26, on 15 they are on without it (not on master)" ;;

@@ -173,6 +173,7 @@ From a checkout:
 | `-igfxdrrs` | `enable-drrs` property on IGPU | Lower the refresh rate of the internal panel after one second without screen updates, using the low rate listed in its EDID. Needs firmware (VBT) that declares seamless DRRS for the panel |
 | `-igfxdrrsbat` | `drrs-battery-only` property on IGPU | With `-igfxdrrs`: lower the refresh rate on battery power only |
 | `-igfxdrrsforce` | `force-drrs` property on IGPU | With `-igfxdrrs`: switch even if the VBT is missing or does not declare seamless DRRS. The panel may flicker or go black |
+| `-igfxdither6` | `enable-dither-6bpc` property on IGPU | Dither an internal panel with 6 bits per color to 6 bpc as Linux i915 does, instead of the 8 bpc of Apple's framebuffer. Not tested on hardware |
 | `-igfxdmc` | `enable-dmc-load` and `dmc-firmware-path` properties on IGPU | Load the DMC firmware from a file when the display engine has none |
 | `-igfxs4cycle` | `enable-hibernate-display-cycle` property on IGPU | Put the display to sleep and wake it after a wake from hibernation, to fix a black screen (Skylake+ is where this was seen) |
 | `igfxs4cycledelay=1000` | `hibernate-display-cycle-delay` property on IGPU | Delay of the above in milliseconds, at most 30000 |

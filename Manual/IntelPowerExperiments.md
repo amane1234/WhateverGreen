@@ -119,6 +119,14 @@ Off by default, Kaby, Coffee and Comet Lake with the KBL or CFL framebuffer, int
 * macOS still assumes the full rate. A cursor blinking faster than once a second keeps the panel there. The power saving has not been measured.
 * Debug builds publish `weg-drrs-status`, `weg-drrs-switches` and `weg-drrs-hz` (the rate measured from the frame counter during the last idle period) on the IGPU. After leaving the machine alone for a few seconds `ioreg -l | grep weg-drrs` should show 48 on a 60/48 Hz panel.
 
+## Panel dithering (`-igfxdither6` or `enable-dither-6bpc`)
+
+Off by default, not tested on hardware. Kaby, Coffee and Comet Lake with the KBL or CFL framebuffer, internal panel only. Apple's 24H232 CFL framebuffer dithers the pipe to 8 bits per color (`Dither is enabled with bpc 0` in the boot log; `sysctl debug.intelfb.forceDither` does not change the depth, from reading the code). For a panel whose EDID says 6 bits per color, Linux i915 dithers to 6. With this option the writes of `PIPE_MISC` (`0x70030`) select 6 bpc spatial dithering while pipe A drives the eDP transcoder and the EDID says 6 bpc. The link to the panel and its timings stay as Apple sets them (i915 lowers the link to 6 bpc too).
+
+* It applies from the first such write after the EDID could be read, at the latest from the next mode change or wake.
+* **Risk:** a picture quality option only, it saves no power. A panel that dithers by itself may look the same, or noisier. Remove the boot-arg to turn it off.
+* Debug builds publish `weg-dither-status`, `weg-dither-pipe-misc` (Apple's value in the upper 32 bits, the written one in the lower) and `weg-dither-trans-ddi` on the IGPU. A direct register write of Apple's driver that bypasses the hooked function would not be seen there.
+
 ## EU limit (`igfxeu=4` or `6`, `eu-limit`)
 
 Off by default, not tested on hardware. A UHD 620 has one slice and three subslices of 8 EUs; this generation can gate neither slice nor subslice there, only EUs. Apple's accelerator writes 8 (maximum) and 2 (minimum) into `R_PWR_CLK_STATE` of every render context; the maximum is replaced by 4 or 6, for the whole boot. The patch matches the 24H232 KBL accelerator, another one is left alone.
