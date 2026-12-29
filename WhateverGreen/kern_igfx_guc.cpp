@@ -217,7 +217,7 @@ static struct {
 } gucIdle;
 
 bool IGFX::gucClockSubmitted() {
-	return callbackIGFX->modRPSControlPatch.gucSubmitted();
+	return callbackIGFX->modRPSControlPatch.interruptRPS.gucSubmitted();
 }
 
 // Only one call is ever queued or running
@@ -1255,7 +1255,7 @@ bool IGFX::loadIGScheduler4Patches(KernelPatcher &patcher, size_t index, mach_vm
 							g.activeContexts = activeContexts;
 							g.processReset = processReset;
 							// Rides on the push hook, so on the same condition
-							gucNotify.drivesGT = []() { return callbackIGFX->modRPSControlPatch.drivesGT(); };
+							gucNotify.drivesGT = []() { return callbackIGFX->modRPSControlPatch.interruptRPS.drivesGT(); };
 							gucNotify.call = thread_call_allocate(gucNotifyTick, nullptr);
 							// So does the idle test: without it the screen off does not reach DC6
 							auto gpuIdle = solve("__ZNK12IGScheduler49isGpuIdleEv");

@@ -33,16 +33,17 @@
 // igfxpwr=16: the framebuffer enables PSR1/PSR2 with bit 31 of EDP_PSR_CTL/EDP_PSR2_CTL. Clearing it keeps
 // the rest of the configuration the driver wrote, so the link stays as the driver set it up; PSR is never
 // entered. Writes that disable PSR go through unchanged.
-void IGFX::RPSControlPatch::filterPSR(void *controller, uint32_t address, uint32_t value) {
-	auto &self = callbackIGFX->modRPSControlPatch;
+void IGFX::DisplayFilters::filterPSR(void *controller, uint32_t address, uint32_t value) {
+	auto &self = callbackIGFX->modRPSControlPatch.displayFilters;
+	auto &rps = callbackIGFX->modRPSControlPatch;
 	// igfxpwr=512: record what Apple's framebuffer asked for. This is the precondition of any PSR work:
 	// if it never enables PSR on this panel, turning PSR on needs a complete bring-up (sink config over AUX).
 	if (value & (1U << 31)) {
 		const uint32_t bit = address == PSR2Control ? 2U : 1U;
 		if ((callbackIGFX->powerOptions & ReportPSR) && !(__atomic_fetch_or(&self.psrSeen, bit, __ATOMIC_ACQ_REL) & bit)) {
 			SYSLOG(log, "the framebuffer enables PSR%u (control 0x%x)", bit, value);
-			self.publish(bit == 1 ? "weg-psr1-apple-enable" : "weg-psr2-apple-enable", value);
-			self.publish("weg-psr-report", "the framebuffer enables PSR");
+			rps.publish(bit == 1 ? "weg-psr1-apple-enable" : "weg-psr2-apple-enable", value);
+			rps.publish("weg-psr-report", "the framebuffer enables PSR");
 		}
 	}
 	// Without igfxpwr=16 the write goes through unchanged
@@ -55,9 +56,10 @@ void IGFX::RPSControlPatch::filterPSR(void *controller, uint32_t address, uint32
 // transcoder's M/N and DPLL0 hold the link the mode was configured for; DATA_M1/DATA_N1 is the share of the
 // link capacity the mode needs. i915 (intel_dp_compute_link_config_wide) wants "max bpp, min clock, min
 // lanes": the lowest link rate, then the fewest lanes, that still carries the mode.
-void IGFX::RPSControlPatch::observeLink(void *controller, uint32_t address, uint32_t value) {
+void IGFX::DisplayFilters::observeLink(void *controller, uint32_t address, uint32_t value) {
 	callbackIGFX->writeRegister32(controller, address, value);
-	auto &self = callbackIGFX->modRPSControlPatch;
+	auto &self = callbackIGFX->modRPSControlPatch.displayFilters;
+	auto &rps = callbackIGFX->modRPSControlPatch;
 	auto readReg = callbackIGFX->modMMIORegistersReadSupport.orgReadRegister32;
 	if (!readReg || !(value & (1U << 31)))
 		return;
@@ -97,14 +99,15 @@ void IGFX::RPSControlPatch::observeLink(void *controller, uint32_t address, uint
 	SYSLOG(log, "eDP link: %u lanes at rate 0x%02x, the mode uses %u permille of it; lowest link that fits: %u lanes at rate 0x%02x%s",
 		lanes, rate, usedPermille, bestLanes, bestRate,
 		(bestRate == rate && bestLanes == lanes) ? " (the same)" : " (set dpcd-max-link-rate and dpcd-max-lane-count with -igfxmlr to try it)");
-	self.publish("weg-link-report", "see the system log: igfx_pm eDP link");
+	rps.publish("weg-link-report", "see the system log: igfx_pm eDP link");
 }
 
 // igfxpwr=32/64: DC_STATE_EN bits 1:0 select the deepest display C-state the DMC may enter (1 = DC5,
 // 2 = DC6). Only lower what the driver asks for: 32 turns a DC6 request into DC5, 64 clears both. The
 // other bits (e.g. DC9) are left alone.
-void IGFX::RPSControlPatch::filterDCState(void *controller, uint32_t address, uint32_t value) {
-	auto &self = callbackIGFX->modRPSControlPatch;
+void IGFX::DisplayFilters::filterDCState(void *controller, uint32_t address, uint32_t value) {
+	auto &self = callbackIGFX->modRPSControlPatch.displayFilters;
+	auto &rps = callbackIGFX->modRPSControlPatch;
 	const uint32_t requested = value & 3U;
 	if (__atomic_fetch_add(&self.dcApple[requested], 1U, __ATOMIC_RELAXED) == 0)
 		SYSLOG(log, "the framebuffer writes DC_STATE_EN 0x%x for the first time (request %u)", value, requested);
@@ -119,6 +122,6 @@ void IGFX::RPSControlPatch::filterDCState(void *controller, uint32_t address, ui
 	callbackIGFX->writeRegister32(controller, address, value);
 	// The telemetry only samples on GPU notifications, which stop while the display sleeps: take the state of the
 	// wells, pipes and utility pin the moment the framebuffer allows a DC state
-	if (self.observe && (value & 3U))
-		self.snapshotDisplay(controller);
+	if (rps.observe && (value & 3U))
+		rps.snapshotDisplay(controller);
 }

@@ -1233,7 +1233,7 @@ bool IGFX::processKext(KernelPatcher &patcher, size_t index, mach_vm_address_t a
 	auto cpuGeneration = BaseDeviceInfo::get().cpuGeneration;
 
 	if (kextIOAccel.loadIndex == index) {
-		modRPSControlPatch.processAccelKext(patcher, index, address, size);
+		modRPSControlPatch.interruptRPS.processAccelKext(patcher, index, address, size);
 		return true;
 	}
 
@@ -1524,8 +1524,8 @@ uint32_t IGFX::MMIORegistersReadSupport::wrapReadRegister32(void *controller, ui
 			s.watchAwaitClock(epoch);
 		auto wake = s.systemWake ? __atomic_load_n(s.systemWake, __ATOMIC_ACQUIRE) : 0;
 		auto value = s.modMMIORegistersReadSupport.orgReadRegister32(controller, address);
-		if (address == RPSControlPatch::PcodeDataRegister)
-			return s.modRPSControlPatch.filterPcodeData(controller, value);
+		if (address == PcodeClient::PcodeDataRegister)
+			return s.modRPSControlPatch.pcodeClient.filterPcodeData(controller, value);
 		// Apple's driver is reading the hardware right now, so CDCLK_CTL can be read with it. Its own reads of
 		// CDCLK_CTL are inline and never come through here
 		uint32_t clock = 0;
@@ -1568,8 +1568,8 @@ uint32_t IGFX::MMIORegistersReadSupport::wrapReadRegister32(void *controller, ui
 	auto generation = (address == 0xA090 || address == 0xA01C) ? callbackIGFX->modRPSControlPatch.currentGeneration() : 0;
 #endif
 	uint32_t retVal = callbackIGFX->modMMIORegistersReadSupport.orgReadRegister32(controller, address);
-	if (address == RPSControlPatch::PcodeDataRegister)
-		retVal = s.modRPSControlPatch.filterPcodeData(controller, retVal);
+	if (address == PcodeClient::PcodeDataRegister)
+		retVal = s.modRPSControlPatch.pcodeClient.filterPcodeData(controller, retVal);
 	if (s.lifecycle && s.token() != epoch)
 		return retVal;
 #ifdef DEBUG

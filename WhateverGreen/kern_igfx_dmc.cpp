@@ -33,7 +33,7 @@
 // i915 intel_dmc.c (parse_dmc_fw): the Kaby, Coffee and Comet Lake file is a 128 byte CSS header, a 256 byte package
 // header (16 bytes and 20 entries of 12 bytes), the DMC header v1 (128 bytes) and the payload. This takes the entry
 // for every stepping ('*' '*'), which is the only one of i915/kbl_dmc_ver1_04.bin. Returns an error text or nullptr.
-const char *IGFX::RPSControlPatch::parseDMC(const uint8_t *data, size_t size) {
+const char *IGFX::DMCLoader::parseDMC(const uint8_t *data, size_t size) {
 	constexpr size_t cssSize = 128, packageSize = 256, headerSize = 128, maxPayload = 0x3000;
 	auto word = [&](size_t offset) { uint32_t value; memcpy(&value, data + offset, sizeof(value)); return value; };
 	if (size < cssSize + packageSize + headerSize)
@@ -81,8 +81,8 @@ const char *IGFX::RPSControlPatch::parseDMC(const uint8_t *data, size_t size) {
 	return nullptr;
 }
 
-void IGFX::RPSControlPatch::readDMC(void *param0, void *) {
-	auto &self = *static_cast<RPSControlPatch *>(param0);
+void IGFX::DMCLoader::readDMC(void *param0, void *) {
+	auto &self = *static_cast<DMCLoader *>(param0);
 	size_t size = 0;
 	auto image = FileIO::readFileToBuffer(self.dmcPath, size);
 	const char *error = image ? self.parseDMC(image, size) : "the firmware file cannot be read";
@@ -110,7 +110,7 @@ void IGFX::RPSControlPatch::readDMC(void *param0, void *) {
 // writes of the file (event handler and base pointers), then DC_STATE_DEBUG gets MASK_CORES | MASK_MEMORY_UP. i915 reads
 // the first program dword and every written register back (assert_dmc_loaded); the last dword is read here as well,
 // because a power well that is off drops the writes.
-const char *IGFX::RPSControlPatch::loadDMC(void *controller) {
+const char *IGFX::DMCLoader::loadDMC(void *controller) {
 	auto &s = *callbackIGFX;
 	for (uint32_t i = 0; i < dmcPayloadDwords; ++i)
 		s.writeRegister32(controller, DMCProgram + i * 4, dmcPayload[i]);
@@ -137,7 +137,8 @@ static bool displayWellOn(uint32_t bios, uint32_t driver) {
 // zero (a firmware that is present, from the EFI or from a previous load, is left alone) and DC_STATE_EN is 0, as
 // i915 loads with the DC states off. Gives up after three loads in a row that did not last until the next look, until the
 // next wake; a firmware that ran and was lost later (display sleep) is loaded again.
-void IGFX::RPSControlPatch::manageDMC() {
+void IGFX::DMCLoader::manageDMC() {
+	auto &rps = callbackIGFX->modRPSControlPatch;
 	const uint64_t now = mach_absolute_time();
 	if (now < __atomic_load_n(&dmcNext, __ATOMIC_RELAXED))
 		return;
@@ -165,7 +166,7 @@ void IGFX::RPSControlPatch::manageDMC() {
 		if (!controller || !callbackIGFX->beginAccess(controller, epoch)) {
 			status = "waiting: no access to the controller";
 		} else {
-			const uint64_t key = powerKey(epoch);
+			const uint64_t key = rps.powerKey(epoch);
 			if (key != dmcKey) {
 				dmcKey = key;
 				dmcAttempts = 0;
@@ -173,7 +174,7 @@ void IGFX::RPSControlPatch::manageDMC() {
 			}
 			const uint32_t ssp = callbackIGFX->readRegister32(controller, DMCSspBase);
 			const uint32_t htp = callbackIGFX->readRegister32(controller, DMCHtp);
-			const uint32_t dc = callbackIGFX->readRegister32(controller, DCStateEnable);
+			const uint32_t dc = callbackIGFX->readRegister32(controller, DisplayFilters::DCStateEnable);
 			if (ssp == UINT32_MAX || htp == UINT32_MAX || dc == UINT32_MAX)
 				status = "waiting: the DMC registers are unreadable";
 			else if (ssp || htp) {
@@ -215,7 +216,7 @@ void IGFX::RPSControlPatch::manageDMC() {
 	if (status != dmcLogged) {
 		dmcLogged = status;
 		SYSLOG(log, "DMC firmware: %s", status);
-		publish("weg-dmc-status", status);
+		rps.publish("weg-dmc-status", status);
 	}
 	__atomic_fetch_and(&dmcBusy, ~1U, __ATOMIC_RELEASE);
 }

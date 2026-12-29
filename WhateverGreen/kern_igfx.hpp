@@ -1673,10 +1673,303 @@ private:
 	 */
 	friend class LSPCON;
 	
+	class RPSControlPatch;
+	class InterruptRPS;
+	class DisplayFilters;
+	class PcodeClient;
+	class DMCLoader;
+	class GTPower;
+
+	/**
+	 *  igfxrpsc=7: the RPS of Linux i915 4.19 on the PM interrupts of the GT. The policy, the page flips and the limits
+	 *  of the user come from RPSControlPatch, which also drives the GT until this does
+	 */
+	class InterruptRPS {
+		friend class RPSControlPatch;
+		// rps-control=7: i915 4.19 RPS, driven by the PM interrupts of the GT. It is mode 6 for everything else,
+		// and the sampled policy of mode 6 drives the GT until the first submission and if no interrupt arrives
+		bool linuxIrq {false}, irqDead {false}, irqParked {true};
+		RPSGovernor irqGovernor;
+		// The zone whose thresholds the registers hold
+		uint8_t irqZone {RPSGovernor::LowPower};
+		IOLock *irqLock {nullptr};
+		thread_call_t irqCall {nullptr}, irqTick {nullptr};
+		void *irqAccelerator {nullptr};
+		void (*irqInterruptLock)(void *) {nullptr};
+		void (*irqInterruptUnlock)(void *) {nullptr};
+		// *lastWake as of the last sleep and as of the last irqStep
+		uint64_t irqSleepStamp {UINT64_MAX}, irqWakeSeen {0};
+		// For the DEBUG report: how far the interrupt path got
+		[[maybe_unused]] const char *irqRoute {"graphics kext not reached"};
+		uint32_t irqFilterCalls {0}, irqSteps {0}, irqSleeps {0}, irqIMR {0}, irqIER {0};
+		void (*irqForceWake)(void *, bool, uint32_t) {nullptr};
+		mach_vm_address_t orgProcessInterrupt {0}, orgInitBridge {0}, orgBridgeSleep {0}, orgUpdateThresholds {0}, orgPMHandler {0};
+		// Set in the interrupt filter and by submissions, taken by irqWork
+		uint32_t irqEvents {0}, irqSubmitted {0};
+		// The request in 16.67 MHz units, 0 while this mode does not drive the GT, and the one a parked GT resumes with
+		uint32_t irqRatio {0}, irqResume {0};
+		// Requests of others found in RPNSWREQ and replaced
+		uint32_t irqReplaced {0};
+		// The range of the last request, minimum in the upper half
+		uint32_t irqRange {0};
+		uint32_t actualMHz();
+		// Down, up and down timeout interrupts seen
+		uint32_t irqCounts[3] {}, irqDeadTicks {0}, irqRc6 {0};
+		// Boosts: waits for work the GPU has not started, and until when a flip waiting for the GPU is late
+		uint32_t irqWaiters {0}, irqWaitBoosts {0}, irqLateBoosts {0};
+		uint64_t irqLateUntil {0};
+		// The head of each display pipe's flip queue and since when it waits
+		uint32_t irqHead[4] {};
+		uint64_t irqHeadSince[4] {};
+		mach_vm_address_t orgWaitForStamp {0}, orgEventInterrupt {0};
+		static IOReturn waitForStamp(void *that, int32_t index, uint32_t stamp, uint32_t *result);
+		static void eventInterrupt(void *that);
+		uint64_t irqRc6At {0}, irqPublishAt {0};
+		static bool processInterrupt(void *that);
+		static bool initBridge(void *that, void *accelerator, void *service);
+		static void pmHandler(void *that, uint32_t index);
+		static void bridgeSleep(void *that);
+		static void updateThresholds(void *that, uint32_t index);
+		static void irqWork(thread_call_param_t param, thread_call_param_t);
+		void irqStep();
+	public:
+		// Whether igfxrpsc=7 writes the GT frequency request itself
+		bool drivesGT() const { return __atomic_load_n(&irqRatio, __ATOMIC_ACQUIRE) != 0; }
+		// igfxfw=1: a submission to GuC, true while the interrupts of igfxrpsc=7 drive the clock
+		bool gucSubmitted();
+		/**
+		 *  IOAcceleratorFamily2 is loaded: the boosts of igfxrpsc=7
+		 */
+		void processAccelKext(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size);
+	};
+
+	/**
+	 *  What the framebuffer writes for PSR, DC states and the eDP link: filtered for igfxpwr=16, 32 and 64, else reported
+	 */
+	class DisplayFilters {
+		friend class RPSControlPatch;
+		// igfxpwr=16/32/64: filters on the Apple framebuffer's PSR and DC state writes
+		static constexpr uint32_t PSR1Control = 0x6F800;   // EDP_PSR_CTL, bit 31 enables PSR1
+		static constexpr uint32_t PSR2Control = 0x6F900;   // EDP_PSR2_CTL, bit 31 enables PSR2
+		bool displayPolicy {false};
+		bool displayPolicyRegistered {false};
+		// igfxpwr=4096: the eDP link the framebuffer trains (DDI_BUF_CTL_A port width, DPLL_CTRL1 link rate of DPLL0,
+		// the eDP transcoder's DATA_M1/N1 = share of the link the mode uses) and the lowest link that would carry it
+		static constexpr uint32_t DDIBufferA = 0x64000, DPLLControl1 = 0x6C058;
+		static constexpr uint32_t EDPDataM1 = 0x6F030, EDPDataN1 = 0x6F034;
+		uint32_t linkSignature {0};
+		static void observeLink(void *controller, uint32_t address, uint32_t value);
+		MMIOWriteInjectionDescriptor dDDIBuffer {DDIBufferA, observeLink};
+		// igfxpwr=512: which PSR enables the Apple framebuffer wrote (bit 0 PSR1, bit 1 PSR2)
+		uint32_t psrSeen {0};
+		static void filterPSR(void *controller, uint32_t address, uint32_t value);
+		// Debug observation (igfxpwr=1): how often the framebuffer wrote each DC_STATE_EN request (bits 1:0) and the last full value
+		uint32_t dcApple[4] {}, dcAppleLast {UINT32_MAX};
+		static void filterDCState(void *controller, uint32_t address, uint32_t value);
+		MMIOWriteInjectionDescriptor dPSR1 {PSR1Control, filterPSR};
+		MMIOWriteInjectionDescriptor dPSR2 {PSR2Control, filterPSR};
+		MMIOWriteInjectionDescriptor dDCState {DCStateEnable, filterDCState};
+	public:
+		static constexpr uint32_t DCStateEnable = 0x45504; // DC_STATE_EN, bits 1:0 = 1 up to DC5, 2 up to DC6
+	};
+
+	/**
+	 *  What WhateverGreen asks the pcode for, next to Apple's driver: SAGV, the ring frequency table and the efficient
+	 *  frequency, and IPC, which depends on the memory latency the pcode reports
+	 */
+	class PcodeClient {
+		friend class RPSControlPatch;
+		friend class InterruptRPS; // takes the efficient frequency
+		// igfxpwr=2048: what the framebuffer writes to the SAGV control of the pcode mailbox (read-only).
+		// i915 skl_watermark.c: GEN6_PCODE_MAILBOX 0x138124 (bit 31 ready, bits 7:0 command), GEN6_PCODE_DATA 0x138128,
+		// GEN9_PCODE_SAGV_CONTROL 0x21 with GEN9_SAGV_ENABLE 3 / GEN9_SAGV_DISABLE 0
+		static constexpr uint32_t PcodeMailbox = 0x138124, PcodeData = 0x138128;
+		PcodeArbiter pcode;
+		uint32_t pcodeData {UINT32_MAX}, sagvSeen {0};
+		// Debug observation (igfxpwr=1): the pcode mailbox commands the framebuffer used (bit n = command n < 64) and the
+		// writes of command 0x22 by data (0, 1, other): Apple's DC6 control with dc6config 2 and 3 goes through it
+		uint64_t pcodeSeen {0};
+		uint32_t dc6Mailbox[3] {};
+		static void observePcode(void *controller, uint32_t address, uint32_t value);
+		// igfxpwr=8192: SAGV as in i915 skl_sagv_enable/skl_sagv_disable. Enabled while at most one pipe
+		// is active and not interlaced, disabled otherwise. The framebuffer's own SAGV control writes make WhateverGreen
+		// leave SAGV alone. GEN6_PCODE_DATA1 0x13812C; the mailbox error code is in bits 7:0 after the pcode answers.
+		static constexpr uint32_t PcodeData1 = 0x13812C;
+		bool sagv {false};
+		uint32_t sagvStandDown {0}, sagvBusy {0}, sagvState {0}; // state: 0 unknown, 1 enabled, 2 disabled
+		// hold: not enabled before this time, because the framebuffer is turning a pipe on
+		uint64_t sagvKey {UINT64_MAX}, sagvNext {0}, sagvHold {0};
+		const char *sagvLogged {nullptr}, *sagvPublished {nullptr};
+		void setSAGVStatus(const char *status);
+		void manageSAGV();
+		void checkSAGVKey(uint64_t key);
+		// native: called inside Apple's own register write, see nativeReadRegister32
+		const char *pcodeRequest(void *controller, uint32_t command, uint32_t &data, bool native = false);
+		const char *pcodeSAGV(void *controller, bool enable, bool native = false);
+		// i915 turns SAGV off before it enables a pipe; the poll in manageSAGV() would only follow up to a second later
+		static constexpr uint32_t PipeConfA = 0x70008, PipeConfB = 0x71008, PipeConfC = 0x72008, PipeConfEDP = 0x7F008;
+		static void filterPipeConf(void *controller, uint32_t address, uint32_t value);
+		void prepareSAGV(void *controller);
+		// i915 skl_crtc_can_enable_sagv(): the watermark levels the framebuffer enabled must tolerate the SAGV block time
+		static constexpr uint32_t PcodeReadMemLatency = 0x6, SagvBlockTimeUs = 30; // Gen9 except Geminilake
+		uint8_t wmLatency[8] {}; // memory latency of the watermark levels in microseconds (pcode)
+		bool wmLatencyValid {false};
+		uint32_t wmLast {UINT32_MAX};
+		enum WmCheck { WmAllow, WmDeny, WmUnknown };
+		WmCheck sagvWatermarks(void *controller, unsigned pipe, unsigned &level, unsigned &latency);
+		MMIOWriteInjectionDescriptor dPcodeMailbox {PcodeMailbox, observePcode};
+		MMIOWriteInjectionDescriptor dPcodeData {PcodeData, observePcode};
+		MMIOWriteInjectionDescriptor dPcodeData1 {PcodeData1, observePcode};
+		MMIOWriteInjectionDescriptor dPipeConfA {PipeConfA, filterPipeConf};
+		MMIOWriteInjectionDescriptor dPipeConfB {PipeConfB, filterPipeConf};
+		MMIOWriteInjectionDescriptor dPipeConfC {PipeConfC, filterPipeConf};
+		MMIOWriteInjectionDescriptor dPipeConfEDP {PipeConfEDP, filterPipeConf};
+		// igfxpwr=524288: i915 gen6_update_ring_freq(), once per wake and GT reset
+		static constexpr uint32_t PcodeWriteRingTable = 0x8, PcodeReadRingTable = 0x9;
+		bool ringTable {false}, ringFailed {false};
+		uint32_t ringBusy {0}, ringDone {0}, ringRatio {0}, ringBefore {UINT32_MAX}, ringRejected {0}, ringTimeouts {0}, ringLogged {0};
+		uint64_t ringKey {UINT64_MAX}, ringNext {0};
+		void programRingTable();
+		// igfxpwr=4194304: i915 gen6_rps_init() asks the pcode for the efficient frequency. 0 not known yet, otherwise
+		// RatioKnown and the ratio, or RatioFailed (i915 uses the fused RP1 then)
+		static constexpr uint32_t PcodeEfficientRatio = 0x1A, RatioKnown = 1U << 16, RatioFailed = 1U << 17;
+		bool efficient {false};
+		uint32_t efficientRatio {0}, efficientBusy {0}, efficientTimeouts {0};
+		uint64_t efficientNext {0};
+		void readEfficientRatio();
+		// igfxpwr=131072: isochronous priority control, i915 skl_watermark_ipc_init(). Only with equal memory channels, and
+		// only with watermarks for 4 us more memory latency (Display WA #1141). Apple's driver gets the higher latency
+		// when it reads it from the pcode; IPC stays off until it did and wrote watermarks with it.
+		static constexpr uint32_t DisplayArbiter2 = 0x45004, DisplayArbiter2IPC = 1U << 3; // DISP_ARB_CTL2, DISP_IPC_ENABLE
+		static constexpr uint32_t MemoryChannel0 = 0x14500C, MemoryChannel1 = 0x145010; // MAD_DIMM_CH0, MAD_DIMM_CH1
+		static constexpr uint32_t PlaneWatermarkA = 0x70240, PlaneWatermarkB = 0x71240, PlaneWatermarkC = 0x72240; // plane 1, level 0
+		bool ipc {false}, ipcRegistered {false}, ipcOurs {false}, ipcFailed {false};
+		uint32_t ipcBusy {0}, ipcMemory {0}, ipcWant {0}; // memory: 0 not known, 1 symmetric, 2 not. want: 0 leave, 1 set, 2 clear
+		uint32_t latencyRequest {0};	// what the last pcode command of Apple's driver was: 1 and 2 the memory latency sets
+		uint32_t latencyRaised {0};		// bits 0 and 1: the sets Apple's driver received with the higher latency
+		uint32_t latencyZeroStart {0};	// level 0 reads 0
+		uint32_t ipcPipes {0};			// pipes with a watermark written after that
+		uint64_t ipcKey {UINT64_MAX}, ipcNext {0};
+		const char *ipcLogged {nullptr};
+		uint32_t memoryChannels(void *controller);
+		void manageIPC();
+		static void keepIPC(void *controller, uint32_t address, uint32_t value);
+		static void observeWatermark(void *controller, uint32_t address, uint32_t value);
+		MMIOWriteInjectionDescriptor dDisplayArbiter2 {DisplayArbiter2, keepIPC};
+		MMIOWriteInjectionDescriptor dPlaneWatermarkA {PlaneWatermarkA, observeWatermark};
+		MMIOWriteInjectionDescriptor dPlaneWatermarkB {PlaneWatermarkB, observeWatermark};
+		MMIOWriteInjectionDescriptor dPlaneWatermarkC {PlaneWatermarkC, observeWatermark};
+	public:
+		// Apple's read of the pcode data register: the memory latency with 4 us more while IPC is to be used
+		uint32_t filterPcodeData(void *controller, uint32_t value);
+		static constexpr uint32_t PcodeDataRegister = PcodeData;
+	};
+
+	/**
+	 *  -igfxdmc: load the DMC firmware when the display engine lost it
+	 */
+	class DMCLoader {
+		friend class RPSControlPatch;
+		// -igfxdmc / enable-dmc-load: i915 intel_dmc.c for the display engine that lost its DMC firmware (DC5/DC6 need it).
+		// Kaby, Coffee and Comet Lake use i915/kbl_dmc_ver1_04.bin (CSS header, package header, DMC header v1, payload),
+		// read from a file once the root volume is up. The load happens only while the DMC shows no sign of life
+		// (DMC_SSP_BASE and DMC_HTP_SKL both read zero) and DC_STATE_EN is 0
+		bool dmc {false};
+		uint32_t dmcFile {0}, dmcBusy {0}, dmcAttempts {0}; // file: 0 not read, 1 reading, 2 ready, 3 refused
+		// attempts: loads in a row after which the firmware was not seen running. ours: WhateverGreen loaded what runs now
+		bool dmcOurs {false};
+		uint32_t dmcLoadsLogged {0};
+		uint64_t dmcKey {UINT64_MAX}, dmcNext {0}, dmcReadNext {0};
+		void *dmcCall {nullptr};
+		uint8_t *dmcImage {nullptr};
+		const uint32_t *dmcPayload {nullptr};
+		uint32_t dmcPayloadDwords {0}, dmcMmioCount {0}, dmcMmioAddr[8] {}, dmcMmioData[8] {};
+		// Last reading error in the log: a missing file is looked for again every 30 s
+		const char *dmcReadLogged {nullptr};
+		char dmcPath[256] {};
+		const char *dmcLogged {nullptr};
+		uint64_t dmcDebugKey {UINT64_MAX}; // powerKey() under which DC_STATE_DEBUG was last set
+		static constexpr uint32_t DMCProgram = 0x80000, DMCSspBase = 0x8F074, DMCHtp = 0x8F004, DCStateDebug = 0x45520;
+		static void readDMC(thread_call_param_t param0, thread_call_param_t);
+		const char *parseDMC(const uint8_t *data, size_t size);
+		const char *loadDMC(void *controller);
+		void manageDMC();
+	};
+
+	/**
+	 *  Registers of the GT that Linux i915 programs and Apple's driver leaves: power gating, two workarounds, RC6, RPS, TLB
+	 */
+	class GTPower {
+		friend class RPSControlPatch;
+		// igfxpwr=1024: coarse render/media power gating (GEN9_PG_ENABLE) on top of Apple's RC6, KBL/CFL/CML
+		bool gating {false};
+		uint32_t gatingBusy {0};
+		uint64_t gatingKey {UINT64_MAX}, gatingNext {0};
+		const char *gatingStatus {nullptr}, *gatingLogged {nullptr};
+		bool gatingOurs {false};
+		const char *programPowerGating(void *controller);
+		void tryPowerGating();
+		void reportPowerGating();
+		// igfxpwr=32768 and 65536: two bits i915 sets on every Kaby, Coffee and Comet Lake. The first is a display
+		// register, checked from the PM notification; the second is in the blitter ForceWake range, checked while the
+		// driver holds that domain. When switched off, igfxpwr=1 (Debug) still reads and reports them.
+		struct Workaround {
+			const char *name, *property;
+			RegisterBit value;
+			bool active {false};
+			uint32_t busy {0}, reports {0}, reported {0}, logged {0};
+			constexpr Workaround(const char *name, const char *property, uint32_t reg, uint32_t bit) :
+				name(name), property(property), value(reg, bit) {}
+		};
+		static constexpr uint32_t ChickenDCPR1 = 0x46430, FBCLLCReadControl = 0x9044;
+		Workaround chickenDCPR {"WaEnableChickenDCPR", "weg-wa-chicken-dcpr", ChickenDCPR1, 1U << 13}; // MASK_WAKEMEM
+		Workaround rc6Latency {"WAC6entrylatency", "weg-wa-rc6-entry-latency", FBCLLCReadControl, 1U << 30}; // FBC_LLC_FULLY_OPEN
+		bool chickenDCPRRegistered {false};
+		uint64_t workaroundRetry {0}, workaroundRecheck {0};
+		void checkWorkaround(Workaround &wa);
+		void reportWorkaround(Workaround &wa);
+		static void keepChickenDCPR(void *controller, uint32_t address, uint32_t value);
+		MMIOWriteInjectionDescriptor dChickenDCPR {ChickenDCPR1, keepChickenDCPR};
+		// igfxpwr=262144, 1048576 and 2097152: registers i915 programs in gen9_rc6_enable(), gen9_rps_enable() and
+		// gtt_write_workarounds(). All of them are in the blitter (GT) ForceWake range and are checked while
+		// the driver holds that domain. When switched off, igfxpwr=1 (Debug) still reads and reports them.
+		struct GTDefaults {
+			const char *name, *property;
+			RegisterSet set;
+			bool active {false};
+			uint32_t reports {0}, reported {0}, logged {0};
+		};
+		static constexpr unsigned RC6ThresholdEntry = 3;
+		GTDefaults rc6Defaults {"RC6 timers", "weg-rc6-timers", {{
+			{0xA09C, 54U << 16, UINT32_MAX}, // GEN6_RC6_WAKE_RATE_LIMIT
+			{0xA0A8, 125000, UINT32_MAX},    // GEN6_RC_EVALUATION_INTERVAL, 160 ms
+			{0xA0AC, 25, UINT32_MAX},        // GEN6_RC_IDLE_HYSTERSIS, 32 us
+			{0xA0B8, 37500, UINT32_MAX}      // GEN6_RC6_THRESHOLD, 48 ms of an evaluation interval
+		}, 4}};
+		GTDefaults rpsDefaults {"RPS defaults", "weg-rps-defaults", {{
+			{0xA00C, 0, 0xFF800000},         // GEN6_RC_VIDEO_FREQ, bits 31:23 (the fused RP1)
+			{0xA070, 10, UINT32_MAX}         // GEN6_RP_IDLE_HYSTERSIS
+		}, 2}};
+		GTDefaults tlbDefaults {"GPGPU TLB share", "weg-gpgpu-tlb", {{
+			{0x4DD4, 0x67F1427F, UINT32_MAX} // GEN8_L3_LRA_1_GPGPU, WaIncreaseDefaultTLBEntries
+		}, 1}};
+		uint32_t gtDefaultsBusy {0};
+		// How RC_CONTROL counts idle time: 0 not known, 1 evaluation intervals (as i915), 2 a timeout
+		uint32_t rc6CountMode {0};
+		bool gtDefaults() const { return rc6Defaults.active || rpsDefaults.active || tlbDefaults.active; }
+		void checkGTDefaults();
+		void reportGTDefaults(GTDefaults &group);
+	};
+
 	/**
 	 *  A submodule that patches RPS control for all command streamers
 	 */
 	class RPSControlPatch: public PatchSubmodule {
+		friend class InterruptRPS;
+		friend class DisplayFilters;
+		friend class PcodeClient;
+		friend class DMCLoader;
+		friend class GTPower;
 		// The fused RP limits belong to the built-in GPU and survive power transitions.
 		uint64_t rpCaps {0};
 		uint32_t readCaps(void *controller);
@@ -1769,62 +2062,14 @@ private:
 		FlipTracker animation;
 		// Apple's last requested ratio, for the DEBUG report
 		[[maybe_unused]] uint32_t appleRatio {0};
-		// rps-control=7: i915 4.19 RPS, driven by the PM interrupts of the GT. It is mode 6 for everything else,
-		// and the sampled policy of mode 6 drives the GT until the first submission and if no interrupt arrives
-		bool linuxIrq {false}, irqDead {false}, irqParked {true};
-		RPSGovernor irqGovernor;
-		// The zone whose thresholds the registers hold
-		uint8_t irqZone {RPSGovernor::LowPower};
-		IOLock *irqLock {nullptr};
-		thread_call_t irqCall {nullptr}, irqTick {nullptr};
-		void *irqAccelerator {nullptr};
-		void (*irqInterruptLock)(void *) {nullptr};
-		void (*irqInterruptUnlock)(void *) {nullptr};
-		// *lastWake as of the last sleep and as of the last irqStep
-		uint64_t irqSleepStamp {UINT64_MAX}, irqWakeSeen {0};
-		// For the DEBUG report: how far the interrupt path got
-		[[maybe_unused]] const char *irqRoute {"graphics kext not reached"};
-		uint32_t irqFilterCalls {0}, irqSteps {0}, irqSleeps {0}, irqIMR {0}, irqIER {0};
-		void (*irqForceWake)(void *, bool, uint32_t) {nullptr};
-		mach_vm_address_t orgProcessInterrupt {0}, orgInitBridge {0}, orgBridgeSleep {0}, orgUpdateThresholds {0}, orgPMHandler {0};
-		// Set in the interrupt filter and by submissions, taken by irqWork
-		uint32_t irqEvents {0}, irqSubmitted {0};
-		// The request in 16.67 MHz units, 0 while this mode does not drive the GT, and the one a parked GT resumes with
-		uint32_t irqRatio {0}, irqResume {0};
-		// Requests of others found in RPNSWREQ and replaced
-		uint32_t irqReplaced {0};
-		// The range of the last request, minimum in the upper half
-		uint32_t irqRange {0};
 		// debug.weg_gt_min_mhz and weg_gt_max_mhz, 0: no limit
 		uint32_t userMinMHz {0}, userMaxMHz {0};
 	public:
-		// Whether igfxrpsc=7 writes the GT frequency request itself
-		bool drivesGT() const { return __atomic_load_n(&irqRatio, __ATOMIC_ACQUIRE) != 0; }
 		// Whether requests go to the pcode besides those of SAGV: Apple's own have to be seen then
-		bool usesPcode() const { return ringTable || efficient; }
+		bool usesPcode() const { return pcodeClient.ringTable || pcodeClient.efficient; }
 	private:
 		void registerSysctls();
-		uint32_t actualMHz();
 		void limitRequest(uint32_t &freq);
-		// Down, up and down timeout interrupts seen
-		uint32_t irqCounts[3] {}, irqDeadTicks {0}, irqRc6 {0};
-		// Boosts: waits for work the GPU has not started, and until when a flip waiting for the GPU is late
-		uint32_t irqWaiters {0}, irqWaitBoosts {0}, irqLateBoosts {0};
-		uint64_t irqLateUntil {0};
-		// The head of each display pipe's flip queue and since when it waits
-		uint32_t irqHead[4] {};
-		uint64_t irqHeadSince[4] {};
-		mach_vm_address_t orgWaitForStamp {0}, orgEventInterrupt {0};
-		static IOReturn waitForStamp(void *that, int32_t index, uint32_t stamp, uint32_t *result);
-		static void eventInterrupt(void *that);
-		uint64_t irqRc6At {0}, irqPublishAt {0};
-		static bool processInterrupt(void *that);
-		static bool initBridge(void *that, void *accelerator, void *service);
-		static void pmHandler(void *that, uint32_t index);
-		static void bridgeSleep(void *that);
-		static void updateThresholds(void *that, uint32_t index);
-		static void irqWork(thread_call_param_t param, thread_call_param_t);
-		void irqStep();
 		static int pmNotify(unsigned int a0, unsigned int a1, unsigned long long *a2, unsigned int *freq);
 
 		// arg2: 0 the floor, 1 the cap, 2 the actual clock
@@ -1872,195 +2117,12 @@ private:
 		[[maybe_unused]] uint32_t lastClock {UINT32_MAX};
 		// igfxpwr=8: while the CPU's HWP EPP prefers performance, boost after one busy interval
 		uint64_t fastBoostUntil {0};
-		// igfxpwr=16/32/64: filters on the Apple framebuffer's PSR and DC state writes
-		static constexpr uint32_t PSR1Control = 0x6F800;   // EDP_PSR_CTL, bit 31 enables PSR1
-		static constexpr uint32_t PSR2Control = 0x6F900;   // EDP_PSR2_CTL, bit 31 enables PSR2
-		static constexpr uint32_t DCStateEnable = 0x45504; // DC_STATE_EN, bits 1:0 = 1 up to DC5, 2 up to DC6
-		bool displayPolicy {false};
-		bool displayPolicyRegistered {false};
-		// igfxpwr=2048: what the framebuffer writes to the SAGV control of the pcode mailbox (read-only).
-		// i915 skl_watermark.c: GEN6_PCODE_MAILBOX 0x138124 (bit 31 ready, bits 7:0 command), GEN6_PCODE_DATA 0x138128,
-		// GEN9_PCODE_SAGV_CONTROL 0x21 with GEN9_SAGV_ENABLE 3 / GEN9_SAGV_DISABLE 0
-		static constexpr uint32_t PcodeMailbox = 0x138124, PcodeData = 0x138128;
-		PcodeArbiter pcode;
-		uint32_t pcodeData {UINT32_MAX}, sagvSeen {0};
-		// Debug observation (igfxpwr=1): the pcode mailbox commands the framebuffer used (bit n = command n < 64) and the
-		// writes of command 0x22 by data (0, 1, other): Apple's DC6 control with dc6config 2 and 3 goes through it
-		uint64_t pcodeSeen {0};
-		uint32_t dc6Mailbox[3] {};
-		static void observePcode(void *controller, uint32_t address, uint32_t value);
-		// igfxpwr=8192: SAGV as in i915 skl_sagv_enable/skl_sagv_disable. Enabled while at most one pipe
-		// is active and not interlaced, disabled otherwise. The framebuffer's own SAGV control writes make WhateverGreen
-		// leave SAGV alone. GEN6_PCODE_DATA1 0x13812C; the mailbox error code is in bits 7:0 after the pcode answers.
-		static constexpr uint32_t PcodeData1 = 0x13812C;
-		// -igfxdmc / enable-dmc-load: i915 intel_dmc.c for the display engine that lost its DMC firmware (DC5/DC6 need it).
-		// Kaby, Coffee and Comet Lake use i915/kbl_dmc_ver1_04.bin (CSS header, package header, DMC header v1, payload),
-		// read from a file once the root volume is up. The load happens only while the DMC shows no sign of life
-		// (DMC_SSP_BASE and DMC_HTP_SKL both read zero) and DC_STATE_EN is 0
-		bool dmc {false};
-		uint32_t dmcFile {0}, dmcBusy {0}, dmcAttempts {0}; // file: 0 not read, 1 reading, 2 ready, 3 refused
-		// attempts: loads in a row after which the firmware was not seen running. ours: WhateverGreen loaded what runs now
-		bool dmcOurs {false};
-		uint32_t dmcLoadsLogged {0};
-		uint64_t dmcKey {UINT64_MAX}, dmcNext {0}, dmcReadNext {0};
-		void *dmcCall {nullptr};
-		uint8_t *dmcImage {nullptr};
-		const uint32_t *dmcPayload {nullptr};
-		uint32_t dmcPayloadDwords {0}, dmcMmioCount {0}, dmcMmioAddr[8] {}, dmcMmioData[8] {};
-		// Last reading error in the log: a missing file is looked for again every 30 s
-		const char *dmcReadLogged {nullptr};
-		char dmcPath[256] {};
-		const char *dmcLogged {nullptr};
-		uint64_t dmcDebugKey {UINT64_MAX}; // powerKey() under which DC_STATE_DEBUG was last set
-		static constexpr uint32_t DMCProgram = 0x80000, DMCSspBase = 0x8F074, DMCHtp = 0x8F004, DCStateDebug = 0x45520;
-		static void readDMC(thread_call_param_t param0, thread_call_param_t);
-		const char *parseDMC(const uint8_t *data, size_t size);
-		const char *loadDMC(void *controller);
-		void manageDMC();
-		bool sagv {false};
-		uint32_t sagvStandDown {0}, sagvBusy {0}, sagvState {0}; // state: 0 unknown, 1 enabled, 2 disabled
-		// hold: not enabled before this time, because the framebuffer is turning a pipe on
-		uint64_t sagvKey {UINT64_MAX}, sagvNext {0}, sagvHold {0};
-		const char *sagvLogged {nullptr}, *sagvPublished {nullptr};
-		void setSAGVStatus(const char *status);
-		void manageSAGV();
-		void checkSAGVKey(uint64_t key);
-		// native: called inside Apple's own register write, see nativeReadRegister32
-		const char *pcodeRequest(void *controller, uint32_t command, uint32_t &data, bool native = false);
-		const char *pcodeSAGV(void *controller, bool enable, bool native = false);
-		// i915 turns SAGV off before it enables a pipe; the poll in manageSAGV() would only follow up to a second later
-		static constexpr uint32_t PipeConfA = 0x70008, PipeConfB = 0x71008, PipeConfC = 0x72008, PipeConfEDP = 0x7F008;
-		static void filterPipeConf(void *controller, uint32_t address, uint32_t value);
-		void prepareSAGV(void *controller);
-		// i915 skl_crtc_can_enable_sagv(): the watermark levels the framebuffer enabled must tolerate the SAGV block time
-		static constexpr uint32_t PcodeReadMemLatency = 0x6, SagvBlockTimeUs = 30; // Gen9 except Geminilake
-		uint8_t wmLatency[8] {}; // memory latency of the watermark levels in microseconds (pcode)
-		bool wmLatencyValid {false};
-		uint32_t wmLast {UINT32_MAX};
-		enum WmCheck { WmAllow, WmDeny, WmUnknown };
-		WmCheck sagvWatermarks(void *controller, unsigned pipe, unsigned &level, unsigned &latency);
-		// igfxpwr=4096: the eDP link the framebuffer trains (DDI_BUF_CTL_A port width, DPLL_CTRL1 link rate of DPLL0,
-		// the eDP transcoder's DATA_M1/N1 = share of the link the mode uses) and the lowest link that would carry it
-		static constexpr uint32_t DDIBufferA = 0x64000, DPLLControl1 = 0x6C058;
-		static constexpr uint32_t EDPDataM1 = 0x6F030, EDPDataN1 = 0x6F034;
-		uint32_t linkSignature {0};
-		static void observeLink(void *controller, uint32_t address, uint32_t value);
-		MMIOWriteInjectionDescriptor dPcodeMailbox {PcodeMailbox, observePcode};
-		MMIOWriteInjectionDescriptor dPcodeData {PcodeData, observePcode};
-		MMIOWriteInjectionDescriptor dPcodeData1 {PcodeData1, observePcode};
-		MMIOWriteInjectionDescriptor dPipeConfA {PipeConfA, filterPipeConf};
-		MMIOWriteInjectionDescriptor dPipeConfB {PipeConfB, filterPipeConf};
-		MMIOWriteInjectionDescriptor dPipeConfC {PipeConfC, filterPipeConf};
-		MMIOWriteInjectionDescriptor dPipeConfEDP {PipeConfEDP, filterPipeConf};
-		MMIOWriteInjectionDescriptor dDDIBuffer {DDIBufferA, observeLink};
-		// igfxpwr=512: which PSR enables the Apple framebuffer wrote (bit 0 PSR1, bit 1 PSR2)
-		uint32_t psrSeen {0};
-		// igfxpwr=1024: coarse render/media power gating (GEN9_PG_ENABLE) on top of Apple's RC6, KBL/CFL/CML
-		bool gating {false};
-		uint32_t gatingBusy {0};
-		uint64_t gatingKey {UINT64_MAX}, gatingNext {0};
-		const char *gatingStatus {nullptr}, *gatingLogged {nullptr};
-		bool gatingOurs {false};
-		const char *programPowerGating(void *controller);
-		void tryPowerGating();
-		void reportPowerGating();
-		// igfxpwr=32768 and 65536: two bits i915 sets on every Kaby, Coffee and Comet Lake. The first is a display
-		// register, checked from the PM notification; the second is in the blitter ForceWake range, checked while the
-		// driver holds that domain. When switched off, igfxpwr=1 (Debug) still reads and reports them.
-		struct Workaround {
-			const char *name, *property;
-			RegisterBit value;
-			bool active {false};
-			uint32_t busy {0}, reports {0}, reported {0}, logged {0};
-			constexpr Workaround(const char *name, const char *property, uint32_t reg, uint32_t bit) :
-				name(name), property(property), value(reg, bit) {}
-		};
-		static constexpr uint32_t ChickenDCPR1 = 0x46430, FBCLLCReadControl = 0x9044;
-		Workaround chickenDCPR {"WaEnableChickenDCPR", "weg-wa-chicken-dcpr", ChickenDCPR1, 1U << 13}; // MASK_WAKEMEM
-		Workaround rc6Latency {"WAC6entrylatency", "weg-wa-rc6-entry-latency", FBCLLCReadControl, 1U << 30}; // FBC_LLC_FULLY_OPEN
-		bool chickenDCPRRegistered {false};
-		uint64_t workaroundRetry {0}, workaroundRecheck {0};
-		void checkWorkaround(Workaround &wa);
-		void reportWorkaround(Workaround &wa);
-		static void keepChickenDCPR(void *controller, uint32_t address, uint32_t value);
-		MMIOWriteInjectionDescriptor dChickenDCPR {ChickenDCPR1, keepChickenDCPR};
-		// igfxpwr=262144, 1048576 and 2097152: registers i915 programs in gen9_rc6_enable(), gen9_rps_enable() and
-		// gtt_write_workarounds(). All of them are in the blitter (GT) ForceWake range and are checked while
-		// the driver holds that domain. When switched off, igfxpwr=1 (Debug) still reads and reports them.
-		struct GTDefaults {
-			const char *name, *property;
-			RegisterSet set;
-			bool active {false};
-			uint32_t reports {0}, reported {0}, logged {0};
-		};
-		static constexpr unsigned RC6ThresholdEntry = 3;
-		GTDefaults rc6Defaults {"RC6 timers", "weg-rc6-timers", {{
-			{0xA09C, 54U << 16, UINT32_MAX}, // GEN6_RC6_WAKE_RATE_LIMIT
-			{0xA0A8, 125000, UINT32_MAX},    // GEN6_RC_EVALUATION_INTERVAL, 160 ms
-			{0xA0AC, 25, UINT32_MAX},        // GEN6_RC_IDLE_HYSTERSIS, 32 us
-			{0xA0B8, 37500, UINT32_MAX}      // GEN6_RC6_THRESHOLD, 48 ms of an evaluation interval
-		}, 4}};
-		GTDefaults rpsDefaults {"RPS defaults", "weg-rps-defaults", {{
-			{0xA00C, 0, 0xFF800000},         // GEN6_RC_VIDEO_FREQ, bits 31:23 (the fused RP1)
-			{0xA070, 10, UINT32_MAX}         // GEN6_RP_IDLE_HYSTERSIS
-		}, 2}};
-		GTDefaults tlbDefaults {"GPGPU TLB share", "weg-gpgpu-tlb", {{
-			{0x4DD4, 0x67F1427F, UINT32_MAX} // GEN8_L3_LRA_1_GPGPU, WaIncreaseDefaultTLBEntries
-		}, 1}};
-		uint32_t gtDefaultsBusy {0};
-		// How RC_CONTROL counts idle time: 0 not known, 1 evaluation intervals (as i915), 2 a timeout
-		uint32_t rc6CountMode {0};
-		bool gtDefaults() const { return rc6Defaults.active || rpsDefaults.active || tlbDefaults.active; }
-		void checkGTDefaults();
-		void reportGTDefaults(GTDefaults &group);
-		// igfxpwr=524288: i915 gen6_update_ring_freq(), once per wake and GT reset
-		static constexpr uint32_t PcodeWriteRingTable = 0x8, PcodeReadRingTable = 0x9;
-		bool ringTable {false}, ringFailed {false};
-		uint32_t ringBusy {0}, ringDone {0}, ringRatio {0}, ringBefore {UINT32_MAX}, ringRejected {0}, ringTimeouts {0}, ringLogged {0};
-		uint64_t ringKey {UINT64_MAX}, ringNext {0};
-		void programRingTable();
-		// igfxpwr=4194304: i915 gen6_rps_init() asks the pcode for the efficient frequency. 0 not known yet, otherwise
-		// RatioKnown and the ratio, or RatioFailed (i915 uses the fused RP1 then)
-		static constexpr uint32_t PcodeEfficientRatio = 0x1A, RatioKnown = 1U << 16, RatioFailed = 1U << 17;
-		bool efficient {false};
-		uint32_t efficientRatio {0}, efficientBusy {0}, efficientTimeouts {0};
-		uint64_t efficientNext {0};
-		void readEfficientRatio();
-		// igfxpwr=131072: isochronous priority control, i915 skl_watermark_ipc_init(). Only with equal memory channels, and
-		// only with watermarks for 4 us more memory latency (Display WA #1141). Apple's driver gets the higher latency
-		// when it reads it from the pcode; IPC stays off until it did and wrote watermarks with it.
-		static constexpr uint32_t DisplayArbiter2 = 0x45004, DisplayArbiter2IPC = 1U << 3; // DISP_ARB_CTL2, DISP_IPC_ENABLE
-		static constexpr uint32_t MemoryChannel0 = 0x14500C, MemoryChannel1 = 0x145010; // MAD_DIMM_CH0, MAD_DIMM_CH1
-		static constexpr uint32_t PlaneWatermarkA = 0x70240, PlaneWatermarkB = 0x71240, PlaneWatermarkC = 0x72240; // plane 1, level 0
-		bool ipc {false}, ipcRegistered {false}, ipcOurs {false}, ipcFailed {false};
-		uint32_t ipcBusy {0}, ipcMemory {0}, ipcWant {0}; // memory: 0 not known, 1 symmetric, 2 not. want: 0 leave, 1 set, 2 clear
-		uint32_t latencyRequest {0};	// what the last pcode command of Apple's driver was: 1 and 2 the memory latency sets
-		uint32_t latencyRaised {0};		// bits 0 and 1: the sets Apple's driver received with the higher latency
-		uint32_t latencyZeroStart {0};	// level 0 reads 0
-		uint32_t ipcPipes {0};			// pipes with a watermark written after that
-		uint64_t ipcKey {UINT64_MAX}, ipcNext {0};
-		const char *ipcLogged {nullptr};
-		uint32_t memoryChannels(void *controller);
-		void manageIPC();
-		static void keepIPC(void *controller, uint32_t address, uint32_t value);
-		static void observeWatermark(void *controller, uint32_t address, uint32_t value);
-		MMIOWriteInjectionDescriptor dDisplayArbiter2 {DisplayArbiter2, keepIPC};
-		MMIOWriteInjectionDescriptor dPlaneWatermarkA {PlaneWatermarkA, observeWatermark};
-		MMIOWriteInjectionDescriptor dPlaneWatermarkB {PlaneWatermarkB, observeWatermark};
-		MMIOWriteInjectionDescriptor dPlaneWatermarkC {PlaneWatermarkC, observeWatermark};
 		// Any of the options above that needs the pcode mailbox or a notification
 		// igfxdpst looks at the picture after the GPU worked, which the PM notification tells
 		bool dpst {false};
 		// Everything else that needs the PM notification and the register access of this submodule
-		bool linuxDefaults() const { return gtDefaults() || ringTable || efficient || ipc || dpst; }
-		static void filterPSR(void *controller, uint32_t address, uint32_t value);
-		// Debug observation (igfxpwr=1): how often the framebuffer wrote each DC_STATE_EN request (bits 1:0) and the last full value
-		uint32_t dcApple[4] {}, dcAppleLast {UINT32_MAX};
+		bool linuxDefaults() const { return gtPower.gtDefaults() || usesPcode() || pcodeClient.ipc || dpst; }
 		void snapshotDisplay(void *controller);
-		static void filterDCState(void *controller, uint32_t address, uint32_t value);
-		MMIOWriteInjectionDescriptor dPSR1 {PSR1Control, filterPSR};
-		MMIOWriteInjectionDescriptor dPSR2 {PSR2Control, filterPSR};
-		MMIOWriteInjectionDescriptor dDCState {DCStateEnable, filterDCState};
 		uint64_t rc6CheckInterval {0};
 		uint64_t rc6NextCheck {0};
 		void *rc6LogCall {nullptr};
@@ -2103,14 +2165,17 @@ private:
 		static int wrapPmNotifyWrapper(unsigned int, unsigned int, unsigned long long *, unsigned int *);
 		
 	public:
+		InterruptRPS interruptRPS;
+		DisplayFilters displayFilters;
+		PcodeClient pcodeClient;
+		DMCLoader dmcLoader;
+		GTPower gtPower;
+
 		/**
 		 *  True if this fix is available for the current Intel platform
 		 */
 		bool available {false};
 		void observeDisplayRead(uint32_t address, uint32_t value, uint64_t epoch);
-		// Apple's read of the pcode data register: the memory latency with 4 us more while IPC is to be used
-		uint32_t filterPcodeData(void *controller, uint32_t value);
-		static constexpr uint32_t PcodeDataRegister = PcodeData;
 		uint32_t currentGeneration() const { return __atomic_load_n(&resetGeneration, __ATOMIC_ACQUIRE); }
 		/**
 		 *  Changes whenever the GPU may have lost what WhateverGreen programmed: with the power generation, at a GT
@@ -2121,13 +2186,11 @@ private:
 			return (epoch << 16) ^ currentGeneration() ^ (wake * 0x9E3779B97F4A7C15ULL);
 		}
 		void invalidatePower();
-		// igfxfw=1: a submission to GuC, true while the interrupts of igfxrpsc=7 drive the clock
-		bool gucSubmitted();
 		void observedReset() {
 			__atomic_fetch_add(&resetRequests, 1U, __ATOMIC_RELAXED);
 			__atomic_fetch_add(&resetGeneration, 1U, __ATOMIC_ACQ_REL);
 		}
-		bool wantsWakeHook() const { return observe || mode >= 3 || gating || rc6Latency.active || gtDefaults(); }
+		bool wantsWakeHook() const { return observe || mode >= 3 || gtPower.gating || gtPower.rc6Latency.active || gtPower.gtDefaults(); }
 		void wakeRequest(bool set, uint32_t domains, uint32_t context);
 		uint32_t lastGTReleaseAck {UINT32_MAX};
 		// Most EUs seen powered since boot, Debug builds only
@@ -2140,11 +2203,6 @@ private:
 
 		~RPSControlPatch() override { deinit(); }
 		
-		/**
-		 *  IOAcceleratorFamily2 is loaded: the boosts of igfxrpsc=7
-		 */
-		void processAccelKext(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size);
-
 		/**
 		 *  A page flip starts. PanelDRRS hooks the same function and calls this from there when it is on.
 		 */

@@ -231,10 +231,10 @@ unsigned IGFX::RPSControlPatch::hardwareBusy(uint64_t now, uint32_t heldMask) {
 				const uint32_t top = ceiling >= 2 ? rp0 : rpn + (rp0 - rpn) / 2;
 				// i915: the efficient frequency of the pcode, the fused RP1 until it answered or if it does not. Without
 				// igfxpwr=4194304 the base ratio stands in for both. The governor keeps them within RPn and the ceiling
-				const uint32_t fused = (caps >> 8) & 0xFF, known = __atomic_load_n(&efficientRatio, __ATOMIC_ACQUIRE);
-				const uint32_t base = efficient && fused ? fused : RPSGovernorBaseRatio;
+				const uint32_t fused = (caps >> 8) & 0xFF, known = __atomic_load_n(&pcodeClient.efficientRatio, __ATOMIC_ACQUIRE);
+				const uint32_t base = pcodeClient.efficient && fused ? fused : RPSGovernorBaseRatio;
 				governorRatio = governor.update(now, load, bound, rpn, base, rp0, top,
-					efficient && (known & RatioKnown) ? max(known & 0xFFU, rpn) : 0);
+					pcodeClient.efficient && (known & PcodeClient::RatioKnown) ? max(known & 0xFFU, rpn) : 0);
 				governorStrict = load != UINT32_MAX || governor.parked;
 				governorAt = now;
 				governorTop = top;
@@ -399,7 +399,7 @@ void IGFX::RPSControlPatch::refreshPolicy() {
 	unsigned limit = 0;
 	const int ac = externalPower(mach_absolute_time());
 	uint32_t lo = 0, hi = 0;
-	if (linuxIrq && !__atomic_load_n(&irqDead, __ATOMIC_RELAXED)) {
+	if (interruptRPS.linuxIrq && !__atomic_load_n(&interruptRPS.irqDead, __ATOMIC_RELAXED)) {
 		// The hotter one of this core and the package counts
 		bool known = thermalMsr && !thermalMsr(0x19c, &lo, &hi) && (lo & (1U << 31));
 		uint32_t margin = (lo & 1) ? 0 : (lo >> 16) & 0x7f;
