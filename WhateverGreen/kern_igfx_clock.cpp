@@ -729,14 +729,16 @@ bool IGFX::CoreDisplayClockLimit::installAutomatic(KernelPatcher &patcher, size_
 	
 	// Lilu runs a copy of the first instructions of a hooked function: only push, mov and sub, which work anywhere
 	auto movable = [&](const char *symbol) {
-		static constexpr uint8_t prologue[] {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48};
+		static constexpr uint8_t prologue[] {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53};
 		auto function = patcher.solveSymbol(index, symbol, address, size);
 		if (!function) {
 			patcher.clearError();
 			return false;
 		}
 		auto code = reinterpret_cast<const uint8_t *>(function);
-		return !memcmp(code, prologue, sizeof(prologue)) && (code[14] == 0x83 || code[14] == 0x81) && code[15] == 0xEC;
+		// Then sub rsp, or push rax (EnableClocks of 14.8.10)
+		return !memcmp(code, prologue, sizeof(prologue)) &&
+			(code[13] == 0x50 || (code[13] == 0x48 && (code[14] == 0x83 || code[14] == 0x81) && code[15] == 0xEC));
 	};
 	if (!patcher.solveMultiple(index, solveRequests, address, size)) {
 		patcher.clearError();
@@ -860,10 +862,10 @@ bool IGFX::CoreDisplayClockLimit::wrapHwRegsNeedUpdate(void *controller, IORegis
 void IGFX::CoreDisplayClockLimit::processFramebufferKext(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) {
 	auto kext = callbackIGFX->getRealFramebuffer(index);
 	
-	// mov edx, CDCLK_CTL in initDisplayEngine: 675 MHz, and 540 MHz with the platform flag 0x400
+	// mov edx (14.8.10: esi), CDCLK_CTL in initDisplayEngine: 675 MHz, and 540 MHz with the platform flag 0x400
 	static constexpr size_t MaxFunctionSize = 0x800;
-	const uint8_t find675[] = {0xBA, 0x44, 0x05, 0x00, 0x0C};
-	const uint8_t find540[] = {0xBA, 0x36, 0x04, 0x00, 0x04};
+	uint8_t find675[] = {0xBA, 0x44, 0x05, 0x00, 0x0C};
+	uint8_t find540[] = {0xBA, 0x36, 0x04, 0x00, 0x04};
 	uint8_t replace[] = {0xBA, 0, 0, 0, 0};
 	for (unsigned i = 0; i < 4; ++i)
 		replace[i + 1] = static_cast<uint8_t>(clock->control >> (8 * i));
@@ -889,6 +891,8 @@ void IGFX::CoreDisplayClockLimit::processFramebufferKext(KernelPatcher &patcher,
 		return;
 	}
 	const size_t range = min(MaxFunctionSize, static_cast<size_t>(address + size - function));
+	if (!matches(find675, sizeof(find675), function, range))
+		find675[0] = find540[0] = replace[0] = 0xBE;
 	if (matches(find675, sizeof(find675), function, range) != 1 || matches(find540, sizeof(find540), function, range) != 1 ||
 		matches(findKey, sizeof(findKey), address, size) != 1) {
 		SYSLOG("igfx", "CDL: This framebuffer driver is not known, the display clock is not changed");

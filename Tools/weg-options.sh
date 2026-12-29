@@ -34,13 +34,12 @@ dc6|y|dc6config=1: leave DC6 to the hardware
 s4|n|Fix for a black screen after hibernation (-igfxs4cycle)
 fixed|y|Fixed CDCLK 337, 450 or 540 instead of the dynamic one
 guc|l|Scheduling by the GuC firmware of Intel, an experiment without a known gain (igfxfw=1, macOS 15.8.2; 13, 14 and 26 never booted, not on master)
-rpsboost|n|The boosts of igfxrpsc=7 on macOS 13, 14 and 26, on 15 they are on without it. May panic (-igfxrpsboost, not on master)
-lifecycle|n|Check and restart FBC after every wake, for glitches after sleep (macOS 15.8.2 CFL driver only, -igfxpmlifecycle)
+lifecycle|n|Check and restart FBC after every wake, for glitches after sleep (CFL driver of macOS 15.8.2; 13.7.7, 14.8.10 and 26.7.5 never booted, -igfxpmlifecycle)
 dynfbc|l|Dynamic FBC, turns on fbc and the FBC timer guard too. Has panicked in earlier testing (-igfxdynfbc)'
 
 BRANCH=""; PRESET=""; ON=""; OFF=""; DEBUG=0; MERGE=""; HAVE_MERGE=0; MODE=ask; EXPLAIN=""
 SELECTED=" "; DPST=0; FIXED=0; MASK=0; KEEP=0; REPLACED=""
-# rps7, guc and rpsboost: in experimental and Personal, not in master
+# rps7 and guc: in experimental and Personal, not in master
 EXPERIMENTAL=0
 
 fail() { echo "ERROR: $1" >&2; exit 1; }
@@ -92,7 +91,7 @@ turn_on() {
   case "$name" in drrsbat|drrsforce) add drrs ;; esac
   [ "$name" = flipboost ] && { add governor; add rpe; }
   [ "$name" = governor ] && add rpe
-  case "$name" in rps7|rpsboost) add governor; add rpe; add rps7 ;; esac
+  case "$name" in rps7) add governor; add rpe; add rps7 ;; esac
   [ "$name" = dynfbc ] && add fbc
   return 0
 }
@@ -100,7 +99,7 @@ turn_on() {
 turn_off() {
   known "$1" || fail "unknown feature: $1 (--list)"
   del "$1"
-  case "$1" in dpst) DPST=0 ;; fixed) FIXED=0 ;; drrs) del drrsbat; del drrsforce ;; fbc) del dynfbc ;; governor) del flipboost; del rps7; del rpsboost ;; rps7) del rpsboost ;; esac
+  case "$1" in dpst) DPST=0 ;; fixed) FIXED=0 ;; drrs) del drrsbat; del drrsforce ;; fbc) del dynfbc ;; governor) del flipboost; del rps7 ;; esac
 }
 
 preset() {
@@ -186,7 +185,6 @@ EOF
   if has rps7; then arg igfxrpsc=7; property rps-control 7
   elif has governor; then arg igfxrpsc=6; property rps-control 6; fi
   if has guc; then arg igfxfw=1; property igfxfw 1; fi
-  if has rpsboost; then arg -igfxrpsboost; property enable-rps-boost 1; fi
   if has flipboost; then arg -igfxflipboost; property enable-flip-boost 1; fi
   if has fixed; then arg "igfxcdclk=$FIXED"; property cdclk-freq "$FIXED"; fi
   if has drrs; then arg -igfxdrrs; property enable-drrs 1; fi
@@ -209,7 +207,7 @@ EOF
 # Boot-args this script sets, which a merge replaces
 managed() {
   case "$1" in
-    igfxpwr=*|igfxrpsc=*|igfxcdclk=*|igfxdpst=*|dc6config=*|-igfxdrrs|-igfxdrrsbat|-igfxdrrsforce|-igfxdmc|-igfxs4cycle|-igfxnos4fix|-igfxpmlifecycle|-igfxdynfbc|-igfxfbctimerguard|-igfxflipboost|-igfxrpsboost|igfxfw=1) return 0 ;;
+    igfxpwr=*|igfxrpsc=*|igfxcdclk=*|igfxdpst=*|dc6config=*|-igfxdrrs|-igfxdrrsbat|-igfxdrrsforce|-igfxdmc|-igfxs4cycle|-igfxnos4fix|-igfxpmlifecycle|-igfxdynfbc|-igfxfbctimerguard|-igfxflipboost|igfxfw=1) return 0 ;;
     igfxfw=*) if has guc; then return 0; fi ;;
   esac
   printf '%s\n' "$BITS" | cut -d'|' -f3 | grep -qx -- "$1"
@@ -277,9 +275,6 @@ warnings() { # all boot-args of the result
   if has rps7; then
     warn "igfxrpsc=7 uses the full GPU clock on battery, which can cost power. igfxrpsc=6 does not."
     if has flipboost; then warn "flipboost does nothing with rps7, which has its own boost for late frames."; fi
-  fi
-  if has rpsboost; then
-    warn "-igfxrpsboost: not booted on macOS 13, 14 or 26. A panic is possible, keep an EFI without it."
   fi
   if has guc; then
     warn "igfxfw=1 is an experiment, tested on one Comet Lake laptop. It needs the accelerator driver of macOS 15.8.2, or that of 13.7.7, 14.8.10 or 26.7.5, which were never booted."
@@ -402,7 +397,7 @@ EOF
       igfxgtfloor=*) echo "$word: lowers the minimum GPU frequency requested with Apple GuC (igfxfw=2)" ;;
       igfxs4cycledelay=*) echo "$word: wait of the hibernation fix in milliseconds, at most 30000" ;;
       igfxrpsc=*|igfxcdclk=*|igfxdpst=*|igfxfbc=*|igfxeu=*|igfxfw=*|dc6config=*) echo "$word: NOT A VALID VALUE" ;;
-      -igfxpmlifecycle) echo "$word: checks and restarts FBC after every wake (macOS 15.8.2 CFL driver only)" ;;
+      -igfxpmlifecycle) echo "$word: checks and restarts FBC after every wake (CFL driver of macOS 15.8.2; 13.7.7, 14.8.10 and 26.7.5 never booted)" ;;
       -igfxdynfbc) echo "$word: dynamic FBC, needs FBC (has panicked in earlier testing)" ;;
       -igfxfbctimerguard) echo "$word: guards the FBC timer (CFL driver of macOS 15.8.2; 13.7.7, 14.8.10 and 26.7.5 never booted)" ;;
       -igfxvblboost) echo "$word: boost shortly before the display refresh, with igfxrpsc=5 only" ;;
@@ -415,7 +410,6 @@ EOF
       -igfxdither6) echo "$word: dithers a 6 bits per color internal panel to 6 bpc (not tested)" ;;
       -igfxs4cycle) echo "$word: display off and on after hibernation" ;;
       -igfxnos4fix) echo "$word: turns the hibernation fix off (Personal)" ;;
-      -igfxrpsboost) echo "$word: the boosts of igfxrpsc=7 on macOS 13, 14 and 26, on 15 they are on without it (not on master)" ;;
       -igfxnodiag) echo "$word: turns the diagnostics of Debug builds off" ;;
       -igfxnointeractive) echo "$word: does not favour page flips" ;;
       -igfxflipboost) echo "$word: GPU boost for a late animation frame, with igfxrpsc=6" ;;
@@ -474,7 +468,6 @@ EOF
         flipboost) if ! has governor || has rps7; then continue; fi ;;
         rps7) if [ "$EXPERIMENTAL" = 0 ] || ! has governor; then continue; fi ;;
         guc) if [ "$EXPERIMENTAL" = 0 ]; then continue; fi ;;
-        rpsboost) if ! has rps7; then continue; fi ;;
       esac
       default=n; [ "$name" = s4 ] && [ "$BRANCH" = personal ] && default=y
       if yes_no "$text$(mark "$tested")" "$default"; then
@@ -548,5 +541,5 @@ case "$MODE" in
     set +f ;;
 esac
 if [ "$BRANCH" = personal ] && { has drrsbat || has drrsforce; }; then fail "drrsbat and drrsforce do not exist on Personal"; fi
-if [ "$EXPERIMENTAL" = 0 ] && { has rps7 || has guc; }; then fail "rps7, rpsboost and guc do not exist on master"; fi
+if [ "$EXPERIMENTAL" = 0 ] && { has rps7 || has guc; }; then fail "rps7 and guc do not exist on master"; fi
 result

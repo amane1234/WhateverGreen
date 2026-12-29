@@ -315,7 +315,7 @@ private:
 	uint64_t fbcSurfaceBytes {0};
 
 	/**
-	 *  -igfxfbctimerguard (24H232 CFL framebuffer only): UpdateFBC can arm the FBC transaction
+	 *  -igfxfbctimerguard (CFL framebuffer builds of fbcLayouts only): UpdateFBC can arm the FBC transaction
 	 *  timer through a controller that has no timer object. Skip those calls instead.
 	 */
 	bool guardFBCTimer {false};
@@ -361,7 +361,7 @@ private:
 			__atomic_fetch_sub(&activeAccesses, 1U, __ATOMIC_SEQ_CST);
 	}
 	bool fbcReady(void *controller) const;
-	// Watchdog for a generation that waits for the native CDCLK read (see watchAwaitClock)
+	// Watchdog for a generation that waits for a register read with CDCLK running (see watchAwaitClock)
 	uint64_t awaitEpoch {UINT64_MAX}, awaitSince {0};
 	bool awaitReported {false};
 	void watchAwaitClock(uint64_t epoch);
@@ -398,7 +398,7 @@ private:
 	static void refreshFBC(void *, void *);
 
 	/**
-	 *  i915-style FBC supervision (-igfxpmlifecycle, 24H232 CFL). After every ready generation and modeset,
+	 *  i915-style FBC supervision (-igfxpmlifecycle, CFL framebuffer builds of fbcLayouts). After every ready generation and modeset,
 	 *  check what Apple's driver programmed against the Gen9 rules of Linux intel_fbc.c: plane format,
 	 *  tiling, rotation, stride and size; the compressed buffer size for the current plane and compression
 	 *  limit; the buffer base against Apple's own reservation; overlap with the framebuffer memory and the
@@ -1757,8 +1757,6 @@ private:
 		// rps-control=7: i915 4.19 RPS, driven by the PM interrupts of the GT. It is mode 6 for everything else,
 		// and the sampled policy of mode 6 drives the GT until the first submission and if no interrupt arrives
 		bool linuxIrq {false}, irqGuC {false}, irqDead {false}, irqParked {true};
-		// -igfxrpsboost: the boosts on a macOS they were not booted on
-		bool boostOptIn {false};
 		RPSGovernor irqGovernor;
 		IOLock *irqLock {nullptr};
 		thread_call_t irqCall {nullptr}, irqTick {nullptr};
