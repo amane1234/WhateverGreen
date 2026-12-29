@@ -181,7 +181,7 @@ From a checkout:
 | `igfxfbc=1` | `igfxfbc` property on IGPU | Force FBC. Safety and memory checks only log and no longer turn it off |
 | `igfxfbc=2` | `igfxfbc` property on IGPU | Force FBC and dynamic FBC. Dynamic FBC has panicked in earlier testing |
 | `-igfxdynfbc` | `enable-dynamic-fbc` property on IGPU | With `igfxpwr=2`, also request dynamic FBC. Works on one Comet Lake laptop with a DVMT of 96 MB; it has panicked in earlier testing |
-| `-igfxfbctimerguard` | `enable-fbc-timer-guard` property on IGPU | Guard the native FBC timer (CFL framebuffer of macOS 15.8.2, 24H232) |
+| `-igfxfbctimerguard` | `enable-fbc-timer-guard` property on IGPU | Guard the native FBC timer (CFL framebuffer of macOS 15.8.2, 24H232; also of 13.7.7, 14.8.10 and 26.7.5, compared statically and **never booted**) |
 | `-igfxpmlifecycle` | `enable-pm-lifecycle` property on IGPU | Track controller power states and supervise FBC (same framebuffer) |
 | `igfxrpsc=2`-`7` | `rps-control` property on IGPU | Additional RPS control modes. `2` always boosts to the maximum, `3` only measures (DEBUG binaries), `5` and `6` follow AC/battery and temperature limits. `7` is the policy of `6` on GPU interrupts, as Linux i915 4.19, with boosts for late frames and while the CPU waits for the GPU, and with the full clock on battery, too. Tested on one Comet Lake laptop |
 | `-igfxvblboost` | N/A | With `igfxrpsc=5`, boost shortly before the predicted VBL |

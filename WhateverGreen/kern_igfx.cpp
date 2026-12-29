@@ -482,20 +482,38 @@ static bool matchesUUID(mach_vm_address_t address, size_t size, const uint8_t (&
 	return false;
 }
 
-// The two object offsets below are private to the CFL driver in build 24H232.
-static bool matchesFBCTimerLayout(mach_vm_address_t address, size_t size) {
-	static constexpr uint8_t uuid[16] = {
-		0x6A, 0x12, 0x9C, 0x83, 0x8F, 0xE9, 0x34, 0xFD,
-		0x92, 0x47, 0x7C, 0x48, 0x88, 0xAA, 0xEB, 0x31
-	};
-	return matchesUUID(address, size, uuid);
+// What the FBC timer guard reads of the controller, private to the CFL driver: one entry per compared build.
+// The first is 24H232 (15.8.2), the only one booted and the only one -igfxpmlifecycle knows.
+static constexpr struct FBCTimerLayout {
+	uint8_t uuid[16];
+	uint32_t timer, armed, feature, pipe, slots;
+} fbcTimerLayouts[] {
+	{{0x6A, 0x12, 0x9C, 0x83, 0x8F, 0xE9, 0x34, 0xFD, 0x92, 0x47, 0x7C, 0x48, 0x88, 0xAA, 0xEB, 0x31},
+		0x1B60, 0x1B68, 0x38A0, 0x38AC, 0x2C00},
+	// 13.7.7 (22H722)
+	{{0x8B, 0xFD, 0xBE, 0x8B, 0x1D, 0x87, 0x3B, 0xFA, 0x89, 0xEB, 0xC0, 0x2C, 0x08, 0xA2, 0xCF, 0xB0},
+		0x1B60, 0x1B68, 0x38A0, 0x38AC, 0x2C00},
+	// 14.8.10 (23J643), with a larger controller
+	{{0xD5, 0x54, 0xBC, 0x85, 0x44, 0x0D, 0x35, 0x44, 0xAB, 0x6A, 0xC1, 0x26, 0x94, 0x2E, 0x71, 0x09},
+		0x1CD8, 0x1CE0, 0x3A18, 0x3A24, 0x2D78},
+	// 26.7.5 (25G450)
+	{{0x3B, 0x89, 0x17, 0x3A, 0x31, 0x98, 0x39, 0x07, 0xA0, 0x52, 0x34, 0x25, 0x0A, 0x03, 0xA9, 0x23},
+		0x1B60, 0x1B68, 0x38A0, 0x38AC, 0x2C00}
+};
+static const FBCTimerLayout *fbcLayout; // set before the guard is routed
+
+static const FBCTimerLayout *findFBCTimerLayout(mach_vm_address_t address, size_t size) {
+	for (auto &layout : fbcTimerLayouts)
+		if (matchesUUID(address, size, layout.uuid))
+			return &layout;
+	return nullptr;
 }
 
 bool IGFX::installLifecycle(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) {
 	systemWake = reinterpret_cast<const uint64_t *>(patcher.solveSymbol(KernelPatcher::KernelID, "_gIOLastWakeAbsTime"));
 	if (!systemWake)
 		patcher.clearError();
-	if (!systemWake || !matchesFBCTimerLayout(address, size) || !orgUpdateFBC || !orgFBCTimerFired ||
+	if (!systemWake || findFBCTimerLayout(address, size) != fbcTimerLayouts || !orgUpdateFBC || !orgFBCTimerFired ||
 		!modMMIORegistersReadSupport.orgReadRegister32) {
 		diagProperty(fbcGuardDevice, "weg-gpu-lifecycle", "disabled: missing prerequisite");
 		return false;
@@ -1185,15 +1203,15 @@ bool IGFX::fbcReady(void *controller) const {
 }
 
 void IGFX::wrapFBCTimerFired(IOService *controller) {
-	if (callbackIGFX->lifecycle && getMember<uint32_t>(controller, 0x38AC) != 0xFFFF &&
-		(getMember<uint32_t>(controller, 0x38AC) != 0 ||
-		 __atomic_load_n(&callbackIGFX->armedTimer, __ATOMIC_ACQUIRE) != getMember<void *>(controller, 0x1B60) ||
+	if (callbackIGFX->lifecycle && getMember<uint32_t>(controller, fbcLayout->pipe) != 0xFFFF &&
+		(getMember<uint32_t>(controller, fbcLayout->pipe) != 0 ||
+		 __atomic_load_n(&callbackIGFX->armedTimer, __ATOMIC_ACQUIRE) != getMember<void *>(controller, fbcLayout->timer) ||
 		 __atomic_load_n(&callbackIGFX->timerEpoch, __ATOMIC_ACQUIRE) != callbackIGFX->token()))
 		return;
 	// 24H232 may rearm the timer from the callback itself. Read the current
 	// controller fields on each invocation, including the first one after wake.
-	if (getMember<uint32_t>(controller, 0x38AC) != 0xFFFF &&
-		(!callbackIGFX->fbcReady(controller) || controller->isInactive() || !getMember<void *>(controller, 0x1B60) || !getMember<void *>(controller, 0x2C00)))
+	if (getMember<uint32_t>(controller, fbcLayout->pipe) != 0xFFFF &&
+		(!callbackIGFX->fbcReady(controller) || controller->isInactive() || !getMember<void *>(controller, fbcLayout->timer) || !getMember<void *>(controller, fbcLayout->slots)))
 		return;
 	callbackIGFX->orgFBCTimerFired(controller);
 }
@@ -1205,16 +1223,16 @@ void IGFX::wrapUpdateFBC(void *framebuffer, uint32_t event) {
 		return;
 	// Events 1 and 4 can arm the transaction timer. Other events may cancel
 	// it when a transition is pending. Preserve native idle cleanup otherwise.
-	if ((event == 1 || event == 4) && (!callbackIGFX->fbcReady(controller) || static_cast<IOService *>(controller)->isInactive() || !getMember<uint8_t>(controller, 0x38A0)))
+	if ((event == 1 || event == 4) && (!callbackIGFX->fbcReady(controller) || static_cast<IOService *>(controller)->isInactive() || !getMember<uint8_t>(controller, fbcLayout->feature)))
 		return;
-	if ((event == 1 || event == 4 || getMember<uint8_t>(controller, 0x1B68) == 1) && !getMember<void *>(controller, 0x1B60))
+	if ((event == 1 || event == 4 || getMember<uint8_t>(controller, fbcLayout->armed) == 1) && !getMember<void *>(controller, fbcLayout->timer))
 		return;
 	if (callbackIGFX->lifecycle && (event == 1 || event == 4)) {
-		auto slots = getMember<void **>(controller, 0x2C00);
+		auto slots = getMember<void **>(controller, fbcLayout->slots);
 		if (!slots || slots[0] != framebuffer)
 			return;
-		if (!getMember<uint8_t>(controller, 0x1B68)) {
-			__atomic_store_n(&callbackIGFX->armedTimer, getMember<void *>(controller, 0x1B60), __ATOMIC_RELEASE);
+		if (!getMember<uint8_t>(controller, fbcLayout->armed)) {
+			__atomic_store_n(&callbackIGFX->armedTimer, getMember<void *>(controller, fbcLayout->timer), __ATOMIC_RELEASE);
 			__atomic_store_n(&callbackIGFX->timerEpoch, epoch, __ATOMIC_RELEASE);
 		}
 	}
@@ -1307,7 +1325,8 @@ bool IGFX::processKext(KernelPatcher &patcher, size_t index, mach_vm_address_t a
 		}
 		
 		if (guardFBCTimer && getRealFramebuffer(index) == &kextIntelCFLFb) {
-			if (matchesFBCTimerLayout(address, size)) {
+			fbcLayout = findFBCTimerLayout(address, size);
+			if (fbcLayout) {
 				KernelPatcher::RouteRequest route("__ZN21AppleIntelFramebuffer9UpdateFBCEj", wrapUpdateFBC, orgUpdateFBC);
 				if (patcher.routeMultiple(index, &route, 1, address, size)) {
 					KernelPatcher::RouteRequest fired("__ZN31AppleIntelFramebufferController26TransactionCountTimerFiredEv",
