@@ -161,7 +161,7 @@ From a checkout:
 | `igfxhswpf=1` 	  | N/A 	| Force panel fitter modeset on Haswell when the display is garbled on startup 	|
 | `igfxfcmsfbs=` 	  | `complete-modeset-framebuffers` property on IGPU 	| Specify indices of connectors for which complete modeset must be enforced. Each index is a byte in a 64-bit word; for example, value `0x010203` specifies connectors 1, 2, 3. If a connector is not in the list, the driver's logic is used to determine whether complete modeset is needed. Pass `-1` to disable.  	|
 | `igfxframe=frame` | `AAPL,ig-platform-id` or `AAPL,snb-platform-id` property on IGPU 	| Inject a dedicated framebuffer identifier into IGPU (only for TESTING purposes) 	|
-| `igfxfw=1` | `igfxfw` property on IGPU | Let the GuC firmware of Intel schedule the GPU (macOS 15.8.2). An experiment, tested on one Comet Lake laptop, without a measured gain. |
+| `igfxfw=1` | `igfxfw` property on IGPU | Let the GuC firmware of Intel schedule the GPU (macOS 15.8.2). An experiment, tested on one Comet Lake laptop, without a measured gain. Also on with macOS 13.7.7, 14.8.10 and 26.7.5, whose drivers were only compared with 15.8.2: **never booted there**, a hang or panic is possible. |
 | `igfxfw=2` 		    | `igfxfw` property on IGPU 	| Force loading of Apple GuC firmware 	|
 | `igfxgl=1` 		    | `disable-metal` 	| Disable Metal support on Intel 	|
 | `igfxmetal=1` 	  | `enable-metal` 	| Force enable Metal support on Intel for offline rendering 	|

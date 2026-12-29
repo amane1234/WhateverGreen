@@ -33,7 +33,7 @@ dmc|y|Load the DMC firmware for DC5/DC6 (needs the firmware file)
 dc6|y|dc6config=1: leave DC6 to the hardware
 s4|n|Fix for a black screen after hibernation (-igfxs4cycle)
 fixed|y|Fixed CDCLK 337, 450 or 540 instead of the dynamic one
-guc|l|Scheduling by the GuC firmware of Intel, an experiment without a known gain (igfxfw=1, macOS 15.8.2, not on master)
+guc|l|Scheduling by the GuC firmware of Intel, an experiment without a known gain (igfxfw=1, macOS 15.8.2; 13, 14 and 26 never booted, not on master)
 rpsboost|n|The boosts of igfxrpsc=7 on macOS 13, 14 and 26, on 15 they are on without it. May panic (-igfxrpsboost, not on master)
 lifecycle|n|Check and restart FBC after every wake, for glitches after sleep (macOS 15.8.2 CFL driver only, -igfxpmlifecycle)
 dynfbc|l|Dynamic FBC, turns on fbc and the FBC timer guard too. Has panicked in earlier testing (-igfxdynfbc)'
@@ -282,7 +282,7 @@ warnings() { # all boot-args of the result
     warn "-igfxrpsboost: not booted on macOS 13, 14 or 26. A panic is possible, keep an EFI without it."
   fi
   if has guc; then
-    warn "igfxfw=1 is an experiment, tested on one Comet Lake laptop. It needs the accelerator driver of macOS 15.8.2."
+    warn "igfxfw=1 is an experiment, tested on one Comet Lake laptop. It needs the accelerator driver of macOS 15.8.2, or that of 13.7.7, 14.8.10 or 26.7.5, which were never booted."
   fi
   if has rpe && ! has governor && [ "$BRANCH" = master ]; then
     warn "The efficient frequency (rpe) does nothing without governor."
