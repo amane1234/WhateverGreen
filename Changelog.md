@@ -1,6 +1,8 @@
  WhateverGreen Changelog
 =======================
 #### v1.7.1
+- Fixed `igfxfw=1` hanging the GPU on macOS 10.15 to 14 and 26: Apple's reference scheduler was selected there without the GuC patches. 10.15 to 12 use the host scheduler now (not tested on those versions)
+- `igfxfw=1` on macOS 13.7.7, 14.8.10 and 26.7.5 too. Their accelerator drivers were compared with 15.8.2, any other build keeps the host scheduler. Not booted on those versions, a hang or panic is possible
 - Added `-igfxdither6` / `enable-dither-6bpc` (off by default, not tested on hardware): an internal panel with 6 bits per color is dithered to 6 bpc as Linux i915 does, instead of the 8 bpc of Apple's framebuffer
 - `igfxrpsc=7`: work that arrives while the GPU is being parked no longer waits for the next submission, the first request after a pause is no longer the minimum, a request of Apple's driver that overwrites a newer one is replaced, and a CPU near its temperature limit keeps the middle ceiling instead of returning the clock to Apple (not tested on hardware)
 - `igfxfw=1`: the replay after a GPU hang no longer submits an older ring tail after a newer one (not tested on hardware)

@@ -136,6 +136,7 @@ Off by default, not tested on hardware. A UHD 620 has one slice and three subsli
 
 Off by default. An experiment, tested on one Comet Lake laptop with macOS 15.8.2; no gain in speed or battery life has been measured. The GuC firmware 9.39 of Intel schedules the work of the GPU instead of the driver. WhateverGreen adds what Linux i915 4.19 does around that firmware and Apple's reference scheduler does not: the reset before a load, the scheduling policies, the messages for sleep and wake, the recovery from a GPU hang and the power notification that the clock requests ride on.
 
+* macOS 13.7.7 (22H722), 14.8.10 (23J643) and 26.7.5 (25G450) use it too. Their drivers were compared with 15.8.2 statically (symbols, byte patterns, structure offsets, scheduler vtable) and **were never booted**. Any other build of the accelerator driver, or macOS 10.15 to 12, keeps the host scheduler.
 * RC6, power gating and the GPU clock stay with the driver, as in Linux 4.19, so `igfxpwr=1024`, `262144`, `1048576` and `igfxrpsc=6` or `7` work with it. That is different with `igfxfw=2` (Apple GuC).
 * After a hang GuC resets the hung engine, and a second hang within 60 s or a refusal resets the whole GPU. Unfinished work is submitted again, except where newer work of the same context already covers it.
 * Debug builds write a snapshot of GuC to `/var/log/weg-guc.txt` every 10 s and wake the GPU for it. Measure power with a Release build.

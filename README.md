@@ -83,7 +83,7 @@ device property는 IGPU 디바이스에 넣습니다. 켜고 끄는 항목(`enab
 | `-igfxdbeo` | `enable-dbuf-early-optimizer` | DBUF 수정 (Ice Lake 이상) |
 | `-igfxhdmidivs` | `enable-hdmi-dividers-fix` | 고픽셀클럭 HDMI 연결 루프 수정 |
 | `-igfxlspcon` | `enable-lspcon-support` | LSPCON 지원 |
-| `igfxfw=1` | `igfxfw` (숫자 1) | Intel 범용 GuC 펌웨어가 GPU 작업을 배분 (macOS 15.8.2). 실험용이고 노트북 한 대에서만 확인. 속도나 배터리 이득은 측정되지 않음. Debug 빌드는 10초마다 GPU를 깨워 `/var/log/weg-guc.txt`에 기록하므로 전력은 Release 빌드로 재세요 |
+| `igfxfw=1` | `igfxfw` (숫자 1) | Intel 범용 GuC 펌웨어가 GPU 작업을 배분 (macOS 15.8.2). 13.7.7 (22H722), 14.8.10 (23J643), 26.7.5 (25G450)에서도 켜지지만 드라이버 분석으로만 확인했고 **그 버전들에서는 부팅해 보지 않았습니다**(멈춤이나 커널 패닉이 날 수 있음). 이 셋은 가속기 드라이버가 정확히 그 빌드가 아니면 원래 스케줄러를 씁니다. 실험용이고 노트북 한 대에서만 확인. 속도나 배터리 이득은 측정되지 않음. Debug 빌드는 10초마다 GPU를 깨워 `/var/log/weg-guc.txt`에 기록하므로 전력은 Release 빌드로 재세요 |
 | `igfxfw=2` | `igfxfw` (숫자 2) | Apple GuC 펌웨어 강제 로드 |
 | `-igfxdmc` | `enable-dmc-load` (값이 0이 아니면 켬), 파일 경로는 `dmc-firmware-path`(문자열) | **꺼져 있습니다.** DMC 펌웨어(DC5/DC6를 실행하는 칩 내부 펌웨어)가 없을 때 파일에서 올립니다. `Manual/IntelPowerExperiments.md`의 DMC firmware 항목 참고 |
 | `dc6config=0`~`3` (Apple의 boot-arg) | `dc6config` (4바이트 Data, 예: `<00000000>`) | Apple 프레임버퍼가 읽는 DC6 설정. 기본값이 3이라 `3`을 주면 달라지는 것이 없습니다. boot-arg가 있으면 boot-arg가 우선하고, 3보다 큰 값은 Apple 코드가 3으로 바꿉니다. 값별 동작은 `Manual/IntelPowerExperiments.md`의 dc6config 항목에 있습니다(macOS 15.8.2의 KBL 프레임버퍼를 읽어 추정한 것). |

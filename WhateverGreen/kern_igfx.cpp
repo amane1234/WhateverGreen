@@ -231,6 +231,14 @@ void IGFX::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 				WIOKit::getOSDataValue<int32_t>(info->videoBuiltin, "igfxfw", fwLoadMode);
 			if (fwLoadMode == FW_AUTO)
 				fwLoadMode = info->firmwareVendor == DeviceInfo::FirmwareVendor::Apple ? FW_APPLE : FW_DISABLE;
+			// Elsewhere the reference scheduler would be selected without the GuC patches, which hangs the GPU.
+			// The drivers of 13, 14 and 26 were only compared with 15.8.2, never booted
+			const auto version = getKernelVersion();
+			if (fwLoadMode == FW_GENERIC && version > KernelVersion::Mojave &&
+				(version < KernelVersion::Ventura || version > KernelVersion::Tahoe)) {
+				SYSLOG("igfx", "igfxfw=1 is not supported on this macOS, the host scheduler is used");
+				fwLoadMode = FW_DISABLE;
+			}
 		} else {
 			fwLoadMode = FW_APPLE; /* Do nothing, GuC is either unsupported due to low OS or Apple */
 		}
@@ -453,12 +461,8 @@ int IGFX::wrapParseBootArgn(const char *arg, void *value, int length) {
 	return result;
 }
 
-// The two object offsets below are private to the CFL driver in build 24H232.
-static bool matchesFBCTimerLayout(mach_vm_address_t address, size_t size) {
-	static constexpr uint8_t uuid[] = {
-		0x6A, 0x12, 0x9C, 0x83, 0x8F, 0xE9, 0x34, 0xFD,
-		0x92, 0x47, 0x7C, 0x48, 0x88, 0xAA, 0xEB, 0x31
-	};
+// Whether the kext loaded at address is the build with this LC_UUID
+static bool matchesUUID(mach_vm_address_t address, size_t size, const uint8_t (&uuid)[16]) {
 	if (!address || size < sizeof(mach_header_64))
 		return false;
 	auto *header = reinterpret_cast<const mach_header_64 *>(address);
@@ -477,6 +481,15 @@ static bool matchesFBCTimerLayout(mach_vm_address_t address, size_t size) {
 		remaining -= cmd->cmdsize;
 	}
 	return false;
+}
+
+// The two object offsets below are private to the CFL driver in build 24H232.
+static bool matchesFBCTimerLayout(mach_vm_address_t address, size_t size) {
+	static constexpr uint8_t uuid[16] = {
+		0x6A, 0x12, 0x9C, 0x83, 0x8F, 0xE9, 0x34, 0xFD,
+		0x92, 0x47, 0x7C, 0x48, 0x88, 0xAA, 0xEB, 0x31
+	};
+	return matchesUUID(address, size, uuid);
 }
 
 bool IGFX::installLifecycle(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) {
@@ -1257,8 +1270,8 @@ bool IGFX::processKext(KernelPatcher &patcher, size_t index, mach_vm_address_t a
 			KernelPatcher::RouteRequest request("__ZN16IntelAccelerator5startEP9IOService", wrapAcceleratorStart, orgAcceleratorStart);
 			patcher.routeMultiple(index, &request, 1, address, size);
 
-			// Sequoia: an experiment, only the offsets of 24H232 are known
-			if (fwLoadMode == FW_GENERIC && (getKernelVersion() <= KernelVersion::Mojave || getKernelVersion() == KernelVersion::Sequoia))
+			// From Ventura on an experiment with the offsets of 24H232, see loadIGScheduler4Patches
+			if (fwLoadMode == FW_GENERIC)
 				if (!loadIGScheduler4Patches(patcher, index, address, size)) {
 					// Selecting the reference scheduler without these hangs the GPU
 					SYSLOG("igfx", "GuC is not used, the host scheduler is");
@@ -2418,7 +2431,7 @@ bool IGFX::wrapLoadGuCBinary(void *that, bool flag) {
 		   callbackIGFX->fwLoadMode, BaseDeviceInfo::get().cpuGeneration);
 
 	// i915 resets GuC before every load, Apple never does. ForceWake is held until GuC is set up, as i915 does.
-	// SafeForceWake is solved on Sequoia only, as the offsets are
+	// SafeForceWake is solved past Mojave only, as the offsets are
 	auto forceWake = reinterpret_cast<void (*)(void *, bool, uint32_t)>(callbackIGFX->orgSafeForceWake);
 	void *accelerator = nullptr;
 	uint8_t *mmio = nullptr;
@@ -3301,7 +3314,7 @@ void IGFX::wrapSystemWillSleep(IOService *that) {
 		gucNotify.time = 0;
 		__atomic_store_n(&gucNotify.pending, 0, __ATOMIC_RELEASE);
 	}
-	// The ADS is only there on Sequoia
+	// The ADS is only there past Mojave
 	if (!gucPower.ads || !gucPower.finishAllStamps)
 		return;
 	auto guc = getMember<void *>(that, 0x478);
@@ -3321,16 +3334,16 @@ void IGFX::wrapSystemDidWake(IOService *that) {
 #endif
 
 	// This is IGHardwareGuC class instance.
-	// 0x478 on 24H232, 0x260 up to Mojave
-	const bool sequoia = getKernelVersion() >= KernelVersion::Sequoia;
-	auto &GuC = (reinterpret_cast<OSObject **>(that))[sequoia ? 143 : 76];
+	// 0x478 from Ventura on, 0x260 up to Mojave
+	const bool recent = getKernelVersion() >= KernelVersion::Ventura;
+	auto &GuC = (reinterpret_cast<OSObject **>(that))[recent ? 143 : 76];
 	DBGLOG("igfx", "reloading firmware on wake discovered IGHardwareGuC %d", GuC != nullptr);
 	if (GuC) {
 		GuC->release();
 		GuC = nullptr;
 	}
 
-	if (sequoia) {
+	if (recent) {
 		// Too early to load: IntelAccelerator::setPowerState calls this before startGraphicsEngine, which sets
 		// up ForceWake, ring mode and status pages and then calls IGScheduler::initFirmware, as on boot. Forget
 		// that the firmware was loaded, so that it loads it there
@@ -3507,6 +3520,23 @@ uint64_t IGFX::wrapIgBufferGetGpuVirtualAddress(void *that) {
 }
 
 bool IGFX::loadIGScheduler4Patches(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) {
+	// The offsets and patterns are those of 24H232. Past Mojave they were compared with the accelerator of these
+	// builds only: 13.7.7 (22H722), 14.8.10 (23J643) and 26.7.5 (25G450). Sequoia is taken as it is
+	if (getKernelVersion() > KernelVersion::Mojave && getKernelVersion() != KernelVersion::Sequoia) {
+		static constexpr uint8_t builds[][16] {
+			{0x6E, 0xD5, 0x0B, 0x59, 0x18, 0xE1, 0x3A, 0xF4, 0xB5, 0x85, 0x0D, 0xE7, 0x01, 0xFD, 0x9E, 0xED},
+			{0x7B, 0xB0, 0x4F, 0x0E, 0x4A, 0xFA, 0x35, 0xC1, 0xA5, 0x4C, 0x82, 0xD9, 0x70, 0x8C, 0x4F, 0x67},
+			{0xE7, 0x83, 0x35, 0xCA, 0xCF, 0xEA, 0x31, 0x46, 0xB7, 0x45, 0x9D, 0xDD, 0xAB, 0x17, 0x58, 0xF0}
+		};
+		bool known = false;
+		for (auto &uuid : builds)
+			known = known || matchesUUID(address, size, uuid);
+		if (!known) {
+			SYSLOG("igfx", "igfxfw=1 does not know this build of the accelerator driver");
+			return false;
+		}
+	}
+
 	gKmGen9GuCBinary = patcher.solveSymbol<uint8_t *>(index, "__ZL17__KmGen9GuCBinary", address, size);
 	if (gKmGen9GuCBinary) {
 		DBGLOG("igfx", "obtained __KmGen9GuCBinary");
@@ -3556,13 +3586,16 @@ bool IGFX::loadIGScheduler4Patches(KernelPatcher &patcher, size_t index, mach_vm
 						return false;
 					}
 
-					if (getKernelVersion() != KernelVersion::Sequoia)
+					if (getKernelVersion() <= KernelVersion::Mojave)
 						return true;
 
 #ifdef DEBUG
-					// Without this there are no snapshots, GuC is used all the same
-					orgGetVirtualAddress = patcher.solveSymbol(index, "__ZNK20IGSharedMappedBuffer17getVirtualAddressEv", address, size);
-					patcher.clearError();
+					// Without this there are no snapshots, GuC is used all the same. The probe reads many more
+					// offsets of 24H232, so it runs on Sequoia only
+					if (getKernelVersion() == KernelVersion::Sequoia) {
+						orgGetVirtualAddress = patcher.solveSymbol(index, "__ZNK20IGSharedMappedBuffer17getVirtualAddressEv", address, size);
+						patcher.clearError();
+					}
 #endif
 
 					// Without it GuC does not survive sleep, and the i915 steps below cannot be done
@@ -3650,7 +3683,12 @@ bool IGFX::loadIGScheduler4Patches(KernelPatcher &patcher, size_t index, mach_vm
 					// The work queue item header lacks WQ_NO_WCFLUSH_WAIT, which i915 always sets for this firmware
 					static const uint8_t wqFind[] {0x81, 0xC9, 0x03, 0x00, 0x03, 0x00};
 					static const uint8_t wqRepl[] {0x81, 0xC9, 0x03, 0x00, 0x03, 0x08};
-					KernelPatcher::LookupPatch wqPatch {currentGraphics, wqFind, wqRepl, sizeof(wqFind), 1};
+					// Ventura's compiler adds the header into edx instead of or'ing it into ecx, the item is cleared first
+					static const uint8_t wqFindVentura[] {0x81, 0xC2, 0x03, 0x00, 0x03, 0x00};
+					static const uint8_t wqReplVentura[] {0x81, 0xC2, 0x03, 0x00, 0x03, 0x08};
+					const bool isVentura = getKernelVersion() == KernelVersion::Ventura;
+					KernelPatcher::LookupPatch wqPatch {currentGraphics, isVentura ? wqFindVentura : wqFind,
+						isVentura ? wqReplVentura : wqRepl, sizeof(wqFind), 1};
 					patcher.applyLookupPatch(&wqPatch, reinterpret_cast<uint8_t *>(address), size);
 					if (patcher.getError() != KernelPatcher::Error::NoError) {
 						SYSLOG("igfx", "failed to patch the GuC work item header");
