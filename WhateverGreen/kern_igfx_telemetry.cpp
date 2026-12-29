@@ -219,10 +219,10 @@ void IGFX::RPSControlPatch::publishTelemetry(const Event &event) {
 	}
 	// What Apple's framebuffer asked for: a count per request in bits 1:0 of DC_STATE_EN (0 none, 1 DC5, 2 DC6)
 	char writes[80];
-	const uint32_t last = __atomic_load_n(&dcAppleLast, __ATOMIC_RELAXED);
+	const uint32_t last = __atomic_load_n(&displayFilters.dcAppleLast, __ATOMIC_RELAXED);
 	snprintf(writes, sizeof(writes), "none:%u dc5:%u dc6:%u other:%u last 0x%x",
-		__atomic_load_n(&dcApple[0], __ATOMIC_RELAXED), __atomic_load_n(&dcApple[1], __ATOMIC_RELAXED),
-		__atomic_load_n(&dcApple[2], __ATOMIC_RELAXED), __atomic_load_n(&dcApple[3], __ATOMIC_RELAXED), last == UINT32_MAX ? 0U : last);
+		__atomic_load_n(&displayFilters.dcApple[0], __ATOMIC_RELAXED), __atomic_load_n(&displayFilters.dcApple[1], __ATOMIC_RELAXED),
+		__atomic_load_n(&displayFilters.dcApple[2], __ATOMIC_RELAXED), __atomic_load_n(&displayFilters.dcApple[3], __ATOMIC_RELAXED), last == UINT32_MAX ? 0U : last);
 	publish("weg-dc-apple-writes", writes);
 	char wells[200];
 	uint32_t now4[4], allowed4[4];
@@ -264,10 +264,10 @@ void IGFX::RPSControlPatch::publishTelemetry(const Event &event) {
 		publish("weg-pwr-well-dc-allowed", wells);
 	}
 	char mailbox[96];
-	snprintf(mailbox, sizeof(mailbox), "off:%u on:%u other:%u", __atomic_load_n(&dc6Mailbox[0], __ATOMIC_RELAXED),
-		__atomic_load_n(&dc6Mailbox[1], __ATOMIC_RELAXED), __atomic_load_n(&dc6Mailbox[2], __ATOMIC_RELAXED));
+	snprintf(mailbox, sizeof(mailbox), "off:%u on:%u other:%u", __atomic_load_n(&pcodeClient.dc6Mailbox[0], __ATOMIC_RELAXED),
+		__atomic_load_n(&pcodeClient.dc6Mailbox[1], __ATOMIC_RELAXED), __atomic_load_n(&pcodeClient.dc6Mailbox[2], __ATOMIC_RELAXED));
 	publish("weg-dc6-mailbox-writes", mailbox);
-	snprintf(mailbox, sizeof(mailbox), "0x%llx", __atomic_load_n(&pcodeSeen, __ATOMIC_RELAXED));
+	snprintf(mailbox, sizeof(mailbox), "0x%llx", __atomic_load_n(&pcodeClient.pcodeSeen, __ATOMIC_RELAXED));
 	publish("weg-pcode-commands", mailbox);
 	if (callbackIGFX->lifecycle) {
 		publish("weg-gpu-ready-generation", static_cast<uint32_t>(callbackIGFX->token() >> 3));

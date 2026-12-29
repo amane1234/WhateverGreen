@@ -75,7 +75,7 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 		}
 		if (rpsc == 7) {
 			// Apple's GuC firmware manages the frequency itself
-			linuxIrq = callbackIGFX->fwLoadMode != FW_APPLE;
+			interruptRPS.linuxIrq = callbackIGFX->fwLoadMode != FW_APPLE;
 			rpsc = 6;
 		}
 		enabled = rpsc > 0 && available;
@@ -128,26 +128,26 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 	observe = ObservationBuild && (callbackIGFX->powerOptions & (Diagnose | RequestDynamicFBC)) != 0;
 	frequencyProfile = observe && checkKernelArgument("-igfxfreqprofile");
 	diagnostics = observe || (callbackIGFX->powerOptions & RespectEPP);
-	chickenDCPR.value.apply = available && (callbackIGFX->powerOptions & SetChickenDCPR) != 0;
-	rc6Latency.value.apply = available && (callbackIGFX->powerOptions & SetRC6EntryLatency) != 0;
-	chickenDCPR.active = chickenDCPR.value.apply || (observe && available);
-	rc6Latency.active = rc6Latency.value.apply || (observe && available);
-	const bool workarounds = chickenDCPR.active || rc6Latency.active;
+	gtPower.chickenDCPR.value.apply = available && (callbackIGFX->powerOptions & SetChickenDCPR) != 0;
+	gtPower.rc6Latency.value.apply = available && (callbackIGFX->powerOptions & SetRC6EntryLatency) != 0;
+	gtPower.chickenDCPR.active = gtPower.chickenDCPR.value.apply || (observe && available);
+	gtPower.rc6Latency.active = gtPower.rc6Latency.value.apply || (observe && available);
+	const bool workarounds = gtPower.chickenDCPR.active || gtPower.rc6Latency.active;
 	// More i915 defaults. The RC6 and RPS registers belong to the GuC firmware when Apple's is loaded, as with gating
 	const uint32_t defaults = available ? callbackIGFX->powerOptions : 0;
 	const bool hostDriver = callbackIGFX->fwLoadMode != FW_APPLE;
-	rc6Defaults.set.apply = hostDriver && (defaults & ConfigureRC6);
-	rpsDefaults.set.apply = hostDriver && (defaults & ConfigureRPS);
-	tlbDefaults.set.apply = (defaults & RaiseTLB) != 0;
-	rc6Defaults.active = rc6Defaults.set.apply || (observe && available);
-	rpsDefaults.active = rpsDefaults.set.apply || (observe && available);
-	tlbDefaults.active = tlbDefaults.set.apply || (observe && available);
-	ringTable = (defaults & ProgramRing) != 0;
-	efficient = mode == 6 && (defaults & EfficientRatio);
-	ipc = (defaults & EnableIPC) != 0;
-	if (workarounds || gtDefaults()) {
-		nanoseconds_to_absolutetime(500ULL * 1000 * 1000, &workaroundRetry);
-		nanoseconds_to_absolutetime(10000ULL * 1000 * 1000, &workaroundRecheck);
+	gtPower.rc6Defaults.set.apply = hostDriver && (defaults & ConfigureRC6);
+	gtPower.rpsDefaults.set.apply = hostDriver && (defaults & ConfigureRPS);
+	gtPower.tlbDefaults.set.apply = (defaults & RaiseTLB) != 0;
+	gtPower.rc6Defaults.active = gtPower.rc6Defaults.set.apply || (observe && available);
+	gtPower.rpsDefaults.active = gtPower.rpsDefaults.set.apply || (observe && available);
+	gtPower.tlbDefaults.active = gtPower.tlbDefaults.set.apply || (observe && available);
+	pcodeClient.ringTable = (defaults & ProgramRing) != 0;
+	pcodeClient.efficient = mode == 6 && (defaults & EfficientRatio);
+	pcodeClient.ipc = (defaults & EnableIPC) != 0;
+	if (workarounds || gtPower.gtDefaults()) {
+		nanoseconds_to_absolutetime(500ULL * 1000 * 1000, &gtPower.workaroundRetry);
+		nanoseconds_to_absolutetime(10000ULL * 1000 * 1000, &gtPower.workaroundRecheck);
 	}
 	if (diagnostics) {
 		nanoseconds_to_absolutetime(5000000000ULL, &telemetryInterval);
@@ -162,41 +162,41 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 		}
 	}
 	// igfxpwr=16/32/64 filter the framebuffer's own PSR and DC state writes, so they need the write hook
-	displayPolicy = (callbackIGFX->powerOptions & (DisablePSR | ReportPSR | LimitDC5 | DisableDC | ReportSAGV | ReportLink | ManageSAGV | ForceSAGV)) != 0 || observe ||
-		ringTable || efficient || ipc;
-	sagv = available && (callbackIGFX->powerOptions & (ManageSAGV | ForceSAGV)) != 0;
+	displayFilters.displayPolicy = (callbackIGFX->powerOptions & (DisablePSR | ReportPSR | LimitDC5 | DisableDC | ReportSAGV | ReportLink | ManageSAGV | ForceSAGV)) != 0 || observe ||
+		pcodeClient.ringTable || pcodeClient.efficient || pcodeClient.ipc;
+	pcodeClient.sagv = available && (callbackIGFX->powerOptions & (ManageSAGV | ForceSAGV)) != 0;
 	dpst = available && DisplayPowerSaving::requestedLevel(info) != 0;
-	gating = available && (callbackIGFX->powerOptions & PowerGating) != 0 && callbackIGFX->fwLoadMode != FW_APPLE;
+	gtPower.gating = available && (callbackIGFX->powerOptions & PowerGating) != 0 && callbackIGFX->fwLoadMode != FW_APPLE;
 	{
 		auto cpu = BaseDeviceInfo::get().cpuGeneration;
-		dmc = available && info->videoBuiltin && (cpu == CPUInfo::CpuGeneration::KabyLake || cpu == CPUInfo::CpuGeneration::CoffeeLake ||
+		dmcLoader.dmc = available && info->videoBuiltin && (cpu == CPUInfo::CpuGeneration::KabyLake || cpu == CPUInfo::CpuGeneration::CoffeeLake ||
 			cpu == CPUInfo::CpuGeneration::CometLake) && (checkKernelArgument("-igfxdmc") || propertyOn(info->videoBuiltin, "enable-dmc-load"));
-		if (dmc) {
-			strlcpy(dmcPath, "/Library/Application Support/WhateverGreen/kbl_dmc_ver1_04.bin", sizeof(dmcPath));
+		if (dmcLoader.dmc) {
+			strlcpy(dmcLoader.dmcPath, "/Library/Application Support/WhateverGreen/kbl_dmc_ver1_04.bin", sizeof(dmcLoader.dmcPath));
 			auto prop = info->videoBuiltin->getProperty("dmc-firmware-path");
 			if (auto str = OSDynamicCast(OSString, prop)) {
-				strlcpy(dmcPath, str->getCStringNoCopy(), sizeof(dmcPath));
+				strlcpy(dmcLoader.dmcPath, str->getCStringNoCopy(), sizeof(dmcLoader.dmcPath));
 			} else if (auto data = OSDynamicCast(OSData, prop)) {
-				if (data->getLength() > 1 && data->getLength() < sizeof(dmcPath)) {
-					memcpy(dmcPath, data->getBytesNoCopy(), data->getLength());
-					dmcPath[data->getLength()] = '\0';
+				if (data->getLength() > 1 && data->getLength() < sizeof(dmcLoader.dmcPath)) {
+					memcpy(dmcLoader.dmcPath, data->getBytesNoCopy(), data->getLength());
+					dmcLoader.dmcPath[data->getLength()] = '\0';
 				}
 			}
-			SYSLOG(log, "DMC firmware loading is on, the firmware file is %s", dmcPath);
+			SYSLOG(log, "DMC firmware loading is on, the firmware file is %s", dmcLoader.dmcPath);
 		}
 	}
-	if (rc6Fix || diagnostics || mode >= 3 || workarounds || gating || sagv || dmc || linuxDefaults()) {
+	if (rc6Fix || diagnostics || mode >= 3 || workarounds || gtPower.gating || pcodeClient.sagv || dmcLoader.dmc || linuxDefaults()) {
 		lastWake = reinterpret_cast<const uint64_t *>(patcher.solveSymbol(KernelPatcher::KernelID, "_gIOLastWakeAbsTime"));
 		if (!lastWake)
 			patcher.clearError();
 	}
 	// Only what was asked for is worth a message, not a default
 	const uint32_t requested = callbackIGFX->powerOptions & callbackIGFX->powerRequested;
-	if ((requested & PowerGating) && !gating)
+	if ((requested & PowerGating) && !gtPower.gating)
 		SYSLOG(log, "igfxpwr=1024 is ignored: it needs the host driver (no Apple GuC, igfxfw=2) on a supported GPU");
 	if (available && (requested & (ConfigureRC6 | ConfigureRPS)) && !hostDriver)
 		SYSLOG(log, "igfxpwr=262144 and 1048576 are ignored: they need the host driver (no Apple GuC, igfxfw=2)");
-	if (available && (requested & EfficientRatio) && !efficient)
+	if (available && (requested & EfficientRatio) && !pcodeClient.efficient)
 		SYSLOG(log, "igfxpwr=4194304 is ignored: it needs igfxrpsc=6");
 	if (rc6Fix || diagnostics) {
 		enabled = true;
@@ -205,12 +205,12 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 		else
 			rc6CheckInterval = telemetryInterval;
 	}
-	if (displayPolicy)
+	if (displayFilters.displayPolicy)
 		enabled = true;
 	// Only ever set here, as on master: without -igfxrc6fix or an igfxpwr display policy nothing changes
-	if (rc6Fix || displayPolicy || mode >= 3 || gating || sagv || dmc || workarounds || linuxDefaults())
+	if (rc6Fix || displayFilters.displayPolicy || mode >= 3 || gtPower.gating || pcodeClient.sagv || dmcLoader.dmc || workarounds || linuxDefaults())
 		requiresMMIORegistersWriteAccess = true;
-	if (gating || sagv || dmc || workarounds || linuxDefaults())
+	if (gtPower.gating || pcodeClient.sagv || dmcLoader.dmc || workarounds || linuxDefaults())
 		enabled = true;
 
 	// Submissions closer together than this mean the GPU is under sustained load
@@ -227,7 +227,7 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 	}
 
 	if (enabled) {
-		if ((mode >= 3 || gtFloorCap || rc6Fix || diagnostics || displayPolicy || gating || sagv || dmc || workarounds || linuxDefaults()) && info->videoBuiltin && !igpu) {
+		if ((mode >= 3 || gtFloorCap || rc6Fix || diagnostics || displayFilters.displayPolicy || gtPower.gating || pcodeClient.sagv || dmcLoader.dmc || workarounds || linuxDefaults()) && info->videoBuiltin && !igpu) {
 			igpu = info->videoBuiltin;
 			igpu->retain();
 		}
@@ -247,9 +247,9 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 			publish("weg-sagv-report", "waiting for a SAGV control write of the framebuffer");
 		if (callbackIGFX->powerOptions & ReportLink)
 			publish("weg-link-report", "waiting for the eDP DDI buffer enable");
-		if (gating)
+		if (gtPower.gating)
 			publish("weg-power-gating", "see the system log: igfx_pm power gating");
-		if (sagv)
+		if (pcodeClient.sagv)
 			publish("weg-sagv-state", "waiting for a GPU notification");
 		if (callbackIGFX->powerOptions & DisableDC)
 			publish("weg-power-dc-policy", "DC5/DC6 disabled");
@@ -285,17 +285,17 @@ void IGFX::RPSControlPatch::deinit() {
 		IOSimpleLockFree(logLock);
 		logLock = nullptr;
 	}
-	if (dmcCall) {
+	if (dmcLoader.dmcCall) {
 		// The notification no longer runs (rc6Sampler is closed above is not enough: wait for the reader itself)
-		while (__atomic_load_n(&dmcFile, __ATOMIC_ACQUIRE) == 1)
+		while (__atomic_load_n(&dmcLoader.dmcFile, __ATOMIC_ACQUIRE) == 1)
 			IOSleep(1);
-		while (!thread_call_free(static_cast<thread_call_t>(dmcCall)))
+		while (!thread_call_free(static_cast<thread_call_t>(dmcLoader.dmcCall)))
 			IOSleep(1);
-		dmcCall = nullptr;
+		dmcLoader.dmcCall = nullptr;
 	}
-	if (dmcImage) {
-		Buffer::deleter(dmcImage);
-		dmcImage = nullptr;
+	if (dmcLoader.dmcImage) {
+		Buffer::deleter(dmcLoader.dmcImage);
+		dmcLoader.dmcImage = nullptr;
 	}
 	if (acNotifier) {
 		acNotifier->remove();
@@ -338,15 +338,15 @@ void IGFX::RPSControlPatch::processFramebufferKext(KernelPatcher &patcher, size_
 			rc6Fix = observe = frequencyProfile = diagnostics = false;
 		}
 	}
-	if (dmc && !dmcCall) {
-		dmcCall = thread_call_allocate(readDMC, this);
-		if (!dmcCall) {
+	if (dmcLoader.dmc && !dmcLoader.dmcCall) {
+		dmcLoader.dmcCall = thread_call_allocate(DMCLoader::readDMC, &dmcLoader);
+		if (!dmcLoader.dmcCall) {
 			SYSLOG(log, "DMC firmware: no worker for reading the file, the load is off");
-			dmc = false;
+			dmcLoader.dmc = false;
 		}
 	}
 	// The power gating report, the SAGV management, the DMC firmware load and the workaround bits ride on the same notification
-	if (mode != 0 || rc6Fix || diagnostics || gating || sagv || dmc || chickenDCPR.active || rc6Latency.active || linuxDefaults()) {
+	if (mode != 0 || rc6Fix || diagnostics || gtPower.gating || pcodeClient.sagv || dmcLoader.dmc || gtPower.chickenDCPR.active || gtPower.rc6Latency.active || linuxDefaults()) {
 		KernelPatcher::RouteRequest routeRequest = {
 			"__ZL15pmNotifyWrapperjjPyPj",
 			wrapPmNotifyWrapper,
@@ -357,11 +357,11 @@ void IGFX::RPSControlPatch::processFramebufferKext(KernelPatcher &patcher, size_
 			SYSLOG(log, "Failed to route pmNotifyWrapper.");
 			patcher.clearError();
 			mode = 0;
-			sagv = false; // SAGV is managed from this notification
-			dmc = false;
-			chickenDCPR.active = chickenDCPR.value.apply = rc6Latency.active = false;
-			ringTable = efficient = ipc = dpst = false;
-			rc6Defaults.active = rpsDefaults.active = tlbDefaults.active = false;
+			pcodeClient.sagv = false; // SAGV is managed from this notification
+			dmcLoader.dmc = false;
+			gtPower.chickenDCPR.active = gtPower.chickenDCPR.value.apply = gtPower.rc6Latency.active = false;
+			pcodeClient.ringTable = pcodeClient.efficient = pcodeClient.ipc = dpst = false;
+			gtPower.rc6Defaults.active = gtPower.rpsDefaults.active = gtPower.tlbDefaults.active = false;
 			if (rc6LogCall && !orgPmNotifyWrapper) {
 				thread_call_free(static_cast<thread_call_t>(rc6LogCall));
 				rc6LogCall = nullptr;
@@ -380,19 +380,19 @@ void IGFX::RPSControlPatch::processFramebufferKext(KernelPatcher &patcher, size_
 	if (mode == 6 && orgPmNotifyWrapper)
 		registerSysctls();
 
-	if (linuxIrq) {
-		irqInterruptLock = reinterpret_cast<decltype(irqInterruptLock)>(patcher.solveSymbol(index, "__ZN31AppleIntelFramebufferController13interruptLockEv", address, size));
-		irqInterruptUnlock = reinterpret_cast<decltype(irqInterruptUnlock)>(patcher.solveSymbol(index, "__ZN31AppleIntelFramebufferController15interruptUnlockEv", address, size));
+	if (interruptRPS.linuxIrq) {
+		interruptRPS.irqInterruptLock = reinterpret_cast<decltype(interruptRPS.irqInterruptLock)>(patcher.solveSymbol(index, "__ZN31AppleIntelFramebufferController13interruptLockEv", address, size));
+		interruptRPS.irqInterruptUnlock = reinterpret_cast<decltype(interruptRPS.irqInterruptUnlock)>(patcher.solveSymbol(index, "__ZN31AppleIntelFramebufferController15interruptUnlockEv", address, size));
 		KernelPatcher::RouteRequest requests[] {
-			{"__ZN18InterruptThreshold8updateHWEj", updateThresholds, orgUpdateThresholds},
-			{"__ZN31AppleIntelFramebufferController15invokePMHandlerEj", pmHandler, orgPMHandler},
-			{"__ZN31AppleIntelFramebufferController16ProcessInterruptEv", processInterrupt, orgProcessInterrupt}
+			{"__ZN18InterruptThreshold8updateHWEj", InterruptRPS::updateThresholds, interruptRPS.orgUpdateThresholds},
+			{"__ZN31AppleIntelFramebufferController15invokePMHandlerEj", InterruptRPS::pmHandler, interruptRPS.orgPMHandler},
+			{"__ZN31AppleIntelFramebufferController16ProcessInterruptEv", InterruptRPS::processInterrupt, interruptRPS.orgProcessInterrupt}
 		};
-		if (!irqInterruptLock || !irqInterruptUnlock || !patcher.routeMultiple(index, requests, address, size)) {
+		if (!interruptRPS.irqInterruptLock || !interruptRPS.irqInterruptUnlock || !patcher.routeMultiple(index, requests, address, size)) {
 			SYSLOG(log, "igfxrpsc=7: the framebuffer's interrupt functions are missing, using the sampled policy of 6");
 			patcher.clearError();
-			linuxIrq = false;
-			irqRoute = "failed in the framebuffer";
+			interruptRPS.linuxIrq = false;
+			interruptRPS.irqRoute = "failed in the framebuffer";
 		}
 	}
 	// The doPMWork command numbers were verified on the KBL and CFL framebuffers only
@@ -425,43 +425,43 @@ void IGFX::RPSControlPatch::processFramebufferKext(KernelPatcher &patcher, size_
 			gtFloorCap = 0;
 		}
 	}
-	if (displayPolicy && !displayPolicyRegistered) {
-		displayPolicyRegistered = true;
+	if (displayFilters.displayPolicy && !displayFilters.displayPolicyRegistered) {
+		displayFilters.displayPolicyRegistered = true;
 		if (callbackIGFX->powerOptions & (DisablePSR | ReportPSR)) {
-			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dPSR1);
-			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dPSR2);
+			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&displayFilters.dPSR1);
+			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&displayFilters.dPSR2);
 		}
 		// The filter passes every write through unless igfxpwr=32/64 is on; the Debug observation counts them
 		if ((callbackIGFX->powerOptions & (LimitDC5 | DisableDC)) || observe)
-			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dDCState);
-		if ((callbackIGFX->powerOptions & (ReportSAGV | ManageSAGV | ForceSAGV)) || observe || ringTable || efficient || ipc) {
-			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dPcodeMailbox);
-			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dPcodeData);
-			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dPcodeData1);
+			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&displayFilters.dDCState);
+		if ((callbackIGFX->powerOptions & (ReportSAGV | ManageSAGV | ForceSAGV)) || observe || pcodeClient.ringTable || pcodeClient.efficient || pcodeClient.ipc) {
+			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&pcodeClient.dPcodeMailbox);
+			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&pcodeClient.dPcodeData);
+			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&pcodeClient.dPcodeData1);
 		}
-		if (sagv) {
-			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dPipeConfA);
-			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dPipeConfB);
-			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dPipeConfC);
-			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dPipeConfEDP);
+		if (pcodeClient.sagv) {
+			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&pcodeClient.dPipeConfA);
+			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&pcodeClient.dPipeConfB);
+			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&pcodeClient.dPipeConfC);
+			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&pcodeClient.dPipeConfEDP);
 		}
 		if (callbackIGFX->powerOptions & ReportLink)
-			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dDDIBuffer);
+			callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&displayFilters.dDDIBuffer);
 	}
 	// Apple's own writes of the register must not clear the bit again (i915 also sets another bit of it before DC5/DC6)
-	if (chickenDCPR.value.apply && !chickenDCPRRegistered) {
-		chickenDCPRRegistered = true;
-		callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dChickenDCPR);
+	if (gtPower.chickenDCPR.value.apply && !gtPower.chickenDCPRRegistered) {
+		gtPower.chickenDCPRRegistered = true;
+		callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&gtPower.dChickenDCPR);
 	}
-	if (ipc && !ipcRegistered) {
-		ipcRegistered = true;
-		callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dDisplayArbiter2);
-		callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dPlaneWatermarkA);
-		callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dPlaneWatermarkB);
-		callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&dPlaneWatermarkC);
+	if (pcodeClient.ipc && !pcodeClient.ipcRegistered) {
+		pcodeClient.ipcRegistered = true;
+		callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&pcodeClient.dDisplayArbiter2);
+		callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&pcodeClient.dPlaneWatermarkA);
+		callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&pcodeClient.dPlaneWatermarkB);
+		callbackIGFX->modMMIORegistersWriteSupport.replacerList.add(&pcodeClient.dPlaneWatermarkC);
 	}
-	if (mode < 3 && !gtFloorCap && !rc6Fix && !diagnostics && !displayPolicy && !gating && !sagv && !dmc &&
-		!chickenDCPR.active && !rc6Latency.active && !linuxDefaults())
+	if (mode < 3 && !gtFloorCap && !rc6Fix && !diagnostics && !displayFilters.displayPolicy && !gtPower.gating && !pcodeClient.sagv && !dmcLoader.dmc &&
+		!gtPower.chickenDCPR.active && !gtPower.rc6Latency.active && !linuxDefaults())
 		OSSafeReleaseNULL(igpu);
 }
 
@@ -515,22 +515,22 @@ void IGFX::RPSControlPatch::processGraphicsKext(KernelPatcher &patcher, size_t i
 		if (!patcher.routeMultiple(index, &route, 1, address, size))
 			patcher.clearError();
 	}
-	if (linuxIrq) {
-		irqForceWake = reinterpret_cast<decltype(irqForceWake)>(patcher.solveSymbol(index, "__ZN16IntelAccelerator13SafeForceWakeEbj", address, size));
-		irqLock = IOLockAlloc();
-		irqCall = thread_call_allocate(irqWork, this);
-		irqTick = thread_call_allocate(irqWork, this);
+	if (interruptRPS.linuxIrq) {
+		interruptRPS.irqForceWake = reinterpret_cast<decltype(interruptRPS.irqForceWake)>(patcher.solveSymbol(index, "__ZN16IntelAccelerator13SafeForceWakeEbj", address, size));
+		interruptRPS.irqLock = IOLockAlloc();
+		interruptRPS.irqCall = thread_call_allocate(InterruptRPS::irqWork, &interruptRPS);
+		interruptRPS.irqTick = thread_call_allocate(InterruptRPS::irqWork, &interruptRPS);
 		KernelPatcher::RouteRequest routes[] {
-			{"__ZN17IGInterruptBridge15systemWillSleepEv", bridgeSleep, orgBridgeSleep},
-			{"__ZN17IGInterruptBridge19initInterruptBridgeEP22IOGraphicsAccelerator2P9IOService", initBridge, orgInitBridge}
+			{"__ZN17IGInterruptBridge15systemWillSleepEv", InterruptRPS::bridgeSleep, interruptRPS.orgBridgeSleep},
+			{"__ZN17IGInterruptBridge19initInterruptBridgeEP22IOGraphicsAccelerator2P9IOService", InterruptRPS::initBridge, interruptRPS.orgInitBridge}
 		};
-		if (!irqForceWake || !irqLock || !irqCall || !irqTick || !patcher.routeMultiple(index, routes, address, size)) {
+		if (!interruptRPS.irqForceWake || !interruptRPS.irqLock || !interruptRPS.irqCall || !interruptRPS.irqTick || !patcher.routeMultiple(index, routes, address, size)) {
 			SYSLOG(log, "igfxrpsc=7: no PM interrupts, using the sampled policy of 6");
 			patcher.clearError();
-			linuxIrq = false;
-			irqRoute = "failed";
+			interruptRPS.linuxIrq = false;
+			interruptRPS.irqRoute = "failed";
 		} else {
-			irqRoute = "installed";
+			interruptRPS.irqRoute = "installed";
 		}
 	}
 	// The RC6 monitor alone needs no RPS changes
@@ -571,32 +571,32 @@ int IGFX::RPSControlPatch::pmNotify(unsigned int a0, unsigned int a1, unsigned l
 		return ret;
 	if (self.rc6Fix || self.diagnostics)
 		self.checkRC6();
-	if (self.gating)
-		self.reportPowerGating();
-	if (self.sagv)
-		self.manageSAGV();
-	if (self.dmc)
-		self.manageDMC();
+	if (self.gtPower.gating)
+		self.gtPower.reportPowerGating();
+	if (self.pcodeClient.sagv)
+		self.pcodeClient.manageSAGV();
+	if (self.dmcLoader.dmc)
+		self.dmcLoader.manageDMC();
 	if (self.dpst)
 		callbackIGFX->modDisplayPowerSaving.activity();
-	if (self.chickenDCPR.active) {
-		self.checkWorkaround(self.chickenDCPR);
-		self.reportWorkaround(self.chickenDCPR);
+	if (self.gtPower.chickenDCPR.active) {
+		self.gtPower.checkWorkaround(self.gtPower.chickenDCPR);
+		self.gtPower.reportWorkaround(self.gtPower.chickenDCPR);
 	}
-	if (self.rc6Latency.active)
-		self.reportWorkaround(self.rc6Latency);
-	if (self.rc6Defaults.active)
-		self.reportGTDefaults(self.rc6Defaults);
-	if (self.rpsDefaults.active)
-		self.reportGTDefaults(self.rpsDefaults);
-	if (self.tlbDefaults.active)
-		self.reportGTDefaults(self.tlbDefaults);
-	if (self.ringTable)
-		self.programRingTable();
-	if (self.efficient)
-		self.readEfficientRatio();
-	if (self.ipc)
-		self.manageIPC();
+	if (self.gtPower.rc6Latency.active)
+		self.gtPower.reportWorkaround(self.gtPower.rc6Latency);
+	if (self.gtPower.rc6Defaults.active)
+		self.gtPower.reportGTDefaults(self.gtPower.rc6Defaults);
+	if (self.gtPower.rpsDefaults.active)
+		self.gtPower.reportGTDefaults(self.gtPower.rpsDefaults);
+	if (self.gtPower.tlbDefaults.active)
+		self.gtPower.reportGTDefaults(self.gtPower.tlbDefaults);
+	if (self.pcodeClient.ringTable)
+		self.pcodeClient.programRingTable();
+	if (self.pcodeClient.efficient)
+		self.pcodeClient.readEfficientRatio();
+	if (self.pcodeClient.ipc)
+		self.pcodeClient.manageIPC();
 	if (self.mode == 0 || !freq || ret != 0)
 		return ret;
 	unsigned tier = 2;
@@ -604,15 +604,15 @@ int IGFX::RPSControlPatch::pmNotify(unsigned int a0, unsigned int a1, unsigned l
 		__atomic_store_n(&self.measurementStarted, true, __ATOMIC_RELEASE);
 		tier = self.hardwareBusy(mach_absolute_time());
 		// Mode 7 drives the GT itself, the sample above only keeps the AC/thermal policy current
-		if (self.linuxIrq && self.irqCall) {
+		if (self.interruptRPS.linuxIrq && self.interruptRPS.irqCall) {
 			// In this order, irqWork looks in the opposite one: either it sees the submission or this sees the park
-			__atomic_store_n(&self.irqSubmitted, 1, __ATOMIC_SEQ_CST);
-			auto ratio = __atomic_load_n(&self.irqRatio, __ATOMIC_ACQUIRE);
-			if (__atomic_load_n(&self.irqParked, __ATOMIC_SEQ_CST)) {
-				thread_call_enter(self.irqCall);
+			__atomic_store_n(&self.interruptRPS.irqSubmitted, 1, __ATOMIC_SEQ_CST);
+			auto ratio = __atomic_load_n(&self.interruptRPS.irqRatio, __ATOMIC_ACQUIRE);
+			if (__atomic_load_n(&self.interruptRPS.irqParked, __ATOMIC_SEQ_CST)) {
+				thread_call_enter(self.interruptRPS.irqCall);
 				// Apple writes this answer, maybe after irqWork wrote its own: it must not be the parked minimum
 				if (ratio)
-					ratio = __atomic_load_n(&self.irqResume, __ATOMIC_ACQUIRE);
+					ratio = __atomic_load_n(&self.interruptRPS.irqResume, __ATOMIC_ACQUIRE);
 			}
 			if (ratio && freq && ret == 0) {
 				*freq = ratio << GEN9_FREQUENCY_SHIFT;
@@ -743,18 +743,18 @@ void IGFX::RPSControlPatch::reportEvent(const Event &event) {
 			publish("weg-rps-late-frames", __atomic_load_n(&animation.lateFrames, __ATOMIC_RELAXED));
 			publish("weg-rps-flip-boosts", __atomic_load_n(&flipBoosts, __ATOMIC_RELAXED));
 			publish("weg-rps-apple-mhz", __atomic_load_n(&appleRatio, __ATOMIC_RELAXED) * 50);
-			publish("weg-rps-irq-route", irqRoute);
-			publish("weg-rps-irq-filter-calls", __atomic_load_n(&irqFilterCalls, __ATOMIC_RELAXED));
-			publish("weg-rps-irq-steps", __atomic_load_n(&irqSteps, __ATOMIC_RELAXED));
-			publish("weg-rps-irq-accelerator", static_cast<uint32_t>(__atomic_load_n(&irqAccelerator, __ATOMIC_RELAXED) != nullptr));
-			publish("weg-rps-irq-linux", static_cast<uint32_t>(linuxIrq));
-			publish("weg-rps-irq-sleeps", irqSleeps);
-			publish("weg-rps-irq-replaced", irqReplaced);
-			publish("weg-rps-irq-wait-boosts", __atomic_load_n(&irqWaitBoosts, __ATOMIC_RELAXED));
-			publish("weg-rps-irq-late-boosts", __atomic_load_n(&irqLateBoosts, __ATOMIC_RELAXED));
+			publish("weg-rps-irq-route", interruptRPS.irqRoute);
+			publish("weg-rps-irq-filter-calls", __atomic_load_n(&interruptRPS.irqFilterCalls, __ATOMIC_RELAXED));
+			publish("weg-rps-irq-steps", __atomic_load_n(&interruptRPS.irqSteps, __ATOMIC_RELAXED));
+			publish("weg-rps-irq-accelerator", static_cast<uint32_t>(__atomic_load_n(&interruptRPS.irqAccelerator, __ATOMIC_RELAXED) != nullptr));
+			publish("weg-rps-irq-linux", static_cast<uint32_t>(interruptRPS.linuxIrq));
+			publish("weg-rps-irq-sleeps", interruptRPS.irqSleeps);
+			publish("weg-rps-irq-replaced", interruptRPS.irqReplaced);
+			publish("weg-rps-irq-wait-boosts", __atomic_load_n(&interruptRPS.irqWaitBoosts, __ATOMIC_RELAXED));
+			publish("weg-rps-irq-late-boosts", __atomic_load_n(&interruptRPS.irqLateBoosts, __ATOMIC_RELAXED));
 			// As found before the last unmask
-			publish("weg-rps-irq-imr", irqIMR);
-			publish("weg-rps-irq-ier", irqIER);
+			publish("weg-rps-irq-imr", interruptRPS.irqIMR);
+			publish("weg-rps-irq-ier", interruptRPS.irqIER);
 		}
 		else if (mode == 3) {
 			// Measure-only mode: the measurement is its whole output
@@ -914,13 +914,13 @@ void IGFX::RPSControlPatch::wakeRequest(bool set, uint32_t domains, uint32_t con
 		return;
 	// The render/media power gating registers sit in the blitter ForceWake range: program them only while
 	// the driver holds the domain, as it does for its own accesses to the same range
-	if (set && gating)
-		tryPowerGating();
+	if (set && gtPower.gating)
+		gtPower.tryPowerGating();
 	// FBC_LLC_READ_CTRL (0x9044) is in the same range (i915 __gen9_fw_ranges: 0x8d00-0x93ff)
-	if (set && rc6Latency.active)
-		checkWorkaround(rc6Latency);
-	if (set && gtDefaults())
-		checkGTDefaults();
+	if (set && gtPower.rc6Latency.active)
+		gtPower.checkWorkaround(gtPower.rc6Latency);
+	if (set && gtPower.gtDefaults())
+		gtPower.checkGTDefaults();
 #ifdef DEBUG
 	if (!set && observe && callbackIGFX->modMMIORegistersReadSupport.orgReadRegister32) {
 		auto controller = callbackIGFX->defaultController();

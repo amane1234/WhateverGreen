@@ -33,7 +33,7 @@
 // igfxpwr=1024: i915 gen9_enable_rc6 turns coarse power gating on right after RC6. Apple's driver programs RC6
 // itself; this adds GEN9_PG_ENABLE only where Apple left it off. It never turns RC6 on: without it the idle
 // hysteresis the wells need is not configured. Runs while the driver holds the blitter ForceWake domain.
-const char *IGFX::RPSControlPatch::programPowerGating(void *controller) {
+const char *IGFX::GTPower::programPowerGating(void *controller) {
 	auto &s = *callbackIGFX;
 	auto read = [&](uint32_t reg) { return s.modMMIORegistersReadSupport.orgReadRegister32(controller, reg); };
 	const uint32_t rc = read(GEN6_RC_CONTROL);
@@ -66,10 +66,11 @@ const char *IGFX::RPSControlPatch::programPowerGating(void *controller) {
 	return "skipped: GEN9_PG_ENABLE does not take the write";
 }
 
-void IGFX::RPSControlPatch::tryPowerGating() {
+void IGFX::GTPower::tryPowerGating() {
+	auto &rps = callbackIGFX->modRPSControlPatch;
 	// Once per power generation, wake and GT reset; a failed or unready attempt is retried at most every 500 ms
 	const uint64_t now = mach_absolute_time();
-	const uint64_t key = powerKey(callbackIGFX->token());
+	const uint64_t key = rps.powerKey(callbackIGFX->token());
 	if (key == __atomic_load_n(&gatingKey, __ATOMIC_ACQUIRE) || now < __atomic_load_n(&gatingNext, __ATOMIC_RELAXED))
 		return;
 	uint32_t idle = 0;
@@ -93,22 +94,24 @@ void IGFX::RPSControlPatch::tryPowerGating() {
 }
 
 // Logged from the PM notification, which runs on an ordinary thread, not from the ForceWake path
-void IGFX::RPSControlPatch::reportPowerGating() {
+void IGFX::GTPower::reportPowerGating() {
+	auto &rps = callbackIGFX->modRPSControlPatch;
 	auto status = __atomic_load_n(&gatingStatus, __ATOMIC_ACQUIRE);
 	if (status && status != gatingLogged) {
 		gatingLogged = status;
 		SYSLOG(log, "power gating: %s", status);
-		publish("weg-power-gating-status", status);
+		rps.publish("weg-power-gating-status", status);
 	}
 }
 
 // igfxpwr=32768 and 65536: i915 intel_display_gen9_init_clock_gating() and cfl_init_clock_gating() set these bits once at
 // every boot and resume (see powerKey). The display can also lose its registers while it is off and the system stays
 // awake, hence the check every 10 s. No logging here: this also runs in the ForceWake path.
-void IGFX::RPSControlPatch::checkWorkaround(Workaround &wa) {
+void IGFX::GTPower::checkWorkaround(Workaround &wa) {
+	auto &rps = callbackIGFX->modRPSControlPatch;
 	const uint64_t now = mach_absolute_time();
 	const auto epoch = callbackIGFX->token();
-	const uint64_t key = powerKey(epoch);
+	const uint64_t key = rps.powerKey(epoch);
 	if (!wa.value.due(now, key))
 		return;
 	uint32_t idle = 0;
@@ -129,7 +132,8 @@ void IGFX::RPSControlPatch::checkWorkaround(Workaround &wa) {
 }
 
 // Logged from the PM notification, which runs on an ordinary thread
-void IGFX::RPSControlPatch::reportWorkaround(Workaround &wa) {
+void IGFX::GTPower::reportWorkaround(Workaround &wa) {
+	auto &rps = callbackIGFX->modRPSControlPatch;
 	if (__atomic_load_n(&wa.reports, __ATOMIC_RELAXED) == __atomic_load_n(&wa.reported, __ATOMIC_RELAXED))
 		return;
 	uint32_t idle = 0;
@@ -147,21 +151,22 @@ void IGFX::RPSControlPatch::reportWorkaround(Workaround &wa) {
 		++wa.logged;
 		SYSLOG(log, "%s: %s (0x%x: 0x%x -> 0x%x, %u writes)", wa.name, text[state], wa.value.reg, before, after, writes);
 	}
-	publish(wa.property, text[state]);
+	rps.publish(wa.property, text[state]);
 }
 
 // Passes Apple's write of GEN8_CHICKEN_DCPR_1 through with MASK_WAKEMEM set
-void IGFX::RPSControlPatch::keepChickenDCPR(void *controller, uint32_t address, uint32_t value) {
-	callbackIGFX->writeRegister32(controller, address, value | callbackIGFX->modRPSControlPatch.chickenDCPR.value.bit);
+void IGFX::GTPower::keepChickenDCPR(void *controller, uint32_t address, uint32_t value) {
+	callbackIGFX->writeRegister32(controller, address, value | callbackIGFX->modRPSControlPatch.gtPower.chickenDCPR.value.bit);
 }
 
 // i915 gen9_rc6_enable(), gen9_rps_enable() and gtt_write_workarounds() program these registers at every boot and resume,
 // the last one also after a GT reset. Runs while the driver holds the blitter ForceWake domain, at once after a wake or
 // reset and then every 10 s, because Apple's driver may program its own values again. No logging here (see checkWorkaround).
-void IGFX::RPSControlPatch::checkGTDefaults() {
+void IGFX::GTPower::checkGTDefaults() {
+	auto &rps = callbackIGFX->modRPSControlPatch;
 	const uint64_t now = mach_absolute_time();
 	const auto epoch = callbackIGFX->token();
-	const uint64_t key = powerKey(epoch);
+	const uint64_t key = rps.powerKey(epoch);
 	const bool rc6Due = rc6Defaults.active && rc6Defaults.set.due(now, key);
 	const bool rpsDue = rpsDefaults.active && rpsDefaults.set.due(now, key);
 	const bool tlbDue = tlbDefaults.active && tlbDefaults.set.due(now, key);
@@ -196,7 +201,7 @@ void IGFX::RPSControlPatch::checkGTDefaults() {
 			run(rc6Defaults, ready);
 		}
 		if (rpsDue) {
-			const uint32_t rp1 = (readCaps(controller) >> 8) & 0xFF;
+			const uint32_t rp1 = (rps.readCaps(controller) >> 8) & 0xFF;
 			rpsDefaults.set.entries[0].value = I915::gen9Frequency(rp1);
 			run(rpsDefaults, rp1 != 0);
 		}
@@ -208,7 +213,8 @@ void IGFX::RPSControlPatch::checkGTDefaults() {
 }
 
 // Logged from the PM notification, which runs on an ordinary thread
-void IGFX::RPSControlPatch::reportGTDefaults(GTDefaults &group) {
+void IGFX::GTPower::reportGTDefaults(GTDefaults &group) {
+	auto &rps = callbackIGFX->modRPSControlPatch;
 	if (__atomic_load_n(&group.reports, __ATOMIC_RELAXED) == __atomic_load_n(&group.reported, __ATOMIC_RELAXED))
 		return;
 	uint32_t idle = 0;
@@ -240,5 +246,5 @@ void IGFX::RPSControlPatch::reportGTDefaults(GTDefaults &group) {
 				SYSLOG(log, "%s: Apple's driver uses the RC6 timeout mode, its threshold is left alone", group.name);
 		}
 	}
-	publish(group.property, text[state]);
+	rps.publish(group.property, text[state]);
 }
