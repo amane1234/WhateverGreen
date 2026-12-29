@@ -205,8 +205,6 @@ void IGFX::RPSControlPatch::processKernel(KernelPatcher &patcher, DeviceInfo *in
 			// Apple's GuC firmware manages the frequency itself
 			linuxIrq = callbackIGFX->fwLoadMode != FW_APPLE;
 			irqGuC = callbackIGFX->fwLoadMode == FW_GENERIC;
-			boostOptIn = checkKernelArgument("-igfxrpsboost") ||
-				(info->videoBuiltin && propertyOn(info->videoBuiltin, "enable-rps-boost"));
 			rpsc = 6;
 		}
 		enabled = rpsc > 0 && available;
@@ -938,10 +936,10 @@ void IGFX::RPSControlPatch::pmHandler(void *that, uint32_t index) {
 }
 
 void IGFX::RPSControlPatch::processAccelKext(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) {
-	// The stamps and display pipe offsets are the same in 13.7.8, 14.6.1, 15.8.2 and 26.6.2, only Sequoia was booted
+	// The stamps and display pipe offsets are the same in 13.7.7, 14.8.10, 15.8.2 and 26.7.5, only Sequoia was booted
 	const auto version = getKernelVersion();
-	if (!linuxIrq || (version != KernelVersion::Sequoia && !(boostOptIn && (version == KernelVersion::Ventura ||
-		version == KernelVersion::Sonoma || version == KernelVersion::Tahoe))))
+	if (!linuxIrq || (version != KernelVersion::Ventura && version != KernelVersion::Sonoma &&
+		version != KernelVersion::Sequoia && version != KernelVersion::Tahoe))
 		return;
 	KernelPatcher::RouteRequest requests[] {
 		{"__ZN20IOAccelEventMachine212waitForStampEijPj", waitForStamp, orgWaitForStamp},

@@ -483,28 +483,31 @@ static bool matchesUUID(mach_vm_address_t address, size_t size, const uint8_t (&
 	return false;
 }
 
-// What the FBC timer guard reads of the controller, private to the CFL driver: one entry per compared build.
-// The first is 24H232 (15.8.2), the only one booted and the only one -igfxpmlifecycle knows.
-static constexpr struct FBCTimerLayout {
+// What the FBC timer guard and -igfxpmlifecycle read of the controller, private to the CFL driver: one entry per
+// compared build. Offsets in the code are those of 24H232 (15.8.2), the only build booted; shift is what
+// another build adds to them
+static constexpr struct FBCLayout {
 	uint8_t uuid[16];
-	uint32_t timer, armed, feature, pipe, slots;
-} fbcTimerLayouts[] {
-	{{0x6A, 0x12, 0x9C, 0x83, 0x8F, 0xE9, 0x34, 0xFD, 0x92, 0x47, 0x7C, 0x48, 0x88, 0xAA, 0xEB, 0x31},
-		0x1B60, 0x1B68, 0x38A0, 0x38AC, 0x2C00},
+	uint32_t shift;
+} fbcLayouts[] {
+	{{0x6A, 0x12, 0x9C, 0x83, 0x8F, 0xE9, 0x34, 0xFD, 0x92, 0x47, 0x7C, 0x48, 0x88, 0xAA, 0xEB, 0x31}, 0},
 	// 13.7.7 (22H722)
-	{{0x8B, 0xFD, 0xBE, 0x8B, 0x1D, 0x87, 0x3B, 0xFA, 0x89, 0xEB, 0xC0, 0x2C, 0x08, 0xA2, 0xCF, 0xB0},
-		0x1B60, 0x1B68, 0x38A0, 0x38AC, 0x2C00},
-	// 14.8.10 (23J643), with a larger controller
-	{{0xD5, 0x54, 0xBC, 0x85, 0x44, 0x0D, 0x35, 0x44, 0xAB, 0x6A, 0xC1, 0x26, 0x94, 0x2E, 0x71, 0x09},
-		0x1CD8, 0x1CE0, 0x3A18, 0x3A24, 0x2D78},
+	{{0x8B, 0xFD, 0xBE, 0x8B, 0x1D, 0x87, 0x3B, 0xFA, 0x89, 0xEB, 0xC0, 0x2C, 0x08, 0xA2, 0xCF, 0xB0}, 0},
+	// 14.8.10 (23J643), with a larger controller: every field past 0x1A08 moved
+	{{0xD5, 0x54, 0xBC, 0x85, 0x44, 0x0D, 0x35, 0x44, 0xAB, 0x6A, 0xC1, 0x26, 0x94, 0x2E, 0x71, 0x09}, 0x178},
 	// 26.7.5 (25G450)
-	{{0x3B, 0x89, 0x17, 0x3A, 0x31, 0x98, 0x39, 0x07, 0xA0, 0x52, 0x34, 0x25, 0x0A, 0x03, 0xA9, 0x23},
-		0x1B60, 0x1B68, 0x38A0, 0x38AC, 0x2C00}
+	{{0x3B, 0x89, 0x17, 0x3A, 0x31, 0x98, 0x39, 0x07, 0xA0, 0x52, 0x34, 0x25, 0x0A, 0x03, 0xA9, 0x23}, 0}
 };
-static const FBCTimerLayout *fbcLayout; // set before the guard is routed
+static const FBCLayout *fbcLayout; // set before the guard is routed
 
-static const FBCTimerLayout *findFBCTimerLayout(mach_vm_address_t address, size_t size) {
-	for (auto &layout : fbcTimerLayouts)
+// A controller field at its 24H232 offset, which must be past 0x1A08
+template <typename T>
+static T &cflMember(void *controller, size_t offset) {
+	return getMember<T>(controller, offset + fbcLayout->shift);
+}
+
+static const FBCLayout *findFBCLayout(mach_vm_address_t address, size_t size) {
+	for (auto &layout : fbcLayouts)
 		if (matchesUUID(address, size, layout.uuid))
 			return &layout;
 	return nullptr;
@@ -514,7 +517,7 @@ bool IGFX::installLifecycle(KernelPatcher &patcher, size_t index, mach_vm_addres
 	systemWake = reinterpret_cast<const uint64_t *>(patcher.solveSymbol(KernelPatcher::KernelID, "_gIOLastWakeAbsTime"));
 	if (!systemWake)
 		patcher.clearError();
-	if (!systemWake || findFBCTimerLayout(address, size) != fbcTimerLayouts || !orgUpdateFBC || !orgFBCTimerFired ||
+	if (!systemWake || !findFBCLayout(address, size) || !orgUpdateFBC || !orgFBCTimerFired ||
 		!modMMIORegistersReadSupport.orgReadRegister32) {
 		diagProperty(fbcGuardDevice, "weg-gpu-lifecycle", "disabled: missing prerequisite");
 		return false;
@@ -555,8 +558,8 @@ bool IGFX::installLifecycle(KernelPatcher &patcher, size_t index, mach_vm_addres
 }
 
 void IGFX::watchAwaitClock(uint64_t epoch) {
-	// Ready needs a native CDCLK read after power-up. If Apple's driver never makes one, everything that goes
-	// through the gate stays closed until the next wake: say so once per generation instead of staying silent.
+	// Ready needs a register read of Apple's driver with CDCLK running after power-up. If none comes, everything that
+	// goes through the gate stays closed until the next wake: say so once per generation instead of staying silent.
 	const auto now = mach_absolute_time();
 	if (__atomic_load_n(&awaitEpoch, __ATOMIC_ACQUIRE) != epoch) {
 		__atomic_store_n(&awaitSince, now, __ATOMIC_RELAXED);
@@ -568,7 +571,7 @@ void IGFX::watchAwaitClock(uint64_t epoch) {
 	nanoseconds_to_absolutetime(10000000000ULL, &limit);
 	const auto since = __atomic_load_n(&awaitSince, __ATOMIC_RELAXED);
 	if (now > since && now - since > limit && !__atomic_exchange_n(&awaitReported, true, __ATOMIC_ACQ_REL))
-		SYSLOG("igfx", "GPU power lifecycle: no native CDCLK read for 10 s after power-up, WhateverGreen's register access stays closed");
+		SYSLOG("igfx", "GPU power lifecycle: no register read with a running CDCLK for 10 s after power-up, WhateverGreen's register access stays closed");
 }
 
 void IGFX::scheduleFBCWakeSample(void *controller, uint64_t epoch) {
@@ -721,9 +724,9 @@ const char *IGFX::validateFBC(IOService *controller, FBCCheck &c) {
 	// Compressed buffer base: 4 KiB aligned, past the first stolen page (WaSkipStolenMemoryFirstPage),
 	// and exactly what Apple's hwFBCSet derives from its own compressed buffer slot
 	const uint32_t slot = SlotTable + CFBSlot * SlotStride;
-	const uint32_t appleBase = getMember<uint32_t>(controller, slot + 4) - getMember<uint32_t>(controller, 0x37A8);
-	const uint32_t appleSize = getMember<uint32_t>(controller, slot + 0x20);
-	if (!getMember<uint32_t>(controller, slot) || !appleSize)
+	const uint32_t appleBase = cflMember<uint32_t>(controller, slot + 4) - cflMember<uint32_t>(controller, 0x37A8);
+	const uint32_t appleSize = cflMember<uint32_t>(controller, slot + 0x20);
+	if (!cflMember<uint32_t>(controller, slot) || !appleSize)
 		return "driver reserved no compressed buffer";
 	if ((c.cbBase & 0xFFF) || c.cbBase < 4096)
 		return "compressed buffer base misaligned";
@@ -746,8 +749,8 @@ const char *IGFX::validateFBC(IOService *controller, FBCCheck &c) {
 	// Apple's slots are sized generously and its compressed buffer starts 4 KiB before the end of the first
 	// slot (it skips the first stolen page), so the surface in use is checked rather than the slot sizes.
 	{
-		auto gtt = getMember<volatile uint64_t *>(controller, 0x1BE0);
-		const uint64_t entries = getMember<uint32_t>(controller, 0x1BB8) / 8;
+		auto gtt = cflMember<volatile uint64_t *>(controller, 0x1BE0);
+		const uint64_t entries = cflMember<uint32_t>(controller, 0x1BB8) / 8;
 		const uint64_t index = (c.planeSurf & 0xFFFFF000) / 4096;
 		const uint64_t phys = gtt && index + 1 < entries ? gtt[index] & 0x7FFFFFF000ULL : 0;
 		if (phys >= c.stolenBase && phys < c.stolenBase + c.stolenSize) {
@@ -770,8 +773,8 @@ const char *IGFX::validateFBC(IOService *controller, FBCCheck &c) {
 const char *IGFX::validateGTT(IOService *controller, const FBCCheck &c) {
 	// The GTT lives in stolen memory and is rebuilt after a hibernate restore. The scanout surface must be
 	// mapped by present entries, and the stolen-backed framebuffer memory must map its own stolen pages.
-	auto gtt = getMember<volatile uint64_t *>(controller, 0x1BE0);
-	const uint64_t gttBytes = getMember<uint32_t>(controller, 0x1BB8);
+	auto gtt = cflMember<volatile uint64_t *>(controller, 0x1BE0);
+	const uint64_t gttBytes = cflMember<uint32_t>(controller, 0x1BB8);
 	if (!gtt || gttBytes < 16)
 		return "GTT unavailable";
 	const uint64_t entries = gttBytes / 8 - 1;
@@ -782,13 +785,13 @@ const char *IGFX::validateGTT(IOService *controller, const FBCCheck &c) {
 		if (!(pte(surface / 4096 + i) & 1))
 			return "scanout surface has unmapped GTT entries";
 	bool linear = true;
-	const uint32_t slots = min(static_cast<uint32_t>(getMember<uint8_t>(controller, 0x2C59)), CFBSlot);
+	const uint32_t slots = min(static_cast<uint32_t>(cflMember<uint8_t>(controller, 0x2C59)), CFBSlot);
 	for (uint32_t i = 0; i < slots && linear; i++) {
 		const uint32_t entry = SlotTable + i * SlotStride;
-		const uint64_t phys = getMember<uint64_t>(controller, entry + 0x18);
-		const uint64_t offset = getMember<uint32_t>(controller, entry + 4);
-		const uint64_t count = getMember<uint32_t>(controller, entry + 0x20) / 4096;
-		if (getMember<uint32_t>(controller, entry) != 1 || !phys || phys < c.stolenBase || phys >= c.stolenBase + c.stolenSize)
+		const uint64_t phys = cflMember<uint64_t>(controller, entry + 0x18);
+		const uint64_t offset = cflMember<uint32_t>(controller, entry + 4);
+		const uint64_t count = cflMember<uint32_t>(controller, entry + 0x20) / 4096;
+		if (cflMember<uint32_t>(controller, entry) != 1 || !phys || phys < c.stolenBase || phys >= c.stolenBase + c.stolenSize)
 			continue;
 		// Every 16th page and the last one keep the check short inside Apple's FBC enable
 		for (uint64_t k = 0; k < count && linear; k = (k + 16 < count || k + 1 == count) ? k + 16 : count - 1)
@@ -923,7 +926,7 @@ void IGFX::wrapWriteFBCControl(void *controller, uint32_t value) {
 void IGFX::restoreAppleFBC(IOService *controller) {
 	// Apple asked to enable FBC while it was held off: give it the request now that a check passed.
 	const uint32_t blocked = __atomic_exchange_n(&fbcBlockedControl, 0U, __ATOMIC_ACQ_REL);
-	if ((blocked & FBCEnable) && getMember<uint8_t>(controller, 0x38A0))
+	if ((blocked & FBCEnable) && cflMember<uint8_t>(controller, 0x38A0))
 		fbcWriteControl(controller, blocked);
 }
 
@@ -942,7 +945,7 @@ void IGFX::refreshFBC(void *, void *) {
 			auto controller = static_cast<IOService *>(target);
 			const auto epoch = *static_cast<const uint64_t *>(arg);
 			const auto mode = __atomic_load_n(&s.modeGeneration, __ATOMIC_ACQUIRE);
-			if (s.token() != epoch || !s.admitted() || (mode & 1) || controller->isInactive() || !getMember<uint8_t>(controller, 0x38A0))
+			if (s.token() != epoch || !s.admitted() || (mode & 1) || controller->isInactive() || !cflMember<uint8_t>(controller, 0x38A0))
 				return kIOReturnSuccess;
 			FBCCheck check;
 			// Unreadable state is no verdict: skip this check rather than turn FBC off
@@ -979,7 +982,7 @@ void IGFX::refreshFBC(void *, void *) {
 				diagProperty(s.fbcGuardDevice, "weg-fbc-check-arb-ctl", check.arbCtl, 64);
 			}
 #endif
-			const bool appleOn = getMember<uint8_t>(controller, 0x38A8) == 1;
+			const bool appleOn = cflMember<uint8_t>(controller, 0x38A8) == 1;
 			if (reason) {
 				// Off through Apple's own path, then keep Apple from enabling it again
 				s.setFBCVeto(reason, check.signature);
@@ -1158,13 +1161,13 @@ IOReturn IGFX::wrapPixels(IOFramebuffer *fb, int mode, int depth, int aperture, 
 	if (!getMember<uint8_t>(fb, 0x1E0) || mode != getMember<int>(fb, 0xA1C0) || depth != getMember<int>(fb, 0xA1C4))
 		return result;
 	auto controller = getMember<void *>(fb, 0x1D0);
-	auto platform = getMember<void *>(controller, 0x1C70);
-	const uint32_t pool = getMember<uint32_t>(controller, 0x2C48);
-	const uint32_t unit = getMember<uint32_t>(controller, 0x2C4C);
-	const uint32_t count = getMember<uint8_t>(controller, 0x2C59);
+	auto platform = cflMember<void *>(controller, 0x1C70);
+	const uint32_t pool = cflMember<uint32_t>(controller, 0x2C48);
+	const uint32_t unit = cflMember<uint32_t>(controller, 0x2C4C);
+	const uint32_t count = cflMember<uint8_t>(controller, 0x2C59);
 	const uint32_t flags = platform ? getMember<uint32_t>(platform, 0x58) : 0;
-	const uint32_t reserved = getMember<uint8_t>(controller, 0x38A2) == 1 ?
-		getMember<uint32_t>(controller, 0x38A4) : (flags & 4U) ? getMember<uint32_t>(platform, 0x18) : 0;
+	const uint32_t reserved = cflMember<uint8_t>(controller, 0x38A2) == 1 ?
+		cflMember<uint32_t>(controller, 0x38A4) : (flags & 4U) ? getMember<uint32_t>(platform, 0x18) : 0;
 	const uint64_t required = static_cast<uint64_t>(unit) * ((flags & 2U) ? 1 : count) + reserved + (9ULL << 20);
 	bool fits = count && unit && reserved && (s.forceFBC || required < pool) &&
 		(s.forceFBC || reserved >= __atomic_load_n(&s.surfaceReservation, __ATOMIC_ACQUIRE)) && !result && pixels && pixels->activeWidth && pixels->activeHeight && pixels->bytesPerRow &&
@@ -1200,19 +1203,19 @@ bool IGFX::fbcReady(void *controller) const {
 	return controller && admitted() && !__atomic_load_n(&fbcVeto, __ATOMIC_ACQUIRE) && (epoch & 7) == Ready && !(mode & 1) &&
 		controller == __atomic_load_n(&powerController, __ATOMIC_ACQUIRE) &&
 		__atomic_load_n(&surfaceToken, __ATOMIC_ACQUIRE) == epoch &&
-		__atomic_load_n(&surfaceMode, __ATOMIC_ACQUIRE) == mode && getMember<uint8_t>(controller, 0x38A0);
+		__atomic_load_n(&surfaceMode, __ATOMIC_ACQUIRE) == mode && cflMember<uint8_t>(controller, 0x38A0);
 }
 
 void IGFX::wrapFBCTimerFired(IOService *controller) {
-	if (callbackIGFX->lifecycle && getMember<uint32_t>(controller, fbcLayout->pipe) != 0xFFFF &&
-		(getMember<uint32_t>(controller, fbcLayout->pipe) != 0 ||
-		 __atomic_load_n(&callbackIGFX->armedTimer, __ATOMIC_ACQUIRE) != getMember<void *>(controller, fbcLayout->timer) ||
+	if (callbackIGFX->lifecycle && cflMember<uint32_t>(controller, 0x38AC) != 0xFFFF &&
+		(cflMember<uint32_t>(controller, 0x38AC) != 0 ||
+		 __atomic_load_n(&callbackIGFX->armedTimer, __ATOMIC_ACQUIRE) != cflMember<void *>(controller, 0x1B60) ||
 		 __atomic_load_n(&callbackIGFX->timerEpoch, __ATOMIC_ACQUIRE) != callbackIGFX->token()))
 		return;
 	// 24H232 may rearm the timer from the callback itself. Read the current
 	// controller fields on each invocation, including the first one after wake.
-	if (getMember<uint32_t>(controller, fbcLayout->pipe) != 0xFFFF &&
-		(!callbackIGFX->fbcReady(controller) || controller->isInactive() || !getMember<void *>(controller, fbcLayout->timer) || !getMember<void *>(controller, fbcLayout->slots)))
+	if (cflMember<uint32_t>(controller, 0x38AC) != 0xFFFF &&
+		(!callbackIGFX->fbcReady(controller) || controller->isInactive() || !cflMember<void *>(controller, 0x1B60) || !cflMember<void *>(controller, 0x2C00)))
 		return;
 	callbackIGFX->orgFBCTimerFired(controller);
 }
@@ -1224,16 +1227,16 @@ void IGFX::wrapUpdateFBC(void *framebuffer, uint32_t event) {
 		return;
 	// Events 1 and 4 can arm the transaction timer. Other events may cancel
 	// it when a transition is pending. Preserve native idle cleanup otherwise.
-	if ((event == 1 || event == 4) && (!callbackIGFX->fbcReady(controller) || static_cast<IOService *>(controller)->isInactive() || !getMember<uint8_t>(controller, fbcLayout->feature)))
+	if ((event == 1 || event == 4) && (!callbackIGFX->fbcReady(controller) || static_cast<IOService *>(controller)->isInactive() || !cflMember<uint8_t>(controller, 0x38A0)))
 		return;
-	if ((event == 1 || event == 4 || getMember<uint8_t>(controller, fbcLayout->armed) == 1) && !getMember<void *>(controller, fbcLayout->timer))
+	if ((event == 1 || event == 4 || cflMember<uint8_t>(controller, 0x1B68) == 1) && !cflMember<void *>(controller, 0x1B60))
 		return;
 	if (callbackIGFX->lifecycle && (event == 1 || event == 4)) {
-		auto slots = getMember<void **>(controller, fbcLayout->slots);
+		auto slots = cflMember<void **>(controller, 0x2C00);
 		if (!slots || slots[0] != framebuffer)
 			return;
-		if (!getMember<uint8_t>(controller, fbcLayout->armed)) {
-			__atomic_store_n(&callbackIGFX->armedTimer, getMember<void *>(controller, fbcLayout->timer), __ATOMIC_RELEASE);
+		if (!cflMember<uint8_t>(controller, 0x1B68)) {
+			__atomic_store_n(&callbackIGFX->armedTimer, cflMember<void *>(controller, 0x1B60), __ATOMIC_RELEASE);
 			__atomic_store_n(&callbackIGFX->timerEpoch, epoch, __ATOMIC_RELEASE);
 		}
 	}
@@ -1317,7 +1320,7 @@ bool IGFX::processKext(KernelPatcher &patcher, size_t index, mach_vm_address_t a
 		(currentFramebufferOpt && currentFramebufferOpt->loadIndex == index)) {
 		
 		if (guardFBCTimer && getRealFramebuffer(index) == &kextIntelCFLFb) {
-			fbcLayout = findFBCTimerLayout(address, size);
+			fbcLayout = findFBCLayout(address, size);
 			if (fbcLayout) {
 				KernelPatcher::RouteRequest route("__ZN21AppleIntelFramebuffer9UpdateFBCEj", wrapUpdateFBC, orgUpdateFBC);
 				if (patcher.routeMultiple(index, &route, 1, address, size)) {
@@ -1524,13 +1527,18 @@ uint32_t IGFX::MMIORegistersReadSupport::wrapReadRegister32(void *controller, ui
 		auto value = s.modMMIORegistersReadSupport.orgReadRegister32(controller, address);
 		if (address == RPSControlPatch::PcodeDataRegister)
 			return s.modRPSControlPatch.filterPcodeData(controller, value);
-		if ((epoch & 7) == AwaitClock && address == 0x46000 && value != UINT32_MAX && (value & 0x7ff)) {
+		// Apple's driver is reading the hardware right now, so CDCLK_CTL can be read with it. Its own reads of
+		// CDCLK_CTL are inline and never come through here
+		uint32_t clock = 0;
+		if ((epoch & 7) == AwaitClock)
+			clock = address == 0x46000 ? value : s.modMMIORegistersReadSupport.orgReadRegister32(controller, 0x46000);
+		if (clock != UINT32_MAX && (clock & 0x7ff)) {
 			void *owner = nullptr;
 			if (__atomic_compare_exchange_n(&s.powerController, &owner, controller, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) || owner == controller) {
 				__atomic_store_n(&s.readyWake, wake, __ATOMIC_RELEASE);
 				if (__atomic_compare_exchange_n(&s.powerToken, &epoch, (epoch & ~7ULL) | Ready, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
 #ifdef DEBUG
-					s.modRPSControlPatch.observeDisplayRead(address, value, (epoch & ~7ULL) | Ready);
+					s.modRPSControlPatch.observeDisplayRead(0x46000, clock, (epoch & ~7ULL) | Ready);
 					s.scheduleFBCWakeSample(controller, (epoch & ~7ULL) | Ready);
 #endif
 					// Every ready generation is checked; compression restarts after every wake (S3 and S4).
