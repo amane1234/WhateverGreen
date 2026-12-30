@@ -39,7 +39,7 @@ Intel 내장 GPU의 **FBC(Frame Buffer Compression)** 와 **동적 FBC(Dynamic F
 | 하이버네이트 디스플레이 사이클 (`-igfxs4cycle`) | Skylake 이상 | `-igfxnos4fix` |
 | DP→HDMI 커넥터 패치(디지털 오디오) | Sandy Bridge 이상, 프레임버퍼 패치를 직접 하지 않을 때 | `-igfxnohdmi` 또는 `disable-hdmi-patches` |
 | 외부 디스플레이 complete modeset | Kaby Lake 이상 (Skylake는 `igfxfcms=1`을 줘야 함) | `igfxfcms`로 조정, `igfxpwr=128`로 끔 |
-| ForceWake 타임아웃 우회 | Kaby/Coffee Lake | — |
+| ForceWake 타임아웃 우회 | Kaby/Coffee/Comet Lake | `-igfxnofwwa` 또는 `disable-force-wake-workaround` (Apple의 원래 방식 사용) |
 | WhateverGreen 자체 | macOS 26까지 | `-wegoff` (그 이후 버전은 `-wegbeta`가 있어야 켜짐) |
 
 - FBC부터 동적 CDCLK까지 앞의 열두 가지는 `igfxpwr` 값과 상관없이 켜지며, `igfxpwr=0`으로는 끌 수 없습니다.

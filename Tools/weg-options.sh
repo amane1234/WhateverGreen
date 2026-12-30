@@ -409,6 +409,7 @@ EOF
       -igfxs4cycle) echo "$word: display off and on after hibernation" ;;
       -igfxnos4fix) echo "$word: turns the hibernation fix off (Personal)" ;;
       -igfxnodiag) echo "$word: turns the diagnostics of Debug builds off" ;;
+      -igfxnofwwa) echo "$word: force wake workaround off, the driver of Apple wakes the GPU" ;;
       -igfxnointeractive) echo "$word: does not favour page flips" ;;
       -igfxflipboost) echo "$word: GPU boost for a late animation frame, with igfxrpsc=6" ;;
       *) found=0 ;;
