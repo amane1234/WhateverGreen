@@ -9,11 +9,14 @@
 #include "kern_guc.hpp"
 #include "kern_igfx_kexts.hpp"
 #include "kern_igfx_uuid.hpp"
+#include "kern_igfx_guc70.hpp"
 
 #include <Headers/kern_api.hpp>
 #include <Headers/kern_cpu.hpp>
+#include <Headers/kern_iokit.hpp>
 
 #include <kern/thread_call.h>
+#include <IOKit/IOBufferMemoryDescriptor.h>
 
 // GDRST, the bits of i915: 0 is the whole GPU, 5 is GuC
 static void resetGPUDomain(uint8_t *mmio, uint32_t domain) {
@@ -37,6 +40,22 @@ static constexpr uint64_t HuCGGTTBias = 0x100000 - HuCWOPCMBase;
 static constexpr size_t HuCBufferSize = 0x40000;
 static_assert(HuCFirmwareKBLSize + GuCFirmwareSignatureSize <= HuCBufferSize, "HuC buffer");
 
+// The DMA engine of GuC, which copies HuC too: from GGTT to WOPCM (uc_fw_xfer)
+static bool uosDMA(uint8_t *mmio, uint64_t source, uint32_t destination, uint32_t size, uint32_t flags) {
+	auto reg = [mmio](uint32_t offset) { return reinterpret_cast<volatile uint32_t *>(mmio + offset); };
+	*reg(0xC300) = static_cast<uint32_t>(source);
+	*reg(0xC304) = static_cast<uint32_t>(source >> 32) & 0xFFFF;
+	*reg(0xC308) = destination;
+	*reg(0xC30C) = 7U << 16; // WOPCM
+	*reg(0xC310) = size;
+	*reg(0xC314) = ((flags | 1) << 16) | flags | 1; // set the flags and START_DMA
+	for (size_t i = 0; i < 1000 && (*reg(0xC314) & 1); i++)
+		IODelay(100);
+	const bool done = !(*reg(0xC314) & 1);
+	*reg(0xC314) = flags << 16; // clear the flags
+	return done;
+}
+
 // i915 4.19 intel_wopcm_init_hw() and huc_fw_xfer(). The WOPCM registers take one write until the GPU is reset
 // and Apple writes them without the HuC bit, so they are written first
 static bool hucUpload(uint8_t *mmio, uint64_t image) {
@@ -48,18 +67,379 @@ static bool hucUpload(uint8_t *mmio, uint64_t image) {
 		SYSLOG("igfx", "HuC: WOPCM is already locked, size %08X offset %08X", size, base);
 		return false;
 	}
-	*reg(0xC300) = static_cast<uint32_t>(image);
-	*reg(0xC304) = static_cast<uint32_t>(image >> 32) & 0xFFFF;
-	*reg(0xC308) = 0;
-	*reg(0xC30C) = 7U << 16; // WOPCM
-	*reg(0xC310) = HuCFirmwareKBLSize;
-	*reg(0xC314) = 0x02010201; // set HUC_UKERNEL and START_DMA
-	for (size_t i = 0; i < 1000 && (*reg(0xC314) & 1); i++)
-		IODelay(100);
-	const bool done = !(*reg(0xC314) & 1);
-	*reg(0xC314) = 0x02000000; // clear HUC_UKERNEL
+	const bool done = uosDMA(mmio, image, 0, HuCFirmwareKBLSize, 1U << 9); // HUC_UKERNEL
 	SYSLOG_COND(!done, "igfx", "HuC: the DMA did not finish");
 	return done;
+}
+
+// -igfxguc70: GuC 70.1.1 and HuC 4.0.0 as i915 6.12 loads them on Kaby Lake, without GuC submission. The host
+// scheduler of Apple keeps the GPU, nothing else talks to this GuC. The first step towards submission with it
+static mach_vm_address_t guc70BufferWithOptions, guc70BufferAddress, guc70ForceWake;
+static mach_vm_address_t guc70ResetOnWake, guc70CurrentContext; // of IGHardwareCommandStreamer5, for -igfxguc70run
+
+void IGFX::setupGuC70(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) {
+	// The accel task and the register window were read at their offsets in 24H232 only
+	static constexpr uint8_t build[] {0xBE, 0x1C, 0xE6, 0x80, 0x99, 0x5C, 0x34, 0xCA, 0x97, 0x59, 0xC7, 0x87, 0x84, 0x20, 0xCF, 0x73};
+	if (BaseDeviceInfo::get().cpuGeneration == CPUInfo::CpuGeneration::Skylake || !matchesUUID(address, size, build)) {
+		SYSLOG("igfx", "GuC70: only the KBL accelerator of macOS 15.8.2 is supported, off");
+		guc70 = false;
+		return;
+	}
+	guc70BufferWithOptions = patcher.solveSymbol(index, "__ZN20IGSharedMappedBuffer11withOptionsEP11IGAccelTaskmjj", address, size);
+	guc70BufferAddress = patcher.solveSymbol(index, "__ZNK14IGMappedBuffer20getGPUVirtualAddressEv", address, size);
+	guc70ForceWake = patcher.solveSymbol(index, "__ZN16IntelAccelerator13SafeForceWakeEbj", address, size);
+	patcher.clearError();
+	if (!guc70BufferWithOptions || !guc70BufferAddress || !guc70ForceWake) {
+		SYSLOG("igfx", "GuC70: symbols of the accelerator not found, off");
+		guc70 = false;
+	}
+	if (guc70Run) {
+		guc70ResetOnWake = patcher.solveSymbol(index, "__ZN26IGHardwareCommandStreamer511resetOnWakeEv", address, size);
+		guc70CurrentContext = patcher.solveSymbol(index, "__ZNK26IGHardwareCommandStreamer517getCurrentContextEv", address, size);
+		patcher.clearError();
+		if (!guc70ResetOnWake || !guc70CurrentContext) {
+			SYSLOG("igfx", "GuC70: symbols of the command streamer not found, no run");
+			guc70Run = false;
+		}
+	}
+}
+
+// One request through SOFT_SCRATCH, the only way before the buffers exist (intel_guc_send_mmio)
+static bool guc70Send(uint8_t *mmio, const uint32_t (&request)[4]) {
+	auto reg = [mmio](uint32_t offset) { return reinterpret_cast<volatile uint32_t *>(mmio + offset); };
+	for (uint32_t i = 0; i < 4; i++)
+		*reg(0xC180 + i * 4) = request[i];
+	(void) *reg(0xC18C);
+	*reg(0xC4C8) = 1; // GUC_SEND_INTERRUPT
+	for (size_t i = 0; i < 1000; i++) {
+		const uint32_t answer = *reg(0xC180);
+		if (GuC70::hxgFromGuC(answer) && GuC70::hxgType(answer) != GuC70::HxgBusy)
+			return GuC70::hxgType(answer) == GuC70::HxgSuccess;
+		IODelay(100);
+	}
+	return false;
+}
+
+// The buffers after CONTROL_CTB, polled. What GuC sent is kept for the report
+struct GuC70Link {
+	uint8_t *mmio, *ct;
+	uint16_t fence {0};
+	struct { uint16_t fence; uint32_t header; } seen[8] {};
+	uint32_t count {0};
+
+	template <size_t N>
+	bool send(const uint32_t (&action)[N]) {
+		auto &desc = *reinterpret_cast<GuC70::CtDesc *>(ct);
+		auto ring = reinterpret_cast<uint32_t *>(ct + 2 * GuC70::CtDescSize);
+		if (!GuC70::ctWrite(desc, ring, GuC70::CtH2GSize / 4, ++fence, action, N))
+			return false;
+		__asm__ volatile("sfence" ::: "memory");
+		*reinterpret_cast<volatile uint32_t *>(mmio + 0xC4C8) = 1; // GUC_SEND_INTERRUPT
+		return true;
+	}
+
+	// The HXG header of the next message, 0 if there is none
+	uint32_t receive(uint16_t &from) {
+		auto &desc = *reinterpret_cast<GuC70::CtDesc *>(ct + GuC70::CtDescSize);
+		auto ring = reinterpret_cast<const uint32_t *>(ct + 2 * GuC70::CtDescSize + GuC70::CtH2GSize);
+		uint32_t header = 0;
+		if (GuC70::ctRead(desc, ring, GuC70::CtG2HSize / 4, from, header) != 1)
+			return 0;
+		if (count < arrsize(seen))
+			seen[count++] = {from, header};
+		return header;
+	}
+
+	// Reads until wanted(fence, header) is true and returns that header, 0 after ms
+	template <typename T>
+	uint32_t wait(uint32_t ms, T wanted) {
+		for (uint32_t i = 0; i < ms;) {
+			uint16_t from = 0;
+			const uint32_t header = receive(from);
+			if (!header) {
+				IOSleep(1);
+				i++;
+			} else if (wanted(from, header)) {
+				return header;
+			}
+		}
+		return 0;
+	}
+};
+
+// Apple's streamer of the video enhance engine if the host scheduler has it and it is idle, else nullptr. Apple uses
+// the engine for video processing only, so nothing has at the start of the accelerator
+static void *guc70VideoEnhance(void *accelerator, uint8_t *mmio) {
+	auto is = [](void *object, const char *name) {
+		return object && !strcmp(static_cast<OSObject *>(object)->getMetaClass()->getClassName(), name);
+	};
+	auto scheduler = getMember<void *>(accelerator, 0x1208);
+	if (!is(scheduler, "IGScheduler5"))
+		return nullptr;
+	auto streamer = getMember<void *>(scheduler, 0xCB8);
+	// The status buffer register resetOnWake writes says which engine the streamer is of
+	if (!is(streamer, "IGHardwareCommandStreamer5") ||
+		getMember<uint32_t>(getMember<void *>(streamer, 0x50), 0x1D) != 0x1A3A0 ||
+		reinterpret_cast<void *(*)(void *)>(guc70CurrentContext)(streamer) ||
+		!(*reinterpret_cast<volatile uint32_t *>(mmio + 0x1A09C) & (1U << 9))) // MODE_IDLE
+		return nullptr;
+	return streamer;
+}
+
+// The registers of the video enhance engine a run changes, as Apple left them
+struct GuC70Engine {
+	static constexpr uint32_t Base = 0x1A000;
+	// HWS_PGA, HWSTAM, MI_MODE, IMR and MODE, MI_MODE and MODE are masked
+	static constexpr uint32_t Registers[5] {0x80, 0x98, 0x9C, 0xA8, 0x29C};
+	uint32_t saved[5], status;
+
+	void save(uint8_t *mmio) {
+		for (size_t i = 0; i < arrsize(Registers); i++)
+			saved[i] = *reinterpret_cast<volatile uint32_t *>(mmio + Base + Registers[i]);
+		status = *reinterpret_cast<volatile uint32_t *>(mmio + Base + 0x3A0); // context status buffer pointers
+	}
+
+	// Takes the engine away from GuC and resets both, the streamer of Apple has to be resynced after it
+	void giveBack(uint8_t *mmio) const {
+		auto reg = [mmio](uint32_t offset) { return reinterpret_cast<volatile uint32_t *>(mmio + offset); };
+		*reg(Base + 0x29C) = 0x40000000; // GFX_INTERRUPT_STEERING off
+		*reg(0xC558) = 0;
+		resetGPUDomain(mmio, 1U << 5); // GEN9_GRDOM_GUC, nothing writes the ports of the engine from here
+		// gen8_engine_reset_prepare(), then GEN6_GRDOM_VECS, which puts the context status buffer back too
+		*reg(Base + 0xD0) = 0x00010001;
+		for (size_t i = 0; i < 100 && !(*reg(Base + 0xD0) & 2); i++)
+			IODelay(10);
+		resetGPUDomain(mmio, 1U << 4);
+		*reg(Base + 0xD0) = 0x00010000;
+		for (size_t i = 0; i < arrsize(Registers); i++)
+			*reg(Base + Registers[i]) = Registers[i] == 0x9C || Registers[i] == 0x29C ? saved[i] | 0xFFFF0000 : saved[i];
+	}
+};
+constexpr uint32_t GuC70Engine::Registers[5];
+
+// The try of submission: GuC has the video enhance engine alone and one context that stores a dword. i915 6.12 has no
+// such path before Gen11, the interrupt wiring is that of i915 4.19 (guc_interrupts_capture). The caller gives the
+// engine back. `image` is four zeroed pages at `ggtt`: the context, its ring and the target
+static void guc70Submit(GuC70Link &link, uint8_t *image, uint32_t ggtt, uint64_t pml4, uint32_t statusBefore, char *text, size_t room) {
+	using namespace GuC70;
+	static constexpr uint32_t Engine = GuC70Engine::Base, Value = 0x70C0FFEE, Context = 1;
+	auto mmio = link.mmio;
+	auto reg = [mmio](uint32_t offset) { return reinterpret_cast<volatile uint32_t *>(mmio + offset); };
+	auto target = reinterpret_cast<volatile uint32_t *>(image + 3 * PageSize);
+	const uint32_t tail = fillRing(reinterpret_cast<uint32_t *>(image + 2 * PageSize), ggtt + 3 * PageSize, Value);
+	fillContext(reinterpret_cast<uint32_t *>(image + PageSize), Engine, ggtt + 2 * PageSize, PageSize, tail, pml4);
+
+	SYSLOG("igfx", "GuC70: run, engine to GuC");
+	*reg(Engine + 0x29C) = 0x40004000;       // GFX_INTERRUPT_STEERING on
+	*reg(0xC558) = 0xFFFEFFFE;               // GUC_WD_VECS_IER: all but the user interrupts
+	*reg(Engine + 0xA8) = ~((1U << 8) | 1U); // IMR: context switch and user interrupt
+	*reg(Engine + 0x9C) = 1U << 24;          // STOP_RING off
+
+	SYSLOG("igfx", "GuC70: run, submitting");
+	uint32_t registration[12];
+	registerContext(registration, Context, VideoEnhanceClass, contextDescriptor(ggtt));
+	uint32_t policy[8];
+	contextPolicy(policy, Context);
+	const uint32_t enable[] {fastRequest(ActionModeSet), Context, 1};
+	const bool sent = link.send(registration) && link.send(policy) && link.send(enable);
+	for (uint32_t ms = 0; ms < 1000 && *target != Value; ms++) {
+		uint16_t from = 0;
+		while (link.receive(from)) {}
+		IOSleep(1);
+	}
+	const bool executed = *target == Value;
+	const uint32_t execlist = *reg(Engine + 0x234), element = *reg(Engine + 0x238), status = *reg(Engine + 0x3A0),
+		head = *reg(Engine + 0x34), mode = *reg(Engine + 0x9C), guc = *reg(0xC000);
+
+	SYSLOG("igfx", "GuC70: run %sexecuted", executed ? "" : "not ");
+	const uint32_t disable[] {fastRequest(ActionModeSet), Context, 0};
+	if (link.send(disable))
+		link.wait(200, [](uint16_t, uint32_t header) { return hxgAction(header) == ActionModeDone; });
+	const uint32_t deregister[] {fastRequest(ActionDeregister), Context};
+	if (link.send(deregister))
+		link.wait(200, [](uint16_t, uint32_t header) { return hxgAction(header) == ActionDeregisterDone; });
+
+	size_t used = strlen(text);
+	used += snprintf(text + used, room - used, "; run: %sexecuted, %ssent, execlist %08X %08X, CSB %08X was %08X, head %08X, MI_MODE %08X, GUC_STATUS %08X, GuC said",
+		executed ? "" : "not ", sent ? "" : "not ", execlist, element, status, statusBefore, head, mode, guc);
+	for (uint32_t i = 0; i < link.count && used < room; i++)
+		used += snprintf(text + used, room - used, " %u:%08X", link.seen[i].fence, link.seen[i].header);
+}
+
+// Waits for a field of a register to reach a value
+static bool guc70Wait(uint8_t *mmio, uint32_t offset, uint32_t shift, uint32_t mask, uint32_t value, uint32_t ms) {
+	auto reg = reinterpret_cast<volatile uint32_t *>(mmio + offset);
+	for (uint32_t i = 0; i < ms; i++) {
+		if (((*reg >> shift) & mask) == value)
+			return true;
+		IOSleep(1);
+	}
+	return false;
+}
+
+void IGFX::loadGuC70(IOService *accelerator, IOService *provider) {
+	using namespace GuC70;
+	auto report = [accelerator](const char *text) {
+		SYSLOG("igfx", "GuC70: %s", text);
+		accelerator->setProperty("weg-guc70", text);
+	};
+
+	auto mmio = getMember<uint8_t *>(accelerator, 0x11F8);
+	auto task = getMember<void *>(accelerator, 0x150);
+	if (!mmio || !task || !provider)
+		return report("no registers, accel task or PCI device");
+	auto reg = [mmio](uint32_t offset) { return reinterpret_cast<volatile uint32_t *>(mmio + offset); };
+
+	Image guc {}, huc {};
+	if (!parse(GuC70FirmwareKBL, GuC70FirmwareKBLSize, guc) || !parse(HuC4FirmwareKBL, HuC4FirmwareKBLSize, huc) ||
+		!wopcmFits(guc.upload, huc.upload))
+		return report("the firmware headers do not fit");
+	const uint32_t bias = WOPCMTotal - wopcmBase(huc.upload);
+
+	// shortcut: the buffers stay allocated after a failure, it happens once per boot and GuC may still hold them
+	struct Buffer { uint8_t *cpu; uint32_t ggtt; };
+	auto allocate = [task, bias](uint32_t size) {
+		auto object = reinterpret_cast<void *(*)(void *, unsigned long, unsigned int, unsigned int)>(guc70BufferWithOptions)(task, size, 2, 0);
+		Buffer buffer {};
+		if (!object)
+			return buffer;
+		auto address = reinterpret_cast<uint64_t (*)(void *)>(guc70BufferAddress)(object);
+		if (address < bias || address + size > GGTTTop)
+			return buffer;
+		buffer = {static_cast<uint8_t **>(object)[7], static_cast<uint32_t>(address)};
+		bzero(buffer.cpu, size);
+		return buffer;
+	};
+	auto gucFile = allocate(alignUp(GuC70FirmwareKBLSize, PageSize));
+	// i915 gives GuC a copy of the HuC signature at a page boundary (uc_fw_rsa_data_create)
+	const uint32_t hucSignature = alignUp(HuC4FirmwareKBLSize, PageSize);
+	auto hucFile = allocate(hucSignature + PageSize);
+	auto log = allocate(LogSize);
+	auto ads = allocate(adsSize(guc.privateData));
+	auto ct = allocate(CtSize);
+	auto context = allocate(guc70Run ? 4 * PageSize : PageSize);
+	if (!gucFile.cpu || !hucFile.cpu || !log.cpu || !ads.cpu || !ct.cpu || !context.cpu)
+		return report("no usable buffers");
+	// The page table of the context of the run, empty: commands through GGTT never walk it
+	// shortcut: stays allocated, once per boot
+	uint64_t pml4 = 0;
+	if (guc70Run) {
+		auto page = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task, kIODirectionInOut | kIOMemoryPhysicallyContiguous,
+			PageSize, 0x7FFFFFF000ULL);
+		if (!page)
+			return report("no page for the page table");
+		bzero(page->getBytesNoCopy(), PageSize);
+		pml4 = page->getPhysicalSegment(0, nullptr, kIOMemoryMapperNone);
+	}
+	lilu_os_memcpy(gucFile.cpu, GuC70FirmwareKBL, GuC70FirmwareKBLSize);
+	lilu_os_memcpy(hucFile.cpu, HuC4FirmwareKBL, HuC4FirmwareKBLSize);
+	lilu_os_memcpy(hucFile.cpu + hucSignature, HuC4FirmwareKBL + huc.upload, SignatureSize);
+	auto forceWake = reinterpret_cast<void (*)(void *, bool, uint32_t)>(guc70ForceWake);
+	forceWake(accelerator, true, 7);
+	// Decided before the load, GuC gets the scheduler and the one engine only for the run
+	void *streamer = guc70Run ? guc70VideoEnhance(accelerator, mmio) : nullptr;
+	GuC70Engine engine {};
+	if (streamer)
+		engine.save(mmio); // before GuC sees the engine
+
+	uint32_t param[ParamCount];
+	// Byte reads, as WEG fakes the device id in the wider ones (wrapConfigRead16)
+	const uint16_t device = WIOKit::readPCIConfigValue(provider, WIOKit::kIOPCIConfigDeviceID, 0, 8) |
+		(WIOKit::readPCIConfigValue(provider, WIOKit::kIOPCIConfigDeviceID + 1, 0, 8) << 8);
+	params(param, log.ggtt, ads.ggtt, device, WIOKit::readPCIConfigValue(provider, WIOKit::kIOPCIConfigRevisionID, 0, 8), streamer != nullptr);
+
+	char text[512];
+	auto finish = [&](bool running) {
+		if (streamer)
+			engine.giveBack(mmio);
+		else if (!running)
+			resetGPUDomain(mmio, 1U << 5); // GEN9_GRDOM_GUC
+		forceWake(accelerator, false, 7);
+		// Apple's own resync of the context status buffer, after our ForceWake as it takes its own
+		if (streamer)
+			reinterpret_cast<void (*)(void *)>(guc70ResetOnWake)(streamer);
+		report(text);
+	};
+
+	const uint32_t size = wopcmSize(huc.upload), base = wopcmBase(huc.upload);
+	*reg(0xC050) = size | 1; // GUC_WOPCM_SIZE and its lock
+	*reg(0xC340) = base | 3; // DMA_GUC_WOPCM_OFFSET, valid, and GuC loads the HuC
+	if ((*reg(0xC050) & 0xFFFFF001) != (size | 1) || (*reg(0xC340) & 0xFFFFC003) != (base | 3)) {
+		snprintf(text, sizeof(text), "WOPCM is already locked, size %08X offset %08X", *reg(0xC050), *reg(0xC340));
+		return finish(false);
+	}
+
+	// The new pages of GGTT for GuC (guc_ggtt_invalidate)
+	__asm__ volatile("sfence" ::: "memory");
+	*reg(0x101008) = 1; // GFX_FLSH_CNTL
+	*reg(0x4274) = 1;   // GEN8_GTCR
+
+	// i915 tries three times on Gen9, with a reset before each one (__uc_init_hw)
+	bool ready = false;
+	for (uint32_t attempt = 0; attempt < 3 && !ready; attempt++) {
+		resetGPUDomain(mmio, 1U << 5);
+		bzero(ads.cpu, adsSize(guc.privateData));
+		fillAds(ads.cpu, ads.ggtt, streamer ? 1U << VideoEnhanceClass : AllClasses);
+		if (!uosDMA(mmio, hucFile.ggtt, 0, huc.upload, 1U << 9)) // HUC_UKERNEL
+			continue;
+		*reg(0xC180) = 0;
+		for (uint32_t i = 0; i < ParamCount; i++)
+			*reg(0xC184 + i * 4) = param[i];
+		// guc_prepare_xfer()
+		*reg(0xC064) = 0x8607;       // GUC_SHIM_CONTROL
+		*reg(0x13816C) = 1;          // GEN9_GT_PM_CONFIG: doorbells
+		*reg(0x9424) |= 1U << 4;     // GEN7_MISCCPCTL: DOP clock gating of the GuC clocks
+		*reg(0xA178) = 0x1FF;        // GUC_ARAT_C6DIS
+		for (uint32_t i = 0; i < SignatureSize / 4; i++)
+			*reg(0xC200 + i * 4) = word(gucFile.cpu + guc.upload, i);
+		if (!uosDMA(mmio, gucFile.ggtt, 0x2000, guc.upload, 1U << 4)) // UOS_MOVE
+			continue;
+		ready = guc70Wait(mmio, 0xC000, 8, 0xFF, 0xF0, 1000); // GUC_STATUS, the firmware is ready
+	}
+	if (!ready) {
+		snprintf(text, sizeof(text), "GuC did not start, GUC_STATUS %08X", *reg(0xC000));
+		return finish(false);
+	}
+
+	// intel_guc_ct_enable(): the buffer from GuC first, then the one to it
+	const struct { uint32_t key, value; bool address; } config[] {
+		{KeyG2HDesc, ct.ggtt + CtDescSize, true}, {KeyG2HAddress, ct.ggtt + 2 * CtDescSize + CtH2GSize, true}, {KeyG2HSize, CtG2HSize, false},
+		{KeyH2GDesc, ct.ggtt, true}, {KeyH2GAddress, ct.ggtt + 2 * CtDescSize, true}, {KeyH2GSize, CtH2GSize, false}
+	};
+	uint32_t request[4];
+	for (auto &entry : config) {
+		selfCfg(request, entry.key, entry.value, entry.address);
+		if (!guc70Send(mmio, request)) {
+			snprintf(text, sizeof(text), "GuC runs, buffer setting %X refused with %08X", entry.key, *reg(0xC180));
+			return finish(false);
+		}
+	}
+	const uint32_t enable[4] {ActionControlCtb, 1, 0, 0};
+	if (!guc70Send(mmio, enable)) {
+		snprintf(text, sizeof(text), "GuC runs, the buffers were not enabled, answer %08X", *reg(0xC180));
+		return finish(false);
+	}
+
+	// intel_huc_auth() by GuC. The answer is polled, the GuC interrupt stays off
+	GuC70Link link {mmio, ct.cpu};
+	const uint32_t action[] {ActionAuthHuC, hucFile.ggtt + hucSignature};
+	uint32_t answer = 0;
+	if (link.send(action))
+		answer = link.wait(1000, [&link](uint16_t from, uint32_t header) {
+			return from == link.fence && hxgFromGuC(header) && hxgType(header) != HxgBusy;
+		});
+	const bool verified = guc70Wait(mmio, 0xD3B0, 7, 1, 1, 500); // HUC_STATUS2, HUC_FW_VERIFIED
+	snprintf(text, sizeof(text), "GuC %u.%u.%u running, HuC %sauthenticated, answer %08X, HUC_STATUS2 %08X, device %04X",
+			 guc.version >> 16, (guc.version >> 8) & 0xFF, guc.version & 0xFF, verified ? "" : "not ", answer, *reg(0xD3B0), device);
+
+	if (streamer) {
+		link.count = 0;
+		guc70Submit(link, context.cpu, context.ggtt, pml4, engine.status, text, sizeof(text));
+	} else if (guc70Run) {
+		const size_t used = strlen(text);
+		snprintf(text + used, sizeof(text) - used, "; run: skipped, not IGScheduler5 or the video enhance engine is busy, MI_MODE %08X", *reg(0x1A09C));
+	}
+	finish(verified);
 }
 
 bool IGFX::wrapLoadGuCBinary(void *that, bool flag) {

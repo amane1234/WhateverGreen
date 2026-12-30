@@ -525,6 +525,17 @@ private:
 	bool loadHuC {false};
 
 	/**
+	 *  -igfxguc70: load GuC 70 and HuC 4 next to the host scheduler
+	 */
+	bool guc70 {false};
+	/**
+	 *  -igfxguc70run: then submit one context of the video enhance engine through it
+	 */
+	bool guc70Run {false};
+	void setupGuC70(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size);
+	void loadGuC70(IOService *accelerator, IOService *provider);
+
+	/**
 	 *  IntelAccelerator::SafeForceWake, not routed
 	 */
 	mach_vm_address_t orgSafeForceWake {};
