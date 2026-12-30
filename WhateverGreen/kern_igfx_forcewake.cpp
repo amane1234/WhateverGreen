@@ -133,6 +133,15 @@ void IGFX::ForceWakeWorkaround::init() {
 	requiresMMIORegistersWriteAccess = true;
 }
 
+void IGFX::ForceWakeWorkaround::processKernel(KernelPatcher &, DeviceInfo *info) {
+	// Apple's own function then, which RPSControlPatch::observeWake watches for the features that need it
+	if (enabled && (checkKernelArgument("-igfxnofwwa") ||
+		(info->videoBuiltin && propertyOn(info->videoBuiltin, "disable-force-wake-workaround")))) {
+		SYSLOG("igfx", "the force wake workaround is off");
+		enabled = false;
+	}
+}
+
 void IGFX::ForceWakeWorkaround::processGraphicsKext(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) {
 	KernelPatcher::RouteRequest request = {
 		"__ZN16IntelAccelerator26SafeForceWakeMultithreadedEbjj",

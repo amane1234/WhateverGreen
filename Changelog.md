@@ -1,6 +1,7 @@
  WhateverGreen Changelog
 =======================
 #### v1.7.2
+- The workaround for rare force wake timeout panics is on for Comet Lake (CPU models 165 and 166) too, as proposed by magnaprog in upstream pull request 131. `-igfxnofwwa` / `disable-force-wake-workaround` turns it off on every generation and leaves the wake to Apple's driver (not tested on hardware)
 - Removed `-igfxvblboost`, `-igfxfreqprofile`, `-igfxrc6fix` / `enable-rc6-fix` (it only reported) and the GuC snapshots that Debug builds with `igfxfw=1` wrote to `/var/log/weg-guc.txt` every 10 s, waking the GPU. The log says so when one of the boot-args is still given
 - The power management sources are split by feature, and `kern_igfx_defaults.hpp` is the only source file in which the experimental and the Personal branch differ. No change in behaviour intended (not booted).
 - Fixed `igfxpwr=4` leaving the display clock too low for an external display that is connected while the panel is on, unless `-igfxs4cycle` was set too: the displays are turned off and on for it without that option now (not tested on hardware)

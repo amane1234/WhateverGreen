@@ -34,7 +34,7 @@ This is a fork of [acidanthera/WhateverGreen](https://github.com/acidanthera/Wha
 - Allows non-supported cards to use HW video encoder (`-radcodec`)
 - Fixes choppy video playback on Intel Kaby Lake and newer.
 - Fixes black screen on Intel HD since 10.15.5.
-- Adds workaround for rare force wake timeout panics on Intel KBL and CFL.
+- Adds workaround for rare force wake timeout panics on Intel KBL, CFL and CML.
 - Supports all valid Core Display Clock (CDCLK) freqencies on Intel ICL platforms.
 - Fixes the kernel panic caused by an incorrectly calculated amount of DVMT pre-allocated memory on Intel ICL platforms.
 - Makes brightness transitions smoother on Intel IVB+ platforms.
@@ -197,6 +197,7 @@ From a checkout:
 | `igfxdpst=1` to `4` | `dpst-level` property on IGPU | Content adaptive backlight (Intel DPST) for the internal LCD panel on Kaby, Coffee and Comet Lake. `1` only measures, `2` to `4` reduce the backlight by up to 10, 20 or 30% and brighten the pixels instead. Off by default. **Not tested on hardware.** See "Content adaptive backlight" in `Manual/IntelPowerExperiments.md`. On macOS 14.8.10 the inlined writes of the framebuffer are hooked for it, **never booted** |
 | `dc6config=0`-`3` | `dc6config` property on IGPU | DC6 setting read by the Apple framebuffer (Apple boot argument, default 3) |
 | `-igfxnodiag` | `disable-power-diagnose` property on IGPU | Turn the observation of DEBUG binaries off, e.g. to measure power |
+| `-igfxnofwwa` | `disable-force-wake-workaround` property on IGPU | Turn the workaround for force wake timeout panics off and leave the wake to Apple's driver (it is on by default, as upstream) |
 | `-igfxnofbc` | `disable-fbc` property on IGPU | Turn FBC off, even if `igfxpwr` or `igfxfbc` asks for it |
 | `-igfxnopg` | `disable-power-gating` property on IGPU | Turn power gating off, even if `igfxpwr` asks for it |
 | `-igfxnosagv` | `disable-sagv` property on IGPU | Turn SAGV management off, even if `igfxpwr` asks for it |
