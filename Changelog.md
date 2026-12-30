@@ -1,6 +1,7 @@
  WhateverGreen Changelog
 =======================
 #### v1.7.1
+- Added `-igfxhuc` / `enable-huc` (off by default; authentication seen after sleep on one Comet Lake laptop, the H.264 encode bitrates did not change): with `igfxfw=1` the Intel HuC firmware 2.00.1810 (linux-firmware, `Manual/LICENSE.i915`) is loaded before GuC and authenticated through it, on the KBL accelerator of macOS 15.8.2
 - Added `-igfxs4handoff` (`enable-hibernate-display-handoff`, CFL and KBL framebuffer, on by default with the CFL one and only when given with the KBL one, which is not tested on hardware; `-igfxnos4handoff` or `disable-hibernate-display-handoff` turns it off) to turn off the display the firmware has lit before the first modeset after a wake from hibernation, as Apple's driver does at boot, so that the panel does not have to be turned off and on afterwards. The cycle of `-igfxs4cycle` still runs if the registers do not show success. Works on a Comet Lake laptop with macOS 15.8.2
 - `-igfxblt` uses the hooks of `-igfxblr` when the Coffee Lake framebuffer calls `WriteRegister32` for the backlight, as that of macOS 15.8.2 does. It changed nothing there before, and the panel stayed dark on a laptop that needs the fix (the fallback is not tested on hardware)
 - The workaround for rare force wake timeout panics is on for Comet Lake (CPU models 165 and 166) too, as proposed by magnaprog in upstream pull request 131. `-igfxnofwwa` / `disable-force-wake-workaround` turns it off on every generation and leaves the wake to Apple's driver (not tested on hardware)

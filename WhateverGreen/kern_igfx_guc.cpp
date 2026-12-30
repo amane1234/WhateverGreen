@@ -25,6 +25,43 @@ static void resetGPUDomain(uint8_t *mmio, uint32_t domain) {
 		SYSLOG("igfx", "reset %X did not finish", domain);
 }
 
+// Where GuC starts in WOPCM and the size of its part, the values of Apple's own loader of HuC. HuC goes below.
+// The GuC only values that Apple writes otherwise (0x80000 both) leave no room for it on Gen9
+static constexpr uint32_t HuCWOPCMBase = 0x64000, HuCWOPCMSize = 0x8C000;
+// i915 4.19: intel_wopcm_init() and gen9_check_dword_gap()
+static_assert(HuCFirmwareKBLSize + 0x4000 <= HuCWOPCMBase, "HuC does not fit below GuC");
+static_assert(HuCWOPCMBase + 0x24000 + sizeof(uint32_t) <= HuCWOPCMSize, "Gen9 WOPCM gap");
+static_assert(HuCWOPCMBase + HuCWOPCMSize <= 0x100000, "WOPCM is 1 MB");
+// GuC does not read GGTT addresses below this (guc_init_ggtt_pin_bias)
+static constexpr uint64_t HuCGGTTBias = 0x100000 - HuCWOPCMBase;
+static constexpr size_t HuCBufferSize = 0x40000;
+static_assert(HuCFirmwareKBLSize + GuCFirmwareSignatureSize <= HuCBufferSize, "HuC buffer");
+
+// i915 4.19 intel_wopcm_init_hw() and huc_fw_xfer(). The WOPCM registers take one write until the GPU is reset
+// and Apple writes them without the HuC bit, so they are written first
+static bool hucUpload(uint8_t *mmio, uint64_t image) {
+	auto reg = [mmio](uint32_t offset) { return reinterpret_cast<volatile uint32_t *>(mmio + offset); };
+	*reg(0xC050) = HuCWOPCMSize | 1; // GUC_WOPCM_SIZE and its lock
+	*reg(0xC340) = HuCWOPCMBase | 3; // DMA_GUC_WOPCM_OFFSET, valid, and GuC loads the HuC
+	const uint32_t size = *reg(0xC050), base = *reg(0xC340);
+	if ((size & 0xFFFFF001) != (HuCWOPCMSize | 1) || (base & 0xFFFFC003) != (HuCWOPCMBase | 3)) {
+		SYSLOG("igfx", "HuC: WOPCM is already locked, size %08X offset %08X", size, base);
+		return false;
+	}
+	*reg(0xC300) = static_cast<uint32_t>(image);
+	*reg(0xC304) = static_cast<uint32_t>(image >> 32) & 0xFFFF;
+	*reg(0xC308) = 0;
+	*reg(0xC30C) = 7U << 16; // WOPCM
+	*reg(0xC310) = HuCFirmwareKBLSize;
+	*reg(0xC314) = 0x02010201; // set HUC_UKERNEL and START_DMA
+	for (size_t i = 0; i < 1000 && (*reg(0xC314) & 1); i++)
+		IODelay(100);
+	const bool done = !(*reg(0xC314) & 1);
+	*reg(0xC314) = 0x02000000; // clear HUC_UKERNEL
+	SYSLOG_COND(!done, "igfx", "HuC: the DMA did not finish");
+	return done;
+}
+
 bool IGFX::wrapLoadGuCBinary(void *that, bool flag) {
 	bool r = false;
 	DBGLOG("igfx", "attempting to load firmware for %d scheduler for cpu gen %d",
@@ -41,10 +78,31 @@ bool IGFX::wrapLoadGuCBinary(void *that, bool flag) {
 		forceWake(accelerator, true, 7);
 	}
 
+	// Allocated once and kept for the loads after sleep and a GPU reset
+	static uint64_t huc;
+	if (!huc && mmio && callbackIGFX->loadHuC) {
+		auto buffer = FunctionCast(wrapIgBufferWithOptions, callbackIGFX->orgIgBufferWithOptions)(
+			getMember<void *>(accelerator, 0x150), HuCBufferSize, 2, 0);
+		if (buffer) {
+			// The image and its signature, laid out as in the file
+			lilu_os_memcpy(static_cast<uint8_t **>(buffer)[7], HuCFirmwareKBL, HuCFirmwareKBLSize + GuCFirmwareSignatureSize);
+			huc = FunctionCast(wrapIgBufferGetGpuVirtualAddress, callbackIGFX->orgIgBufferGetGpuVirtualAddress)(buffer);
+		}
+		if (huc < HuCGGTTBias) {
+			SYSLOG("igfx", "HuC: no usable buffer for the firmware, address %llX", huc);
+			huc = 0;
+			callbackIGFX->loadHuC = false; // not on every wake
+		}
+	}
+	bool hucSent = false;
+
 	// i915 tries the load up to three times on Gen9, with a reset before each one
 	for (uint32_t attempt = 1; ; attempt++) {
 		if (mmio)
 			resetGPUDomain(mmio, 1U << 5); // GEN9_GRDOM_GUC
+
+		if (huc) // HuC goes in before GuC
+			hucSent = hucUpload(mmio, huc);
 
 		if (callbackIGFX->firmwareSizePointer)
 			callbackIGFX->performingFirmwareLoad = true;
@@ -66,6 +124,18 @@ bool IGFX::wrapLoadGuCBinary(void *that, bool flag) {
 		// GUC_MAX_IDLE_COUNT, i915 sets it with its RC6 setup, Apple never writes it
 		*reinterpret_cast<volatile uint32_t *>(mmio + 0xC3E4) = 0xA;
 		callbackIGFX->gucMMIO = mmio;
+	}
+
+	// intel_huc_auth(): GuC checks the signature (action 0x4000), HUC_STATUS2 tells the result
+	if (r && hucSent && callbackIGFX->orgHostToGuCAction) {
+		uint32_t status = 0;
+		reinterpret_cast<bool (*)(void *, uint32_t, uint32_t, int, uint32_t *)>(callbackIGFX->orgHostToGuCAction)(
+			that, 0x4000, static_cast<uint32_t>(huc + HuCFirmwareKBLSize), 1500, &status);
+		auto verified = reinterpret_cast<volatile uint32_t *>(mmio + 0xD3B0);
+		for (size_t i = 0; i < 500 && !(*verified & 0x80); i++)
+			IODelay(100);
+		SYSLOG("igfx", "HuC: %sauthenticated, answer %08X, HUC_STATUS2 %08X, WOPCM %08X, address %llX",
+			   (*verified & 0x80) ? "" : "not ", status, *verified, *reinterpret_cast<volatile uint32_t *>(mmio + 0xC340), huc);
 	}
 
 	// i915 4.19 sends SAMPLE_FORCEWAKE (action 6, render and media) before it enables GuC submission,
@@ -880,6 +950,13 @@ bool IGFX::loadIGScheduler4Patches(KernelPatcher &patcher, size_t index, mach_vm
 			SYSLOG("igfx", "igfxfw=1 does not know this build of the accelerator driver");
 			return false;
 		}
+	}
+
+	// The accel task that the HuC buffer is allocated with was read at its offset in 24H232 only
+	if (loadHuC) {
+		static constexpr uint8_t build[] {0xBE, 0x1C, 0xE6, 0x80, 0x99, 0x5C, 0x34, 0xCA, 0x97, 0x59, 0xC7, 0x87, 0x84, 0x20, 0xCF, 0x73};
+		loadHuC = BaseDeviceInfo::get().cpuGeneration != CPUInfo::CpuGeneration::Skylake && matchesUUID(address, size, build);
+		SYSLOG_COND(!loadHuC, "igfx", "HuC: only the KBL accelerator of macOS 15.8.2 is supported, off");
 	}
 
 	gKmGen9GuCBinary = patcher.solveSymbol<uint8_t *>(index, "__ZL17__KmGen9GuCBinary", address, size);

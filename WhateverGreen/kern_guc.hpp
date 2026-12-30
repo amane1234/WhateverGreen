@@ -20,4 +20,8 @@ extern const uint8_t *GuCFirmwareKBL;
 extern const uint8_t *GuCFirmwareKBLSignature;
 extern const size_t GuCFirmwareKBLSize;
 
+// The upload size, a signature of GuCFirmwareSignatureSize follows it
+static constexpr size_t HuCFirmwareKBLSize = 0x35540;
+extern const uint8_t *HuCFirmwareKBL;
+
 #endif /* kern_guc_hpp */

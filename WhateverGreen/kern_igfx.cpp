@@ -241,6 +241,7 @@ void IGFX::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 				SYSLOG("igfx", "igfxfw=1 is not supported on this macOS, the host scheduler is used");
 				fwLoadMode = FW_DISABLE;
 			}
+			loadHuC = checkKernelArgument("-igfxhuc") || propertyOn(info->videoBuiltin, "enable-huc");
 		} else {
 			fwLoadMode = FW_APPLE; /* Do nothing, GuC is either unsupported due to low OS or Apple */
 		}

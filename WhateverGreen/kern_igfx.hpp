@@ -520,6 +520,11 @@ private:
 	mach_vm_address_t orgHostToGuCAction {};
 
 	/**
+	 *  -igfxhuc: load the HuC firmware before GuC
+	 */
+	bool loadHuC {false};
+
+	/**
 	 *  IntelAccelerator::SafeForceWake, not routed
 	 */
 	mach_vm_address_t orgSafeForceWake {};

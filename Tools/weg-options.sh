@@ -411,6 +411,7 @@ EOF
       -igfxdrrsbat) echo "$word: DRRS on battery only" ;;
       -igfxdrrsforce) echo "$word: DRRS without the VBT allowing it" ;;
       -igfxdmc) echo "$word: load the DMC firmware" ;;
+      -igfxhuc) echo "$word: loads the Intel HuC firmware with igfxfw=1 (macOS 15.8.2, no gain seen)" ;;
       -igfxdither6) echo "$word: dithers a 6 bits per color internal panel to 6 bpc (not tested)" ;;
       -igfxs4cycle) echo "$word: display off and on after hibernation" ;;
       -igfxs4handoff) echo "$word: turns the display of the firmware off before the panel is lit after hibernation, without a second off and on (CFL framebuffer, on by default on Personal; KBL framebuffer only when given)" ;;
