@@ -266,6 +266,9 @@ warnings() { # all boot-args of the result
     warn "Use DPST level 1 first: a white screen must read 0 and a black one 30. Not for work with colors."
     case "$all" in *" -igfxblt "*) warn "With -igfxblt DPST only measures, except on macOS 15.8.2. Use -igfxblr there." ;; esac
   fi
+  case "$all" in *" -igfxs4handoff "*)
+    case "$all" in *" -igfxnos4fix "*) warn "-igfxs4handoff with -igfxnos4fix: nothing turns the display off and on if it stays black after hibernation." ;; esac ;;
+  esac
   if has fixed; then
     warn "Fixed CDCLK: modes the clock cannot feed, such as 4K at 60 Hz, disappear."
   fi
@@ -410,6 +413,7 @@ EOF
       -igfxdmc) echo "$word: load the DMC firmware" ;;
       -igfxdither6) echo "$word: dithers a 6 bits per color internal panel to 6 bpc (not tested)" ;;
       -igfxs4cycle) echo "$word: display off and on after hibernation" ;;
+      -igfxs4handoff) echo "$word: turns the display of the firmware off before the panel is lit after hibernation, without a second off and on (CFL framebuffer, not tested)" ;;
       -igfxnos4fix) echo "$word: turns the hibernation fix off (Personal)" ;;
       -igfxnodiag) echo "$word: turns the diagnostics of Debug builds off" ;;
       -igfxnofwwa) echo "$word: force wake workaround off, the driver of Apple wakes the GPU" ;;

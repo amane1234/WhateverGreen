@@ -3404,6 +3404,11 @@ private:
 	 *  This submodule performs that display sleep and wake through the display wrangler, the same path as
 	 *  `pmset displaysleepnow` followed by user activity, once per hibernate wake and only when the display
 	 *  first reaches full power. Nothing in the framebuffer driver is patched and no register is touched.
+	 *
+	 *  -igfxs4handoff goes for the cause instead. The image was saved with the panel off, so the restored driver has
+	 *  the state "off" for a display that the firmware has lit, and DisableDisplay() of its first modeset returns at
+	 *  once. At boot the driver sets that state to "on" and disables the display of the firmware. The same is done here
+	 *  before the first modeset, and the panel is powered off. If that works the display is not cycled.
 	 */
 	class HibernateDisplayCycle: public PatchSubmodule {
 		// kIOHibernateStateWakingFromHibernate: set by the restore, kept until the next sleep
@@ -3433,8 +3438,34 @@ private:
 		// An S4 wake happened and the display has not been cycled yet in this wake
 		bool armed {false};
 
-		enum CyclePhase : uintptr_t { PhaseOff = 1, PhaseOn = 2 };
+		// PhaseOffWake is the start of the cycle after an S4 wake, PhaseOff the one cycleSoon() asks for
+		enum CyclePhase : uintptr_t { PhaseOff = 1, PhaseOn = 2, PhaseOffWake = 3 };
 
+		// Whether an S4 wake cycles the display. False with -igfxs4handoff -igfxnos4fix
+		bool cycles {false};
+
+		// -igfxs4handoff. In effect if orgHwSetMode is set, the framebuffer driver has to be a known one
+		bool handoff {false};
+		// Where the handoff of this wake is. Pending until the first modeset of the internal panel
+		enum HandoffState : uint32_t { HandoffPending, HandoffRunning, HandoffDone, HandoffFailed };
+		uint32_t handoffState {HandoffPending};
+		// The cycle waits for the handoff this often, kHandoffWait ms each
+		static constexpr uint32_t kHandoffWait = 500, kHandoffWaits = 10;
+		uint32_t handoffWaits {0};
+
+		int (*orgHwSetMode)(void *, void *, void *, const void *) {nullptr};
+		int (*orgDisableDisplay)(void *, void *, void *, bool, uint8_t) {nullptr};
+		void (*orgHwSetPanelPower)(void *, uint32_t) {nullptr};
+		static int wrapHwSetMode(void *controller, void *framebuffer, void *path, const void *timing);
+
+		/**
+		 *  Turn off the internal panel if the firmware has lit it and the driver does not know
+		 *
+		 *  @return true if it was turned off
+		 */
+		bool turnOffFirmwareDisplay(void *controller, void *framebuffer, void *path);
+
+		void enter(CyclePhase phase, uint64_t generation, uint32_t milliseconds);
 		bool wakingFromHibernate() const;
 		void schedule(const char *reason);
 		bool request(OSObject *idle);
@@ -3454,6 +3485,7 @@ private:
 		// MARK: Patch Submodule IMP
 		void deinit() override;
 		void processKernel(KernelPatcher &patcher, DeviceInfo *info) override;
+		void processFramebufferKext(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) override;
 	} modHibernateDisplayCycle;
 	
 	/**

@@ -6,6 +6,8 @@
 //
 
 #include "kern_igfx_pm.hpp"
+#include "kern_igfx_handoff.hpp"
+#include <Headers/kern_time.hpp>
 
 // MARK: - Hibernate Display Cycle
 
@@ -19,7 +21,11 @@ void IGFX::HibernateDisplayCycle::processKernel(KernelPatcher &patcher, DeviceIn
 	// Skylake and newer have the Gen9+ framebuffer drivers
 	const bool byDefault = BranchDefaults::HibernateDisplayCycle && !checkKernelArgument("-igfxnos4fix") &&
 		BaseDeviceInfo::get().cpuGeneration >= CPUInfo::CpuGeneration::Skylake;
-	const bool hibernate = requested || byDefault;
+	handoff = checkKernelArgument("-igfxs4handoff") ||
+		(info->videoBuiltin && propertyOn(info->videoBuiltin, "enable-hibernate-display-handoff"));
+	// The cycle is what is left if the handoff does not work
+	cycles = requested || byDefault || (handoff && !checkKernelArgument("-igfxnos4fix"));
+	const bool hibernate = cycles || handoff;
 	// igfxpwr=4 only calls cycleSoon(). Its submodule comes first in the list, so it has read its options already
 	const bool clock = callbackIGFX->modCoreDisplayClockLimit.needsDisplayCycle();
 	enabled = hibernate || clock;
@@ -38,6 +44,7 @@ void IGFX::HibernateDisplayCycle::processKernel(KernelPatcher &patcher, DeviceIn
 		hibernateState = reinterpret_cast<const uint32_t *>(patcher.solveSymbol(KernelPatcher::KernelID, "_gIOHibernateState"));
 		if (!hibernateState) {
 			patcher.clearError();
+			cycles = handoff = false;
 			SYSLOG("igfx", "HDC: Failed to resolve gIOHibernateState, the hibernate display cycle stays off.");
 			if (!clock) {
 				enabled = false;
@@ -60,11 +67,13 @@ void IGFX::HibernateDisplayCycle::processKernel(KernelPatcher &patcher, DeviceIn
 	if (!systemNotifier || !publishNotifier) {
 		SYSLOG("igfx", "HDC: Failed to register the power notifications, the display cycle stays off.");
 		deinit();
-		enabled = false;
+		enabled = cycles = handoff = false;
 		return;
 	}
 
-	if (!hibernateState)
+	if (handoff)
+		requiresPatchingFramebuffer = requiresMMIORegistersReadAccess = true;
+	if (!hibernateState || !cycles)
 		return;
 	if (info->videoBuiltin)
 		diagProperty(info->videoBuiltin, "weg-hibernate-display-cycle-delay", delay, 32);
@@ -101,11 +110,12 @@ IOReturn IGFX::HibernateDisplayCycle::systemPowerChanged(void *target, void *, U
 			// A new sleep invalidates whatever the previous wake scheduled
 			__atomic_add_fetch(&self->wakeGeneration, 1, __ATOMIC_ACQ_REL);
 			__atomic_store_n(&self->armed, false, __ATOMIC_RELEASE);
+			__atomic_store_n(&self->handoffState, HandoffPending, __ATOMIC_RELEASE);
 			thread_call_cancel(static_cast<thread_call_t>(self->cycleCall));
 			break;
 		case kIOMessageSystemWillPowerOn:
 		case kIOMessageSystemHasPoweredOn: {
-			if (!self->wakingFromHibernate())
+			if (!self->cycles || !self->wakingFromHibernate())
 				break;
 			// Arm once per wake: both messages arrive, and a dark wake may precede the full wake
 			const auto generation = __atomic_load_n(&self->wakeGeneration, __ATOMIC_ACQUIRE);
@@ -152,26 +162,27 @@ IOReturn IGFX::HibernateDisplayCycle::wranglerPowerChanged(void *target, void *,
 	return kIOReturnUnsupported;
 }
 
+void IGFX::HibernateDisplayCycle::enter(CyclePhase phase, uint64_t generation, uint32_t milliseconds) {
+	uint64_t deadline;
+	clock_interval_to_deadline(milliseconds, kMillisecondScale, &deadline);
+	// The low two bits carry the phase, the rest the wake generation
+	thread_call_enter1_delayed(static_cast<thread_call_t>(cycleCall),
+		reinterpret_cast<thread_call_param_t>(static_cast<uintptr_t>(generation << 2) | phase), deadline);
+}
+
 void IGFX::HibernateDisplayCycle::schedule(const char *reason) {
 	if (!__atomic_exchange_n(&armed, false, __ATOMIC_ACQ_REL))
 		return;
 	const auto generation = __atomic_load_n(&wakeGeneration, __ATOMIC_ACQUIRE);
-	uint64_t deadline;
-	clock_interval_to_deadline(delay, kMillisecondScale, &deadline);
-	DBGLOG("igfx", "HDC: Wake from hibernation (%s), turning the display off and on in %u ms.", reason, delay);
-	// The low two bits carry the phase, the rest the wake generation
-	thread_call_enter1_delayed(static_cast<thread_call_t>(cycleCall),
-		reinterpret_cast<thread_call_param_t>(static_cast<uintptr_t>(generation << 2) | PhaseOff), deadline);
+	__atomic_store_n(&handoffWaits, 0, __ATOMIC_RELAXED);
+	DBGLOG("igfx", "HDC: Wake from hibernation (%s), turning the display off and on in %u ms%s.", reason, delay, orgHwSetMode ? " unless the handoff works" : "");
+	enter(PhaseOffWake, generation, delay);
 }
 
 bool IGFX::HibernateDisplayCycle::cycleSoon() {
 	if (!enabled || !cycleCall || !__atomic_load_n(&wrangler, __ATOMIC_ACQUIRE))
 		return false;
-	const auto generation = __atomic_load_n(&wakeGeneration, __ATOMIC_ACQUIRE);
-	uint64_t deadline;
-	clock_interval_to_deadline(kDefaultDelay, kMillisecondScale, &deadline);
-	thread_call_enter1_delayed(static_cast<thread_call_t>(cycleCall),
-		reinterpret_cast<thread_call_param_t>(static_cast<uintptr_t>(generation << 2) | PhaseOff), deadline);
+	enter(PhaseOff, __atomic_load_n(&wakeGeneration, __ATOMIC_ACQUIRE), kDefaultDelay);
 	return true;
 }
 
@@ -198,7 +209,20 @@ void IGFX::HibernateDisplayCycle::cycle(void *param0, void *param1) {
 	if (!wrangler || generation != __atomic_load_n(&self->wakeGeneration, __ATOMIC_ACQUIRE))
 		return;
 
-	if (phase == PhaseOff) {
+	if (phase == PhaseOffWake && self->orgHwSetMode) {
+		const auto state = __atomic_load_n(&self->handoffState, __ATOMIC_ACQUIRE);
+		if (state == HandoffDone) {
+			DBGLOG("igfx", "HDC: The handoff worked, the display is not turned off.");
+			return;
+		}
+		// The panel may still be on its way up when the wrangler says that it is on
+		if (state != HandoffFailed && __atomic_fetch_add(&self->handoffWaits, 1, __ATOMIC_RELAXED) < kHandoffWaits) {
+			self->enter(PhaseOffWake, generation, kHandoffWait);
+			return;
+		}
+	}
+
+	if (phase == PhaseOff || phase == PhaseOffWake) {
 		if (wrangler->getPowerState() < kWranglerPowerStateMax) {
 			SYSLOG("igfx", "HDC: The display is no longer on, the cycle is skipped.");
 			return;
@@ -210,14 +234,108 @@ void IGFX::HibernateDisplayCycle::cycle(void *param0, void *param1) {
 			SYSLOG("igfx", "HDC: Failed to turn the display off.");
 			return;
 		}
-		uint64_t deadline;
-		clock_interval_to_deadline(kOffTime + kOnMargin, kMillisecondScale, &deadline);
-		thread_call_enter1_delayed(static_cast<thread_call_t>(self->cycleCall),
-			reinterpret_cast<thread_call_param_t>(static_cast<uintptr_t>(generation << 2) | PhaseOn), deadline);
+		self->enter(PhaseOn, generation, kOffTime + kOnMargin);
 	} else if (phase == PhaseOn) {
 		const bool on = self->request(kOSBooleanFalse);
 		SYSLOG_COND(!on, "igfx", "HDC: Failed to turn the display back on.");
 		if (on)
 			DBGLOG("igfx", "HDC: Turned the display back on.");
 	}
+}
+
+// MARK: - Hibernate Display Handoff
+
+void IGFX::HibernateDisplayCycle::processFramebufferKext(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) {
+	if (!handoff)
+		return;
+	if (callbackIGFX->getRealFramebuffer(index) != &kextIntelCFLFb) {
+		SYSLOG("igfx", "HDH: only the CFL framebuffer is supported, off");
+		return;
+	}
+
+	static constexpr const char *symbols[] {
+		"__ZN31AppleIntelFramebufferController9hwSetModeEP21AppleIntelFramebufferP21AppleIntelDisplayPathPK29IODetailedTimingInformationV2",
+		"__ZN31AppleIntelFramebufferController14DisableDisplayEP21AppleIntelFramebufferP21AppleIntelDisplayPathbh",
+		"__ZN31AppleIntelFramebufferController15hwSetPanelPowerEj"
+	};
+	mach_vm_address_t functions[arrsize(symbols)] {};
+	for (size_t i = 0; i < arrsize(symbols); i++) {
+		functions[i] = patcher.solveSymbol(index, symbols[i], address, size);
+		if (functions[i] < address || functions[i] >= address + size) {
+			patcher.clearError();
+			SYSLOG("igfx", "HDH: function %lu is missing, off", i);
+			return;
+		}
+	}
+
+	// The functions are 0xCC8 and 0xC32 bytes long in 15.8.2
+	const auto code = [&](size_t i) { return reinterpret_cast<const uint8_t *>(functions[i]); };
+	const auto length = [&](size_t i) { return min(static_cast<size_t>(0xD00), static_cast<size_t>(address + size - functions[i])); };
+	if (!callbackIGFX->modMMIORegistersReadSupport.orgReadRegister32 || !Handoff::checkLayout(code(1), length(1), code(0), length(0))) {
+		SYSLOG("igfx", "HDH: unknown framebuffer driver, off");
+		return;
+	}
+	orgDisableDisplay = reinterpret_cast<decltype(orgDisableDisplay)>(functions[1]);
+	orgHwSetPanelPower = reinterpret_cast<decltype(orgHwSetPanelPower)>(functions[2]);
+
+	KernelPatcher::RouteRequest request(symbols[0], wrapHwSetMode, orgHwSetMode);
+	if (!patcher.routeMultiple(index, &request, 1, address, size)) {
+		patcher.clearError();
+		SYSLOG("igfx", "HDH: failed to route hwSetMode, off");
+		return;
+	}
+	DBGLOG("igfx", "HDH: Enabled, the display of the firmware is turned off before the first modeset after an S4 wake.");
+}
+
+bool IGFX::HibernateDisplayCycle::turnOffFirmwareDisplay(void *controller, void *framebuffer, void *path) {
+	auto read = [controller](uint32_t reg) { return callbackIGFX->nativeReadRegister32(controller, reg); };
+	auto &state = getMember<uint32_t>(path, Handoff::PathState);
+	const auto conf = read(Handoff::PipeConfEDP), func = read(Handoff::TransDdiEDP);
+	// Any other pipe or port would not be the one that DisableDisplay() turns off
+	if (state != Handoff::StateOff || getMember<uint32_t>(path, Handoff::PathPipe) != 0 ||
+		getMember<uint8_t>(path, Handoff::PathPort) != 0 || !Handoff::showsPipeA(conf, func)) {
+		SYSLOG("igfx", "HDH: no display of the firmware to turn off (state %u, pipe %u, 0x%x, 0x%x).", state,
+			   getMember<uint32_t>(path, Handoff::PathPipe), conf, func);
+		return false;
+	}
+
+	// As AppleIntelFramebuffer::enableController() does at boot
+	state = Handoff::StateOn;
+	orgDisableDisplay(controller, framebuffer, path, true, 0);
+	state = Handoff::StateOff;
+	// And as doSetPowerState() does when the display goes to sleep. LightUpEDP() powers the panel on again
+	orgHwSetPanelPower(controller, 0);
+
+	const auto after = read(Handoff::PipeConfEDP), panel = read(Handoff::PanelStatus);
+	if (Handoff::isOff(after, panel))
+		return true;
+	SYSLOG("igfx", "HDH: the display of the firmware is still on (0x%x, 0x%x).", after, panel);
+	return false;
+}
+
+int IGFX::HibernateDisplayCycle::wrapHwSetMode(void *controller, void *framebuffer, void *path, const void *timing) {
+	auto &self = callbackIGFX->modHibernateDisplayCycle;
+	uint32_t expected = HandoffPending;
+	// Once per S4 wake, at the first modeset of the internal panel
+	if (!path || !self.wakingFromHibernate() || getMember<uint32_t>(path, Handoff::PathType) != Handoff::TypeEDP ||
+		!__atomic_compare_exchange_n(&self.handoffState, &expected, HandoffRunning, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+		return self.orgHwSetMode(controller, framebuffer, path, timing);
+
+	const auto start = getCurrentTimeNs();
+	const bool off = self.turnOffFirmwareDisplay(controller, framebuffer, path);
+	const auto middle = getCurrentTimeNs();
+	const auto result = self.orgHwSetMode(controller, framebuffer, path, timing);
+	const auto conf = callbackIGFX->nativeReadRegister32(controller, Handoff::PipeConfEDP);
+	const auto panel = callbackIGFX->nativeReadRegister32(controller, Handoff::PanelStatus);
+	const bool done = off && !result && Handoff::isOn(conf, panel);
+	const auto dark = (middle - start) / 1000000, lit = (getCurrentTimeNs() - middle) / 1000000;
+	if (done)
+		DBGLOG("igfx", "HDH: The display of the firmware was turned off in %llu ms and the panel was lit in %llu ms.", dark, lit);
+	else
+		SYSLOG("igfx", "HDH: No handoff (off %d, modeset 0x%x, 0x%x, 0x%x, %llu and %llu ms)%s.", off, result, conf, panel, dark, lit,
+			   self.cycles ? ", the display is cycled" : "");
+	// Not if the system has started to sleep again in the meantime, the next wake starts from HandoffPending
+	expected = HandoffRunning;
+	__atomic_compare_exchange_n(&self.handoffState, &expected, done ? HandoffDone : HandoffFailed, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+	return result;
 }

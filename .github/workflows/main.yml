@@ -40,6 +40,8 @@ jobs:
           ./dpst_test
           clang++ -std=c++17 -Wall -Wextra -fsanitize=address,undefined Tests/GuCSubmissions/guclog_test.cpp -o guclog_test
           ./guclog_test
+          clang++ -std=c++17 -Wall -Wextra -fsanitize=address,undefined Tests/Handoff/handoff_test.cpp -o handoff_test
+          ./handoff_test
           clang++ -std=c++17 -Wall -Wextra -fsanitize=address,undefined Tests/RegisterCalls/regcall_test.cpp -o regcall_test
           ./regcall_test
           clang++ -std=c++17 -Wall -Wextra -fsanitize=address,undefined Tests/DRRS/drrs_test.cpp -o drrs_test
