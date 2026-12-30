@@ -73,8 +73,8 @@ device property는 IGPU 디바이스에 넣습니다. 켜고 끄는 항목(`enab
 | `igfxgtfloor=MHz` | `gt-floor-freq` (MHz 숫자) | Apple GuC 사용 시 최소 GPU 주파수 하한 낮춤 |
 | `igfxdpst=1`~`4` | `dpst-level` (숫자) | 화면 내용에 따라 백라이트를 낮추고 픽셀을 밝게 보정(DPST). `1`은 측정만, `2`~`4`는 최대 10, 20, 30%까지 낮춤. 내장 LCD만. **실기에서 확인하지 않음.** `Manual/IntelPowerExperiments.md`의 Content adaptive backlight 항목 참고. macOS 14.8.10 (23J643)에서는 드라이버에 인라인된 쓰기를 훅으로 되돌려 동작하게 했으며 **부팅해 보지 않았습니다** (`-igfxblt` 없이 사용) |
 | `-igfxbls` | `enable-backlight-smoother` | 백라이트 부드럽게 |
-| `-igfxblr` | `enable-backlight-registers-fix` | 백라이트 레지스터 수정 |
-| `-igfxblt` | `enable-backlight-registers-alternative-fix` | 백라이트 대체 수정 |
+| `-igfxblr` | `enable-backlight-registers-fix` | 백라이트 레지스터 수정. **macOS 15.8.2에서는 이 옵션을 쓰세요** (Comet Lake 노트북 한 대에서 확인) |
+| `-igfxblt` | `enable-backlight-registers-alternative-fix` | 백라이트 대체 수정. 드라이버가 백라이트를 직접 쓰는 macOS(13.4~14)용. 15.8.2처럼 공용 함수로 쓰는 드라이버에서는 자동으로 `-igfxblr` 방식을 씀 (자동 전환은 실기에서 확인하지 않음) |
 | `-igfxmlr` | `enable-dpcd-max-link-rate-fix` | DPCD 최대 링크 속도 수정 |
 | `-igfxmpc` | `enable-max-pixel-clock-override`, `max-pixel-clock-frequency` | 최대 픽셀 클럭 상향 |
 | `-igfxdvmt` | `enable-dvmt-calc-fix` | DVMT 계산 수정 (Ice Lake) |

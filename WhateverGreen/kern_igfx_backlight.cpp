@@ -6,6 +6,7 @@
 //  Copyright © 2021 vit9696. All rights reserved.
 //
 
+#include "kern_igfx_regcall.hpp"
 #include "kern_igfx_backlight.hpp"
 #include "kern_igfx_kexts.hpp"
 #include "kern_igfx.hpp"
@@ -38,9 +39,8 @@ void IGFX::BacklightRegistersFix::processKernel(KernelPatcher &patcher, DeviceIn
 	enabled = checkKernelArgument("-igfxblr");
 	if (!enabled)
 		enabled = propertyOn(info->videoBuiltin, "enable-backlight-registers-fix");
-	if (!enabled)
-		return;
 	
+	// Read without the fix too, -igfxblt may turn it on later
 	if (WIOKit::getOSDataValue(info->videoBuiltin, "max-backlight-freq", targetBacklightFrequency))
 		DBGLOG("igfx", "BLR: Will use the custom backlight frequency %u.", targetBacklightFrequency);
 }
@@ -253,6 +253,30 @@ void IGFX::BacklightRegistersAltFix::processKernel(KernelPatcher &patcher, Devic
 		enabled = propertyOn(info->videoBuiltin, "enable-backlight-registers-alternative-fix");
 }
 
+bool IGFX::BacklightRegistersAltFix::writesAreCalls(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) {
+	static constexpr struct { const char *symbol; size_t length; } functions[] {
+		{"__ZN31AppleIntelFramebufferController14hwSetBacklightEj", 128},
+		{"__ZN31AppleIntelFramebufferController10LightUpEDPEP21AppleIntelFramebufferP21AppleIntelDisplayPathPK29IODetailedTimingInformationV2", 4096},
+		{"__ZN31AppleIntelFramebufferController15hwSetPanelPowerEj", 4096}
+	};
+	const auto write = patcher.solveSymbol(index, "__ZN31AppleIntelFramebufferController15WriteRegister32Emj", address, size);
+	bool result = write != 0;
+	for (auto &function : functions) {
+		const auto start = result ? patcher.solveSymbol(index, function.symbol, address, size) : 0;
+		if (!start || start < address || start >= address + size) {
+			result = false;
+			break;
+		}
+		const size_t length = min(function.length, static_cast<size_t>(address + size - start));
+		auto code = reinterpret_cast<const uint8_t *>(start);
+		result = callsWithRegister(code, length, start, write, BXT_BLC_PWM_FREQ1) && callsWithRegister(code, length, start, write, BXT_BLC_PWM_DUTY1);
+		if (!result)
+			break;
+	}
+	patcher.clearError();
+	return result;
+}
+
 void IGFX::BacklightRegistersAltFix::processFramebufferKext(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) {
 	//
 	// Apple has "accidentally" simplified the implementation of the functions, `ReadRegister32` and `WriteRegister32`, in Coffee Lake's framebuffer driver shipped by macOS 13.4,
@@ -291,6 +315,19 @@ void IGFX::BacklightRegistersAltFix::processFramebufferKext(KernelPatcher &patch
 		self = &callbackIGFX->modBacklightRegistersAltFixCFL;
 	} else {
 		SYSLOG("igfx", "BLT: [COMM] Aborted: Only KBL and CFL platforms are supported.");
+		return;
+	}
+
+	// The compiler did not inline the writes in every later release: in 15.8.2 the three functions call `WriteRegister32()`
+	// again. There is nothing to revert then, and the hooks of BLR see every write
+	if (framebuffer == &kextIntelCFLFb && writesAreCalls(patcher, index, address, size)) {
+		SYSLOG("igfx", "BLT: [COMM] This framebuffer calls WriteRegister32(), so the backlight is fixed as with -igfxblr.");
+		enabled = false;
+		auto &blr = callbackIGFX->modBacklightRegistersFix;
+		if (!blr.enabled) {
+			blr.enabled = true;
+			blr.processFramebufferKext(patcher, index, address, size);
+		}
 		return;
 	}
 
