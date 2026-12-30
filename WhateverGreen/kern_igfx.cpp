@@ -233,21 +233,26 @@ void IGFX::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 				WIOKit::getOSDataValue<int32_t>(info->videoBuiltin, "igfxfw", fwLoadMode);
 			if (fwLoadMode == FW_AUTO)
 				fwLoadMode = info->firmwareVendor == DeviceInfo::FirmwareVendor::Apple ? FW_APPLE : FW_DISABLE;
+			const bool submit70 = fwLoadMode == FW_GENERIC_70;
+			if (submit70)
+				fwLoadMode = FW_GENERIC;
 			// Elsewhere the reference scheduler would be selected without the GuC patches, which hangs the GPU.
 			// The drivers of 13, 14 and 26 were only compared with 15.8.2, never booted
 			const auto version = getKernelVersion();
 			if (fwLoadMode == FW_GENERIC && version > KernelVersion::Mojave &&
 				(version < KernelVersion::Ventura || version > KernelVersion::Tahoe)) {
-				SYSLOG("igfx", "igfxfw=1 is not supported on this macOS, the host scheduler is used");
+				SYSLOG("igfx", "igfxfw=1 and 3 are not supported on this macOS, the host scheduler is used");
 				fwLoadMode = FW_DISABLE;
 			}
 			loadHuC = checkKernelArgument("-igfxhuc") || propertyOn(info->videoBuiltin, "enable-huc");
 			guc70 = checkKernelArgument("-igfxguc70") || propertyOn(info->videoBuiltin, "enable-guc70");
-			if (guc70 && fwLoadMode != FW_DISABLE && fwLoadMode != FW_GENERIC) {
-				SYSLOG("igfx", "GuC70: not together with this igfxfw, ignored");
+			if (guc70 && fwLoadMode != FW_DISABLE) {
+				SYSLOG("igfx", "GuC70: -igfxguc70 is for igfxfw=0 only, ignored. igfxfw=3 submits through GuC 70");
 				guc70 = false;
 			}
-			guc70Run = guc70 && fwLoadMode == FW_DISABLE && checkKernelArgument("-igfxguc70run");
+			guc70Run = guc70 && checkKernelArgument("-igfxguc70run");
+			if (submit70 && fwLoadMode == FW_GENERIC)
+				guc70 = true;
 		} else {
 			fwLoadMode = FW_APPLE; /* Do nothing, GuC is either unsupported due to low OS or Apple */
 		}

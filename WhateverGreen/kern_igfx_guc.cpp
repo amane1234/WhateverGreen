@@ -73,9 +73,9 @@ static bool hucUpload(uint8_t *mmio, uint64_t image) {
 	return done;
 }
 
-// -igfxguc70: GuC 70.1.1 and HuC 4.0.0 as i915 6.12 loads them on Kaby Lake. With igfxfw=0 without GuC submission,
-// the host scheduler of Apple keeps the GPU and nothing else talks to this GuC. With igfxfw=1 IGScheduler4 of Apple
-// submits through it instead of the GuC 9.39, which i915 itself never does before Gen11
+// GuC 70.1.1 and HuC 4.0.0 as i915 6.12 loads them on Kaby Lake. With -igfxguc70 and igfxfw=0 without GuC
+// submission, the host scheduler of Apple keeps the GPU and nothing else talks to this GuC. With igfxfw=3
+// IGScheduler4 of Apple submits through it instead of the GuC 9.39, which i915 itself never does before Gen11
 static mach_vm_address_t guc70BufferWithOptions, guc70BufferAddress, guc70ForceWake;
 static mach_vm_address_t guc70ResetOnWake, guc70CurrentContext; // of IGHardwareCommandStreamer5, for -igfxguc70run
 
@@ -486,7 +486,7 @@ void IGFX::loadGuC70(IOService *accelerator, IOService *provider) {
 	report(text);
 }
 
-// -igfxguc70 with igfxfw=1: IGScheduler4 submits through GuC 70. The lock covers the buffers, the table and the counts
+// igfxfw=3: IGScheduler4 submits through GuC 70. The lock covers the buffers, the table and the counts
 static struct {
 	IOLock *lock;
 	mach_vm_address_t updateRingTail;
@@ -2079,7 +2079,7 @@ bool IGFX::loadIGScheduler4Patches(KernelPatcher &patcher, size_t index, mach_vm
 						}
 					}
 
-					// -igfxguc70: submit through GuC 70. Without one of these GuC 9.39 is used as without the option
+					// igfxfw=3: submit through GuC 70. Without one of these GuC 9.39 is used as without the option
 					if (guc70) {
 						auto updateRingTail = patcher.solveSymbol(index, "__ZN17IGHardwareContext14updateRingTailEj", address, size);
 						patcher.clearError();

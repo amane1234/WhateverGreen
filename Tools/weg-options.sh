@@ -392,6 +392,7 @@ EOF
       igfxfw=0) echo "$word: scheduling by the driver, the default of PCs" ;;
       igfxfw=1) echo "$word: scheduling by the GuC firmware of Intel, experimental (macOS 15.8.2, not on master)" ;;
       igfxfw=2) echo "$word: Apple GuC; pg, rc6cfg and rps do not work" ;;
+      igfxfw=3) echo "$word: as igfxfw=1 with the GuC 70.1.1 firmware, experimental (macOS 15.8.2, only the experiment-guc70 branch)" ;;
       igfxeu=4|igfxeu=6) echo "$word: EUs per subslice instead of 8, experimental, the GPU may hang" ;;
       dc6config=1) echo "$word: DC6 left to the hardware" ;;
       dc6config=3) echo "$word: Apple's default, the same as none" ;;

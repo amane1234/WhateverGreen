@@ -525,7 +525,7 @@ private:
 	bool loadHuC {false};
 
 	/**
-	 *  -igfxguc70: load GuC 70 and HuC 4 next to the host scheduler, or with igfxfw=1 submit through it
+	 *  igfxfw=3: submit through GuC 70. -igfxguc70 with igfxfw=0: load it and HuC 4 next to the host scheduler
 	 */
 	bool guc70 {false};
 	/**
@@ -619,6 +619,7 @@ private:
 		FW_DISABLE = 0, /* Use host scheduler without GuC */
 		FW_GENERIC = 1, /* Use reference scheduler with GuC */
 		FW_APPLE   = 2, /* Use Apple GuC scheduler */
+		FW_GENERIC_70 = 3, /* As FW_GENERIC, submitting through GuC 70. Turned into it with guc70 set once read */
 	};
 
 	/**
