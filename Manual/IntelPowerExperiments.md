@@ -243,7 +243,7 @@ In a Debug build, `weg-hibernate-display-cycle-delay` on the IGPU confirms the o
 
 ### Taking the display over from the firmware (`-igfxs4handoff`)
 
-The cycle above repairs the result: the panel lights up, goes off and comes back. `-igfxs4handoff` (or the `enable-hibernate-display-handoff` IGPU property) goes for the cause, so that the panel only lights up once. It needs the CFL framebuffer. It is on by default on the Personal branch, where `-igfxnos4handoff` (or the `disable-hibernate-display-handoff` IGPU property) goes back to the cycle alone and `-igfxnos4fix` turns both off, and off by default on the others. It works on a Comet Lake laptop (Latitude 5410) with macOS 15.8.2; other laptops and macOS versions are **not tested**.
+The cycle above repairs the result: the panel lights up, goes off and comes back. `-igfxs4handoff` (or the `enable-hibernate-display-handoff` IGPU property) goes for the cause, so that the panel only lights up once. It needs the CFL or the KBL framebuffer. With the CFL one it is on by default on the Personal branch, where `-igfxnos4handoff` (or the `disable-hibernate-display-handoff` IGPU property) goes back to the cycle alone and `-igfxnos4fix` turns both off, and off by default on the others. With the KBL one it only runs when the option or the property is given, on every branch. It works on a Comet Lake laptop (Latitude 5410) with macOS 15.8.2 and the CFL framebuffer; the KBL framebuffer, other laptops and macOS versions are **not tested**.
 
 The S4 image is saved with the panel off, so Apple's display path has the state "off" (`+0x490` = 0) in it. The firmware has lit the panel by the time the image runs again. `hwSetMode()` calls `DisableDisplay()` before it lights a display, but that function returns at once if the state is "off". The link is then trained and the pipe set up on top of the running one, and `hwSetPanelPower()` skips the power sequence because the panel is powered. A forced complete modeset does not help for the same reason. At boot Apple's driver does not have this problem: `enableController()` sets the state to "on" and calls `DisableDisplay()` to turn off the display of the firmware.
 
@@ -251,7 +251,7 @@ With this option WhateverGreen does the same before the first modeset of the int
 
 The transcoder and the panel power (`0xC7200`) are read afterwards. If they were off and are on again after the modeset, the display is not cycled. Otherwise the cycle runs as before. **These registers do not tell whether there is a picture**: if the panel stays black although they are right, nothing cycles it. Turn it off and on once then, and turn the option off. With `-igfxs4handoff -igfxnos4fix` there is no cycle at all.
 
-The offsets are compared with the code of `DisableDisplay()` and `hwSetMode()` when the driver is loaded, and nothing is changed if they differ. The check was run on the framebuffer binary of macOS 15.8.2 (24H232).
+The offsets are compared with the code of `DisableDisplay()` and `hwSetMode()` when the driver is loaded, and nothing is changed if they differ. The check was run on the CFL and KBL framebuffer binaries of macOS 15.8.2 (24H232).
 
 `log show --last boot --predicate 'eventMessage CONTAINS "HDH:"'` shows the result, in a Debug build also how long it took.
 

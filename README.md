@@ -36,7 +36,7 @@ Intel 내장 GPU의 **FBC(Frame Buffer Compression)** 와 **동적 FBC(Dynamic F
 | GPGPU용 TLB 몫 (`2097152`): `0x4DD4`=`0x67F1427F` | Kaby/Coffee/Comet Lake | `-igfxnotlb` 또는 `disable-gpgpu-tlb-workaround` |
 | 효율 클럭 (`4194304`): `igfxrpsc=6`의 기준 클럭을 pcode에서 읽음 | `igfxrpsc=6`을 쓸 때만 | `-igfxnorpe`(예전처럼 300MHz) 또는 `disable-efficient-frequency` |
 | 동적 CDCLK (`4`): 해상도와 Hz에 필요한 가장 낮은 디스플레이 클럭, 외장 디스플레이가 있으면 675MHz. **실기에서 확인하지 않음** | Kaby/Coffee/Comet Lake. Apple 펌웨어에서는 꺼짐 | `-igfxnocdclk` 또는 `disable-dynamic-cdclk` |
-| 하이버네이트 화면 넘겨받기 (`-igfxs4handoff`): S4에서 깰 때 펌웨어가 켜 둔 화면을 먼저 끄고 한 번만 켬. Comet Lake 노트북 한 대(15.8.2)에서 동작 확인 | CFL 프레임버퍼 | `-igfxnos4handoff` 또는 `disable-hibernate-display-handoff` (아래 사이클만 사용) |
+| 하이버네이트 화면 넘겨받기 (`-igfxs4handoff`): S4에서 깰 때 펌웨어가 켜 둔 화면을 먼저 끄고 한 번만 켬. Comet Lake 노트북 한 대(15.8.2)에서 동작 확인. KBL 프레임버퍼는 하드웨어 시험 안 함 | CFL 프레임버퍼 (KBL 프레임버퍼는 `-igfxs4handoff`를 넣어야 켜짐) | `-igfxnos4handoff` 또는 `disable-hibernate-display-handoff` (아래 사이클만 사용) |
 | 하이버네이트 디스플레이 사이클 (`-igfxs4cycle`): 넘겨받기가 안 됐을 때 화면을 껐다 켬 | Skylake 이상 | `-igfxnos4fix` (넘겨받기도 함께 꺼짐) |
 | DP→HDMI 커넥터 패치(디지털 오디오) | Sandy Bridge 이상, 프레임버퍼 패치를 직접 하지 않을 때 | `-igfxnohdmi` 또는 `disable-hdmi-patches` |
 | 외부 디스플레이 complete modeset | Kaby Lake 이상 (Skylake는 `igfxfcms=1`을 줘야 함) | `igfxfcms`로 조정, `igfxpwr=128`로 끔 |

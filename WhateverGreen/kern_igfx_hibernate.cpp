@@ -250,8 +250,10 @@ void IGFX::HibernateDisplayCycle::cycle(void *param0, void *param1) {
 void IGFX::HibernateDisplayCycle::processFramebufferKext(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) {
 	if (!handoff)
 		return;
-	if (callbackIGFX->getRealFramebuffer(index) != &kextIntelCFLFb) {
-		SYSLOG_COND(handoffRequested, "igfx", "HDH: only the CFL framebuffer is supported, off");
+	// The KBL framebuffer only when asked for, the handoff has not been run there
+	const auto framebuffer = callbackIGFX->getRealFramebuffer(index);
+	if (framebuffer != &kextIntelCFLFb && !(framebuffer == &kextIntelKBLFb && handoffRequested)) {
+		SYSLOG_COND(handoffRequested, "igfx", "HDH: only the CFL and KBL framebuffers are supported, off");
 		return;
 	}
 
@@ -270,7 +272,7 @@ void IGFX::HibernateDisplayCycle::processFramebufferKext(KernelPatcher &patcher,
 		}
 	}
 
-	// The functions are 0xCC8 and 0xC32 bytes long in 15.8.2
+	// The functions are 0xCC8 and 0xC32 bytes long in 15.8.2 (CFL), shorter in KBL
 	const auto code = [&](size_t i) { return reinterpret_cast<const uint8_t *>(functions[i]); };
 	const auto length = [&](size_t i) { return min(static_cast<size_t>(0xD00), static_cast<size_t>(address + size - functions[i])); };
 	if (!callbackIGFX->modMMIORegistersReadSupport.orgReadRegister32 || !Handoff::checkLayout(code(1), length(1), code(0), length(0))) {

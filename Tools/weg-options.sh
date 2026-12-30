@@ -413,7 +413,7 @@ EOF
       -igfxdmc) echo "$word: load the DMC firmware" ;;
       -igfxdither6) echo "$word: dithers a 6 bits per color internal panel to 6 bpc (not tested)" ;;
       -igfxs4cycle) echo "$word: display off and on after hibernation" ;;
-      -igfxs4handoff) echo "$word: turns the display of the firmware off before the panel is lit after hibernation, without a second off and on (CFL framebuffer, on by default on Personal)" ;;
+      -igfxs4handoff) echo "$word: turns the display of the firmware off before the panel is lit after hibernation, without a second off and on (CFL framebuffer, on by default on Personal; KBL framebuffer only when given)" ;;
       -igfxnos4handoff) echo "$word: only the display off and on after hibernation, as before -igfxs4handoff (Personal)" ;;
       -igfxnos4fix) echo "$word: turns the hibernation fixes off (Personal)" ;;
       -igfxnodiag) echo "$word: turns the diagnostics of Debug builds off" ;;
