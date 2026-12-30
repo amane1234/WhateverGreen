@@ -2679,6 +2679,8 @@ Note that this alternative fix is only available for users who have laptops usin
 
 Note that Ice Lake platforms are not affected because `WriteRegister32` is not inlined in backlight related functions.
 
+**Not every later release inlines the writes.** The Coffee Lake framebuffer of macOS 15.8.2 (24H232) calls `WriteRegister32` in `hwSetBacklight()`, `LightUpEDP()` and `hwSetPanelPower()` again, so BLR (`-igfxblr`) is the right fix there and there is nothing for BLT to revert: on a Comet Lake laptop with 15.8.2 the backlight works with `-igfxblr` and did not with `-igfxblt`. This fork checks the three functions when `-igfxblt` is given and uses the hooks of BLR if they call `WriteRegister32`, so either option should work (the fallback itself is not tested on hardware). The log says `BLT: [COMM] This framebuffer calls WriteRegister32()` then.
+
 ## Fix the issue that the builtin display remains garbled after the system boots on ICL platforms
 
 Add the `enable-dbuf-early-optimizer` property to `IGPU` or use the `-igfxdbeo` boot argument instead to fix the Display Data Buffer (DBUF) allocation issue on ICL platforms, 

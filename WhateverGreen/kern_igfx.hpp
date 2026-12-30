@@ -2891,6 +2891,12 @@ private:
 			return index < arrsize(kNames) ? kNames[index] : "INVALID";
 		}
 		
+		/**
+		 *  Whether `hwSetBacklight()`, `LightUpEDP()` and `hwSetPanelPower()` write the backlight registers with calls of
+		 *  `WriteRegister32()`, so that the hooks of BLR work and there is nothing to revert
+		 */
+		static bool writesAreCalls(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size);
+		
 	public:
 		// MARK: Patch Submodule IMP
 		void init() final;

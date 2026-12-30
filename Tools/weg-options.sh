@@ -264,7 +264,7 @@ warnings() { # all boot-args of the result
   fi
   if has dpst && [ "$DPST" -gt 1 ]; then
     warn "Use DPST level 1 first: a white screen must read 0 and a black one 30. Not for work with colors."
-    case "$all" in *" -igfxblt "*) warn "With -igfxblt DPST only measures." ;; esac
+    case "$all" in *" -igfxblt "*) warn "With -igfxblt DPST only measures, except on macOS 15.8.2. Use -igfxblr there." ;; esac
   fi
   if has fixed; then
     warn "Fixed CDCLK: modes the clock cannot feed, such as 4K at 60 Hz, disappear."
@@ -399,6 +399,9 @@ EOF
       igfxrpsc=*|igfxcdclk=*|igfxdpst=*|igfxfbc=*|igfxeu=*|igfxfw=*|dc6config=*) echo "$word: NOT A VALID VALUE" ;;
       -igfxpmlifecycle) echo "$word: checks and restarts FBC after every wake (CFL driver of macOS 15.8.2; 13.7.7, 14.8.10 and 26.7.5 never booted)" ;;
       -igfxdynfbc) echo "$word: dynamic FBC, needs FBC (has panicked in earlier testing)" ;;
+      -igfxblr) echo "$word: keeps the backlight PWM frequency of the firmware. On macOS 15.8.2 the right one of the two fixes" ;;
+      -igfxblt) echo "$word: the same for drivers that write the backlight without a call (macOS 13.4 to 14). On 15.8.2 use -igfxblr" ;;
+      -igfxbls) echo "$word: smooth brightness changes" ;;
       -igfxfbctimerguard) echo "$word: guards the FBC timer (CFL driver of macOS 15.8.2; 13.7.7, 14.8.10 and 26.7.5 never booted)" ;;
       -igfxvblboost|-igfxfreqprofile|-igfxrc6fix) echo "$word: was removed and does nothing, take it out" ;;
       -igfxdrrs) echo "$word: lower refresh rate while the screen is still" ;;
