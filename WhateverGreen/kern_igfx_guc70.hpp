@@ -109,32 +109,53 @@ static constexpr uint32_t Classes = 4, VideoEnhanceClass = 2;
 static constexpr uint32_t AllClasses = (1U << Classes) - 1;
 static constexpr uint32_t contextSize(uint32_t engine) { return (engine == 0 ? 22 : 2) * PageSize; }
 
-// After the blob, with no register lists (address and count 0) and no workaround KLVs: golden contexts, the capture null list, private data
+// After the blob, with no workaround KLVs: golden contexts, the capture null list, the register lists, private data
 static constexpr uint32_t GoldenOffset = alignUp(sizeof(AdsBlob), PageSize);
 static constexpr uint32_t CaptureOffset = GoldenOffset + 28 * PageSize;
-static constexpr uint32_t PrivateOffset = CaptureOffset + PageSize;
+static constexpr uint32_t RegListOffset = CaptureOffset + PageSize;
+static constexpr uint32_t PrivateOffset = RegListOffset + PageSize;
+// Where the golden context of a GuC class is
+static constexpr uint32_t goldenOffset(uint32_t engineClass) {
+	return engineClass ? goldenOffset(engineClass - 1) + contextSize(engineClass - 1) : GoldenOffset;
+}
+
+// struct guc_mmio_reg: what GuC saves before it resets an engine and writes back after. A masked register takes its
+// upper half as the mask of what is written
+struct Reg { uint32_t offset, value, flags, mask; };
+static constexpr uint32_t RegMasked = 1;
+static_assert(sizeof(Reg) == 16, "guc_mmio_reg");
+// Where the registers of an engine start, by GuC class
+static constexpr uint32_t classBase(uint32_t engineClass) {
+	return engineClass == 0 ? 0x2000 : engineClass == 1 ? 0x12000 : engineClass == 2 ? 0x1A000 : 0x22000;
+}
+// guc_mmio_regset_init() without the workarounds, the host keeps those over a reset itself: RING_HWS_PGA, RING_IMR and
+// RING_MODE, in the order of their offsets
+static constexpr uint32_t RegCount = 3;
 static constexpr uint32_t adsSize(uint32_t privateData) { return PrivateOffset + alignUp(privateData, PageSize); }
 
 // __guc_ads_init(). The memory is zeroed, adsSize() bytes long and at `base` in GGTT. GuC gets the engines in the mask
-static inline void fillAds(void *memory, uint32_t base, uint32_t classes, uint32_t globalFlags = 0) {
+static inline void fillAds(void *memory, uint32_t base, uint32_t classes) {
 	auto blob = static_cast<AdsBlob *>(memory);
 	auto &ads = blob->ads;
-	blob->policies.globalFlags = globalFlags;
 	blob->policies.dpcPromoteTime = 500000;
 	blob->policies.isValid = 1;
 	blob->policies.maxWorkItems = 15;
 	for (auto &engine : blob->info.mapping)
 		for (auto &instance : engine)
 			instance = 32; // none
-	uint32_t golden = base + GoldenOffset;
+	auto regs = reinterpret_cast<Reg *>(static_cast<uint8_t *>(memory) + RegListOffset);
 	for (uint32_t i = 0; i < Classes; i++) {
 		if (classes & (1U << i)) {
 			blob->info.mapping[i][0] = 0;
 			blob->info.enabledMasks[i] = 1;
-			ads.goldenContext[i] = golden;
+			ads.goldenContext[i] = base + goldenOffset(i);
 			ads.engineStateSize[i] = contextSize(i) - (PageSize + 320); // less PPHWSP and the execlists context
+			auto list = regs + i * RegCount;
+			list[0] = {classBase(i) + 0x80, 0, 0, 0};
+			list[1] = {classBase(i) + 0xA8, 0, 0, 0};
+			list[2] = {classBase(i) + 0x29C, 0, RegMasked, 0};
+			ads.regState[i][0] = {base + RegListOffset + i * RegCount * static_cast<uint32_t>(sizeof(Reg)), RegCount, 0};
 		}
-		golden += contextSize(i);
 	}
 	blob->info.generic[0] = 1; // one slice
 	ads.policies = base + offsetof(AdsBlob, policies);
@@ -146,9 +167,6 @@ static inline void fillAds(void *memory, uint32_t base, uint32_t classes, uint32
 	}
 	ads.privateData = base + PrivateOffset;
 }
-
-// guc_policies global_flags: GuC never resets one engine by itself
-static constexpr uint32_t PolicyNoEngineReset = 1;
 
 // The two command transport buffers: descriptors at 0 and 2 KB, host to GuC at 4 KB, GuC to host at 8 KB
 static constexpr uint32_t CtDescSize = 2048, CtH2GSize = 4096, CtG2HSize = 16384;
@@ -241,6 +259,81 @@ struct StampOrder {
 	}
 };
 
+// The submissions held back because another context of their channel is not done, see guc70Submit. In the order they
+// were made, one list for all channels. The caller locks
+struct WaitList {
+	// shortcut: a submission which finds it full is refused after 4 s, grow it if that is ever logged
+	static constexpr uint32_t Size = 1024;
+	// `stampOnly`: the batch went with a hang, only its stamp is left to write
+	struct Entry { void *context; uint32_t channel, tail, stamp; bool stamped, stampOnly; } entries[Size];
+	uint32_t count;
+
+	bool has(uint32_t channel) const {
+		for (uint32_t i = 0; i < count; i++)
+			if (entries[i].channel == channel)
+				return true;
+		return false;
+	}
+	bool has(const void *context, uint32_t stamp) const {
+		for (uint32_t i = 0; i < count; i++)
+			if (entries[i].context == context && entries[i].stamped && entries[i].stamp == stamp)
+				return true;
+		return false;
+	}
+	bool insert(uint32_t at, const Entry &entry) {
+		if (count == Size)
+			return false;
+		for (uint32_t i = count++; i > at; i--)
+			entries[i] = entries[i - 1];
+		entries[at] = entry;
+		return true;
+	}
+	bool add(const Entry &entry) { return insert(count, entry); }
+	// Before all of its channel: what GuC had already is older
+	bool addFirst(const Entry &entry) {
+		uint32_t i = 0;
+		while (i < count && entries[i].channel != entry.channel)
+			i++;
+		return insert(i, entry);
+	}
+	// The oldest of a channel which ready() takes, count if there is none. Only the oldest of each may go
+	template <typename T>
+	uint32_t next(T ready) const {
+		uint64_t seen = 0;
+		for (uint32_t i = 0; i < count; i++) {
+			const uint64_t bit = 1ULL << (entries[i].channel & 63);
+			if (!(seen & bit) && ready(entries[i]))
+				return i;
+			seen |= bit;
+		}
+		return count;
+	}
+	void erase(uint32_t at) {
+		for (count--; at < count; at++)
+			entries[at] = entries[at + 1];
+	}
+	// The ring of the context starts over after a hang
+	void hung(const void *context) {
+		for (uint32_t i = 0; i < count;) {
+			if (entries[i].context == context && !entries[i].stamped) {
+				erase(i);
+				continue;
+			}
+			entries[i].stampOnly |= entries[i].context == context;
+			i++;
+		}
+	}
+	void forget(const void *context) {
+		for (uint32_t i = 0; i < count;) {
+			if (entries[i].context == context)
+				erase(i);
+			else
+				i++;
+		}
+	}
+	void clear() { count = 0; }
+};
+
 // The ids GuC knows the contexts by. An id is free again only after GuC has deregistered it, until then the memory
 // of its owner stays. The caller locks
 struct ContextTable {
@@ -284,6 +377,9 @@ struct ContextTable {
 		used = 0;
 	}
 };
+
+// The host is about to go to sleep (i915 intel_guc_suspend), through SOFT_SCRATCH
+static constexpr uint32_t ActionClientSoftReset = 0x5507;
 
 // The image of a context: the status page of the context, then the registers it is restored from
 static constexpr uint32_t ContextPages = 2;

@@ -47,8 +47,9 @@ static void css() {
 
 static void ads() {
 	const uint32_t base = 0x10000000;
-	CHECK(GoldenOffset == 0x6000 && CaptureOffset == 0x22000 && PrivateOffset == 0x23000);
-	CHECK(adsSize(PrivateData) == 0x824000);
+	CHECK(GoldenOffset == 0x6000 && CaptureOffset == 0x22000 && RegListOffset == 0x23000 && PrivateOffset == 0x24000);
+	CHECK(adsSize(PrivateData) == 0x825000);
+	CHECK(goldenOffset(0) == 0x6000 && goldenOffset(1) == 0x1C000 && goldenOffset(3) == 0x20000);
 	std::vector<uint32_t> memory(adsSize(PrivateData) / 4);
 	fillAds(memory.data(), base, AllClasses);
 	auto blob = reinterpret_cast<AdsBlob *>(memory.data());
@@ -60,10 +61,13 @@ static void ads() {
 	CHECK(blob->info.enabledMasks[3] == 1 && blob->info.enabledMasks[4] == 0);
 	CHECK(blob->ads.captureClass[1][15] == base + CaptureOffset);
 	CHECK(blob->ads.privateData == base + PrivateOffset);
-	CHECK(blob->ads.regState[0][0].address == 0 && blob->ads.regState[0][0].count == 0);
 	CHECK(blob->policies.globalFlags == 0);
-	fillAds(memory.data(), base, AllClasses, PolicyNoEngineReset);
-	CHECK(blob->policies.globalFlags == 1);
+	// The register lists for an engine reset, one per engine, sorted
+	CHECK(blob->ads.regState[0][0].address == base + RegListOffset && blob->ads.regState[0][0].count == RegCount);
+	CHECK(blob->ads.regState[3][0].address == base + RegListOffset + 3 * RegCount * 16 && !blob->ads.regState[0][1].count);
+	auto regs = reinterpret_cast<const Reg *>(memory.data() + RegListOffset / 4);
+	CHECK(regs[0].offset == 0x2080 && regs[1].offset == 0x20A8 && regs[2].offset == 0x229C && regs[2].flags == RegMasked);
+	CHECK(regs[3 * RegCount].offset == 0x22080 && !regs[3 * RegCount].flags);
 
 	// Video enhance alone
 	std::memset(memory.data(), 0, memory.size() * 4);
@@ -197,7 +201,34 @@ static void order() {
 	CHECK(!stamps.waits(5, &b, stamp));
 }
 
+static void waitList() {
+	static WaitList list;
+	int a, b, c;
+	auto any = [](const WaitList::Entry &) { return true; };
+	CHECK(!list.has(0u) && list.next(any) == 0);
+	// Channel 0: b stamp 2, then a stamp 3. Channel 4: c
+	CHECK(list.add({&b, 0, 16, 2, true, false}) && list.add({&c, 4, 8, 7, true, false}) && list.add({&a, 0, 32, 3, true, false}));
+	CHECK(list.has(0u) && list.has(4u) && !list.has(1u) && list.has(&a, 3) && !list.has(&a, 2));
+	// Only the oldest of a channel goes: a stays behind b even when it alone is ready
+	CHECK(list.next([&](const WaitList::Entry &e) { return e.context == &a; }) == list.count);
+	CHECK(list.next([&](const WaitList::Entry &e) { return e.channel == 4; }) == 1);
+	// After a hang of a: what GuC had of it goes in front, oldest first, when added from the newest
+	CHECK(list.addFirst({&a, 0, 4, 1, true, true}) && list.addFirst({&a, 0, 2, 0, true, true}));
+	CHECK(list.entries[0].stamp == 0 && list.entries[1].stamp == 1 && list.entries[2].context == &b);
+	CHECK(list.add({&a, 0, 40, 0, false, false}));
+	list.hung(&a);
+	CHECK(list.count == 5 && list.entries[4].stamp == 3 && list.entries[4].stampOnly && !list.entries[2].stampOnly);
+	list.forget(&a);
+	CHECK(list.count == 2 && list.entries[0].context == &b && list.entries[1].context == &c);
+	list.erase(0);
+	CHECK(list.count == 1 && list.entries[0].context == &c);
+	list.clear();
+	while (list.add({&a, 0, 0, 0, true, false})) {}
+	CHECK(list.count == WaitList::Size && !list.addFirst({&a, 0, 0, 0, true, false}));
+}
+
 int main() {
+	waitList();
 	layout();
 	css();
 	ads();
