@@ -19,12 +19,14 @@ void IGFX::HibernateDisplayCycle::processKernel(KernelPatcher &patcher, DeviceIn
 	const bool requested = checkKernelArgument("-igfxs4cycle") ||
 		(info->videoBuiltin && propertyOn(info->videoBuiltin, "enable-hibernate-display-cycle"));
 	// Skylake and newer have the Gen9+ framebuffer drivers
-	const bool byDefault = BranchDefaults::HibernateDisplayCycle && !checkKernelArgument("-igfxnos4fix") &&
-		BaseDeviceInfo::get().cpuGeneration >= CPUInfo::CpuGeneration::Skylake;
-	handoff = checkKernelArgument("-igfxs4handoff") ||
+	const bool fix = !checkKernelArgument("-igfxnos4fix") && BaseDeviceInfo::get().cpuGeneration >= CPUInfo::CpuGeneration::Skylake;
+	const bool byDefault = BranchDefaults::HibernateDisplayCycle && fix;
+	handoffRequested = checkKernelArgument("-igfxs4handoff") ||
 		(info->videoBuiltin && propertyOn(info->videoBuiltin, "enable-hibernate-display-handoff"));
+	handoff = handoffRequested || (BranchDefaults::HibernateDisplayHandoff && fix && !checkKernelArgument("-igfxnos4handoff") &&
+		!(info->videoBuiltin && propertyOn(info->videoBuiltin, "disable-hibernate-display-handoff")));
 	// The cycle is what is left if the handoff does not work
-	cycles = requested || byDefault || (handoff && !checkKernelArgument("-igfxnos4fix"));
+	cycles = requested || byDefault || (handoff && fix);
 	const bool hibernate = cycles || handoff;
 	// igfxpwr=4 only calls cycleSoon(). Its submodule comes first in the list, so it has read its options already
 	const bool clock = callbackIGFX->modCoreDisplayClockLimit.needsDisplayCycle();
@@ -249,7 +251,7 @@ void IGFX::HibernateDisplayCycle::processFramebufferKext(KernelPatcher &patcher,
 	if (!handoff)
 		return;
 	if (callbackIGFX->getRealFramebuffer(index) != &kextIntelCFLFb) {
-		SYSLOG("igfx", "HDH: only the CFL framebuffer is supported, off");
+		SYSLOG_COND(handoffRequested, "igfx", "HDH: only the CFL framebuffer is supported, off");
 		return;
 	}
 

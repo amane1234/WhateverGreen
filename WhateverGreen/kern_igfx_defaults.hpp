@@ -14,6 +14,8 @@ struct BranchDefaults {
 	static constexpr bool LinuxPower = true;
 	// The display off and on after hibernation on Skylake and newer, as with -igfxs4cycle. -igfxnos4fix turns it off
 	static constexpr bool HibernateDisplayCycle = true;
+	// Taking the display over from the firmware after hibernation, as with -igfxs4handoff. -igfxnos4handoff turns it off
+	static constexpr bool HibernateDisplayHandoff = true;
 	// -igfxdrrs without asking the VBT of the firmware
 	static constexpr bool DRRSWithoutVBT = true;
 };
