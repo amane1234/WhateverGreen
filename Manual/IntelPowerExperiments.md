@@ -241,6 +241,20 @@ After an S4 image restore the firmware and the bootloader have already lit the i
 
 In a Debug build, `weg-hibernate-display-cycle-delay` on the IGPU confirms the option at boot and each cycle is logged as `HDC:` in the kernel log (Release builds publish and log nothing here except failures): `log show --last boot --predicate 'eventMessage CONTAINS "HDC:"'`.
 
+### Taking the display over from the firmware (`-igfxs4handoff`)
+
+The cycle above repairs the result: the panel lights up, goes off and comes back. `-igfxs4handoff` (or the `enable-hibernate-display-handoff` IGPU property) goes for what is probably the cause, so that the panel only lights up once. It is off by default on every branch, needs the CFL framebuffer and is **not tested on hardware**.
+
+The S4 image is saved with the panel off, so Apple's display path has the state "off" (`+0x490` = 0) in it. The firmware has lit the panel by the time the image runs again. `hwSetMode()` calls `DisableDisplay()` before it lights a display, but that function returns at once if the state is "off". The link is then trained and the pipe set up on top of the running one, and `hwSetPanelPower()` skips the power sequence because the panel is powered. A forced complete modeset does not help for the same reason. At boot Apple's driver does not have this problem: `enableController()` sets the state to "on" and calls `DisableDisplay()` to turn off the display of the firmware.
+
+With this option WhateverGreen does the same before the first modeset of the internal panel after an S4 wake, if the eDP transcoder (`0x7F008`, `0x6F400`) is running on pipe A while the state is "off". It then turns the panel power off as at display sleep, and `LightUpEDP()` powers it on again. From there on the wake is like one from S3. The panel stays dark for that long, which includes the power cycle delay of the panel.
+
+The transcoder and the panel power (`0xC7200`) are read afterwards. If they were off and are on again after the modeset, the display is not cycled. Otherwise the cycle runs as before. **These registers do not tell whether there is a picture**: if the panel stays black although they are right, nothing cycles it. Turn it off and on once then, and take the option out. With `-igfxnos4fix` as well there is no cycle at all.
+
+The offsets are compared with the code of `DisableDisplay()` and `hwSetMode()` when the driver is loaded, and nothing is changed if they differ. The check was run on the framebuffer binary of macOS 15.8.2 (24H232).
+
+`log show --last boot --predicate 'eventMessage CONTAINS "HDH:"'` shows the result, in a Debug build also how long it took.
+
 ### FBC supervision (`-igfxpmlifecycle`)
 
 With `-igfxpmlifecycle`, WhateverGreen checks Apple's FBC against the Gen9 rules of Linux `intel_fbc.c` when Apple's driver turns FBC on (`WriteFBCControl`, after `hwFBCSet` programmed the buffer and workarounds; a passing result is reused for the same power generation and surface, so dynamic FBC toggling is checked once per generation), and 3 s and 30 s after every ready generation (boot, S3, S4) and 3 s after every internal-panel modeset on the controller's work loop, where FBC is currently on or held off. `weg-fbc-supervision` confirms the check at boot. The check covers:

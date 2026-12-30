@@ -72,6 +72,7 @@ device property는 IGPU 디바이스에 넣습니다. 켜고 끄는 항목(`enab
 | `sysctl debug.weg_gt_min_mhz`, `weg_gt_max_mhz`, `weg_gt_act_mhz` | boot-arg 아님 (`igfxrpsc=6`, `7`일 때) | Linux의 `gt_min/max/act_freq_mhz`처럼 실행 중에 클럭 하한·상한(MHz, `0`은 없음, `sudo` 필요)을 정하고 실제 클럭을 읽음(`7`에서만). 상한은 대기·늦은 프레임 부스트도 막고, 하한은 온도·전원 상한을 넘지 않음. **실기에서 확인하지 않음** |
 | `igfxgtfloor=MHz` | `gt-floor-freq` (MHz 숫자) | Apple GuC 사용 시 최소 GPU 주파수 하한 낮춤 |
 | `igfxdpst=1`~`4` | `dpst-level` (숫자) | 화면 내용에 따라 백라이트를 낮추고 픽셀을 밝게 보정(DPST). `1`은 측정만, `2`~`4`는 최대 10, 20, 30%까지 낮춤. 내장 LCD만. **실기에서 확인하지 않음.** `Manual/IntelPowerExperiments.md`의 Content adaptive backlight 항목 참고. macOS 14.8.10 (23J643)에서는 드라이버에 인라인된 쓰기를 훅으로 되돌려 동작하게 했으며 **부팅해 보지 않았습니다** (`-igfxblt` 없이 사용) |
+| `-igfxs4handoff` | `enable-hibernate-display-handoff` | 하이버네이트(S4)에서 깰 때 펌웨어가 켜 둔 화면을 먼저 끄고 한 번만 켬. 화면을 다시 껐다 켜는 `-igfxs4cycle`은 실패했을 때만 실행. CFL 프레임버퍼 전용. **실기에서 확인하지 않음** |
 | `-igfxbls` | `enable-backlight-smoother` | 백라이트 부드럽게 |
 | `-igfxblr` | `enable-backlight-registers-fix` | 백라이트 레지스터 수정. **macOS 15.8.2에서는 이 옵션을 쓰세요** (Comet Lake 노트북 한 대에서 확인) |
 | `-igfxblt` | `enable-backlight-registers-alternative-fix` | 백라이트 대체 수정. 드라이버가 백라이트를 직접 쓰는 macOS(13.4~14)용. 15.8.2처럼 공용 함수로 쓰는 드라이버에서는 자동으로 `-igfxblr` 방식을 씀 (자동 전환은 실기에서 확인하지 않음) |
