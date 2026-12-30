@@ -17,6 +17,7 @@
 
 #include <kern/thread_call.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
+#include <IOKit/IOInterruptEventSource.h>
 
 // GDRST, the bits of i915: 0 is the whole GPU, 5 is GuC
 static void resetGPUDomain(uint8_t *mmio, uint32_t domain) {
@@ -72,8 +73,9 @@ static bool hucUpload(uint8_t *mmio, uint64_t image) {
 	return done;
 }
 
-// -igfxguc70: GuC 70.1.1 and HuC 4.0.0 as i915 6.12 loads them on Kaby Lake, without GuC submission. The host
-// scheduler of Apple keeps the GPU, nothing else talks to this GuC. The first step towards submission with it
+// -igfxguc70: GuC 70.1.1 and HuC 4.0.0 as i915 6.12 loads them on Kaby Lake. With igfxfw=0 without GuC submission,
+// the host scheduler of Apple keeps the GPU and nothing else talks to this GuC. With igfxfw=1 IGScheduler4 of Apple
+// submits through it instead of the GuC 9.39, which i915 itself never does before Gen11
 static mach_vm_address_t guc70BufferWithOptions, guc70BufferAddress, guc70ForceWake;
 static mach_vm_address_t guc70ResetOnWake, guc70CurrentContext; // of IGHardwareCommandStreamer5, for -igfxguc70run
 
@@ -139,11 +141,11 @@ struct GuC70Link {
 	}
 
 	// The HXG header of the next message, 0 if there is none
-	uint32_t receive(uint16_t &from) {
+	uint32_t receive(uint16_t &from, uint32_t (*data)[2] = nullptr) {
 		auto &desc = *reinterpret_cast<GuC70::CtDesc *>(ct + GuC70::CtDescSize);
 		auto ring = reinterpret_cast<const uint32_t *>(ct + 2 * GuC70::CtDescSize + GuC70::CtH2GSize);
 		uint32_t header = 0;
-		if (GuC70::ctRead(desc, ring, GuC70::CtG2HSize / 4, from, header) != 1)
+		if (GuC70::ctRead(desc, ring, GuC70::CtG2HSize / 4, from, header, data) != 1)
 			return 0;
 		if (count < arrsize(seen))
 			seen[count++] = {from, header};
@@ -277,96 +279,85 @@ static bool guc70Wait(uint8_t *mmio, uint32_t offset, uint32_t shift, uint32_t m
 	return false;
 }
 
-void IGFX::loadGuC70(IOService *accelerator, IOService *provider) {
+// The firmware and what GuC reads, allocated at the first load and filled again at each one
+struct GuC70Buffer {
+	uint8_t *cpu;
+	uint32_t ggtt;
+};
+static struct {
+	GuC70::Image guc, huc;
+	uint32_t hucSignature;
+	GuC70Buffer gucFile, hucFile, log, ads, ct;
+	bool ready;
+} guc70Memory;
+
+// GuC does not read below its pin bias, the accelerator allocates above it
+static GuC70Buffer guc70Allocate(void *accelerator, uint32_t size) {
 	using namespace GuC70;
-	auto report = [accelerator](const char *text) {
-		SYSLOG("igfx", "GuC70: %s", text);
-		accelerator->setProperty("weg-guc70", text);
-	};
-
-	auto mmio = getMember<uint8_t *>(accelerator, 0x11F8);
+	const uint32_t bias = WOPCMTotal - wopcmBase(guc70Memory.huc.upload);
 	auto task = getMember<void *>(accelerator, 0x150);
-	if (!mmio || !task || !provider)
-		return report("no registers, accel task or PCI device");
-	auto reg = [mmio](uint32_t offset) { return reinterpret_cast<volatile uint32_t *>(mmio + offset); };
-
-	Image guc {}, huc {};
-	if (!parse(GuC70FirmwareKBL, GuC70FirmwareKBLSize, guc) || !parse(HuC4FirmwareKBL, HuC4FirmwareKBLSize, huc) ||
-		!wopcmFits(guc.upload, huc.upload))
-		return report("the firmware headers do not fit");
-	const uint32_t bias = WOPCMTotal - wopcmBase(huc.upload);
-
-	// shortcut: the buffers stay allocated after a failure, it happens once per boot and GuC may still hold them
-	struct Buffer { uint8_t *cpu; uint32_t ggtt; };
-	auto allocate = [task, bias](uint32_t size) {
-		auto object = reinterpret_cast<void *(*)(void *, unsigned long, unsigned int, unsigned int)>(guc70BufferWithOptions)(task, size, 2, 0);
-		Buffer buffer {};
-		if (!object)
-			return buffer;
-		auto address = reinterpret_cast<uint64_t (*)(void *)>(guc70BufferAddress)(object);
-		if (address < bias || address + size > GGTTTop)
-			return buffer;
-		buffer = {static_cast<uint8_t **>(object)[7], static_cast<uint32_t>(address)};
-		bzero(buffer.cpu, size);
+	auto object = reinterpret_cast<void *(*)(void *, unsigned long, unsigned int, unsigned int)>(guc70BufferWithOptions)(task, size, 2, 0);
+	GuC70Buffer buffer {};
+	if (!object)
 		return buffer;
-	};
-	auto gucFile = allocate(alignUp(GuC70FirmwareKBLSize, PageSize));
-	// i915 gives GuC a copy of the HuC signature at a page boundary (uc_fw_rsa_data_create)
-	const uint32_t hucSignature = alignUp(HuC4FirmwareKBLSize, PageSize);
-	auto hucFile = allocate(hucSignature + PageSize);
-	auto log = allocate(LogSize);
-	auto ads = allocate(adsSize(guc.privateData));
-	auto ct = allocate(CtSize);
-	auto context = allocate(guc70Run ? 4 * PageSize : PageSize);
-	if (!gucFile.cpu || !hucFile.cpu || !log.cpu || !ads.cpu || !ct.cpu || !context.cpu)
-		return report("no usable buffers");
-	// The page table of the context of the run, empty: commands through GGTT never walk it
-	// shortcut: stays allocated, once per boot
-	uint64_t pml4 = 0;
-	if (guc70Run) {
-		auto page = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task, kIODirectionInOut | kIOMemoryPhysicallyContiguous,
-			PageSize, 0x7FFFFFF000ULL);
-		if (!page)
-			return report("no page for the page table");
-		bzero(page->getBytesNoCopy(), PageSize);
-		pml4 = page->getPhysicalSegment(0, nullptr, kIOMemoryMapperNone);
-	}
-	lilu_os_memcpy(gucFile.cpu, GuC70FirmwareKBL, GuC70FirmwareKBLSize);
-	lilu_os_memcpy(hucFile.cpu, HuC4FirmwareKBL, HuC4FirmwareKBLSize);
-	lilu_os_memcpy(hucFile.cpu + hucSignature, HuC4FirmwareKBL + huc.upload, SignatureSize);
-	auto forceWake = reinterpret_cast<void (*)(void *, bool, uint32_t)>(guc70ForceWake);
-	forceWake(accelerator, true, 7);
-	// Decided before the load, GuC gets the scheduler and the one engine only for the run
-	void *streamer = guc70Run ? guc70VideoEnhance(accelerator, mmio) : nullptr;
-	GuC70Engine engine {};
-	if (streamer)
-		engine.save(mmio); // before GuC sees the engine
+	auto address = reinterpret_cast<uint64_t (*)(void *)>(guc70BufferAddress)(object);
+	if (address < bias || address + size > GGTTTop)
+		return buffer;
+	buffer = {static_cast<uint8_t **>(object)[7], static_cast<uint32_t>(address)};
+	bzero(buffer.cpu, size);
+	return buffer;
+}
 
-	uint32_t param[ParamCount];
+// nullptr, or why GuC 70 cannot be loaded
+static const char *guc70Prepare(void *accelerator) {
+	using namespace GuC70;
+	auto &m = guc70Memory;
+	if (m.ready)
+		return nullptr;
+	if (!getMember<void *>(accelerator, 0x150))
+		return "no accel task";
+	if (!parse(GuC70FirmwareKBL, GuC70FirmwareKBLSize, m.guc) || !parse(HuC4FirmwareKBL, HuC4FirmwareKBLSize, m.huc) ||
+		!wopcmFits(m.guc.upload, m.huc.upload))
+		return "the firmware headers do not fit";
+	// shortcut: the buffers stay allocated after a failure, it happens once per boot and GuC may still hold them
+	m.gucFile = guc70Allocate(accelerator, alignUp(GuC70FirmwareKBLSize, PageSize));
+	// i915 gives GuC a copy of the HuC signature at a page boundary (uc_fw_rsa_data_create)
+	m.hucSignature = alignUp(HuC4FirmwareKBLSize, PageSize);
+	m.hucFile = guc70Allocate(accelerator, m.hucSignature + PageSize);
+	m.log = guc70Allocate(accelerator, LogSize);
+	m.ads = guc70Allocate(accelerator, adsSize(m.guc.privateData));
+	m.ct = guc70Allocate(accelerator, CtSize);
+	if (!m.gucFile.cpu || !m.hucFile.cpu || !m.log.cpu || !m.ads.cpu || !m.ct.cpu)
+		return "no usable buffers";
+	lilu_os_memcpy(m.gucFile.cpu, GuC70FirmwareKBL, GuC70FirmwareKBLSize);
+	lilu_os_memcpy(m.hucFile.cpu, HuC4FirmwareKBL, HuC4FirmwareKBLSize);
+	lilu_os_memcpy(m.hucFile.cpu + m.hucSignature, HuC4FirmwareKBL + m.huc.upload, SignatureSize);
+	m.ready = true;
+	return nullptr;
+}
+
+// WOPCM, both firmwares, the command transport buffers and the check of HuC, with ForceWake held. False if GuC does
+// not take submissions, the caller resets it then. `text` says what happened
+static bool guc70Start(IOService *provider, GuC70Link &link, uint32_t classes, bool schedule, uint32_t policyFlags,
+		bool &verified, char *text, size_t room) {
+	using namespace GuC70;
+	auto &m = guc70Memory;
+	auto mmio = link.mmio;
+	auto reg = [mmio](uint32_t offset) { return reinterpret_cast<volatile uint32_t *>(mmio + offset); };
+	verified = false;
+
 	// Byte reads, as WEG fakes the device id in the wider ones (wrapConfigRead16)
 	const uint16_t device = WIOKit::readPCIConfigValue(provider, WIOKit::kIOPCIConfigDeviceID, 0, 8) |
 		(WIOKit::readPCIConfigValue(provider, WIOKit::kIOPCIConfigDeviceID + 1, 0, 8) << 8);
-	params(param, log.ggtt, ads.ggtt, device, WIOKit::readPCIConfigValue(provider, WIOKit::kIOPCIConfigRevisionID, 0, 8), streamer != nullptr);
+	uint32_t param[ParamCount];
+	params(param, m.log.ggtt, m.ads.ggtt, device, WIOKit::readPCIConfigValue(provider, WIOKit::kIOPCIConfigRevisionID, 0, 8), schedule);
 
-	char text[512];
-	auto finish = [&](bool running) {
-		if (streamer)
-			engine.giveBack(mmio);
-		else if (!running)
-			resetGPUDomain(mmio, 1U << 5); // GEN9_GRDOM_GUC
-		forceWake(accelerator, false, 7);
-		// Apple's own resync of the context status buffer, after our ForceWake as it takes its own
-		if (streamer)
-			reinterpret_cast<void (*)(void *)>(guc70ResetOnWake)(streamer);
-		report(text);
-	};
-
-	const uint32_t size = wopcmSize(huc.upload), base = wopcmBase(huc.upload);
+	const uint32_t size = wopcmSize(m.huc.upload), base = wopcmBase(m.huc.upload);
 	*reg(0xC050) = size | 1; // GUC_WOPCM_SIZE and its lock
 	*reg(0xC340) = base | 3; // DMA_GUC_WOPCM_OFFSET, valid, and GuC loads the HuC
 	if ((*reg(0xC050) & 0xFFFFF001) != (size | 1) || (*reg(0xC340) & 0xFFFFC003) != (base | 3)) {
-		snprintf(text, sizeof(text), "WOPCM is already locked, size %08X offset %08X", *reg(0xC050), *reg(0xC340));
-		return finish(false);
+		snprintf(text, room, "WOPCM is already locked, size %08X offset %08X", *reg(0xC050), *reg(0xC340));
+		return false;
 	}
 
 	// The new pages of GGTT for GuC (guc_ggtt_invalidate)
@@ -378,9 +369,11 @@ void IGFX::loadGuC70(IOService *accelerator, IOService *provider) {
 	bool ready = false;
 	for (uint32_t attempt = 0; attempt < 3 && !ready; attempt++) {
 		resetGPUDomain(mmio, 1U << 5);
-		bzero(ads.cpu, adsSize(guc.privateData));
-		fillAds(ads.cpu, ads.ggtt, streamer ? 1U << VideoEnhanceClass : AllClasses);
-		if (!uosDMA(mmio, hucFile.ggtt, 0, huc.upload, 1U << 9)) // HUC_UKERNEL
+		bzero(m.log.cpu, LogSize);
+		bzero(m.ct.cpu, CtSize);
+		bzero(m.ads.cpu, adsSize(m.guc.privateData));
+		fillAds(m.ads.cpu, m.ads.ggtt, classes, policyFlags);
+		if (!uosDMA(mmio, m.hucFile.ggtt, 0, m.huc.upload, 1U << 9)) // HUC_UKERNEL
 			continue;
 		*reg(0xC180) = 0;
 		for (uint32_t i = 0; i < ParamCount; i++)
@@ -391,58 +384,397 @@ void IGFX::loadGuC70(IOService *accelerator, IOService *provider) {
 		*reg(0x9424) |= 1U << 4;     // GEN7_MISCCPCTL: DOP clock gating of the GuC clocks
 		*reg(0xA178) = 0x1FF;        // GUC_ARAT_C6DIS
 		for (uint32_t i = 0; i < SignatureSize / 4; i++)
-			*reg(0xC200 + i * 4) = word(gucFile.cpu + guc.upload, i);
-		if (!uosDMA(mmio, gucFile.ggtt, 0x2000, guc.upload, 1U << 4)) // UOS_MOVE
+			*reg(0xC200 + i * 4) = word(m.gucFile.cpu + m.guc.upload, i);
+		if (!uosDMA(mmio, m.gucFile.ggtt, 0x2000, m.guc.upload, 1U << 4)) // UOS_MOVE
 			continue;
 		ready = guc70Wait(mmio, 0xC000, 8, 0xFF, 0xF0, 1000); // GUC_STATUS, the firmware is ready
 	}
 	if (!ready) {
-		snprintf(text, sizeof(text), "GuC did not start, GUC_STATUS %08X", *reg(0xC000));
-		return finish(false);
+		snprintf(text, room, "GuC did not start, GUC_STATUS %08X", *reg(0xC000));
+		return false;
 	}
 
 	// intel_guc_ct_enable(): the buffer from GuC first, then the one to it
 	const struct { uint32_t key, value; bool address; } config[] {
-		{KeyG2HDesc, ct.ggtt + CtDescSize, true}, {KeyG2HAddress, ct.ggtt + 2 * CtDescSize + CtH2GSize, true}, {KeyG2HSize, CtG2HSize, false},
-		{KeyH2GDesc, ct.ggtt, true}, {KeyH2GAddress, ct.ggtt + 2 * CtDescSize, true}, {KeyH2GSize, CtH2GSize, false}
+		{KeyG2HDesc, m.ct.ggtt + CtDescSize, true}, {KeyG2HAddress, m.ct.ggtt + 2 * CtDescSize + CtH2GSize, true}, {KeyG2HSize, CtG2HSize, false},
+		{KeyH2GDesc, m.ct.ggtt, true}, {KeyH2GAddress, m.ct.ggtt + 2 * CtDescSize, true}, {KeyH2GSize, CtH2GSize, false}
 	};
 	uint32_t request[4];
 	for (auto &entry : config) {
 		selfCfg(request, entry.key, entry.value, entry.address);
 		if (!guc70Send(mmio, request)) {
-			snprintf(text, sizeof(text), "GuC runs, buffer setting %X refused with %08X", entry.key, *reg(0xC180));
-			return finish(false);
+			snprintf(text, room, "GuC runs, buffer setting %X refused with %08X", entry.key, *reg(0xC180));
+			return false;
 		}
 	}
 	const uint32_t enable[4] {ActionControlCtb, 1, 0, 0};
 	if (!guc70Send(mmio, enable)) {
-		snprintf(text, sizeof(text), "GuC runs, the buffers were not enabled, answer %08X", *reg(0xC180));
-		return finish(false);
+		snprintf(text, room, "GuC runs, the buffers were not enabled, answer %08X", *reg(0xC180));
+		return false;
 	}
 
-	// intel_huc_auth() by GuC. The answer is polled, the GuC interrupt stays off
-	GuC70Link link {mmio, ct.cpu};
-	const uint32_t action[] {ActionAuthHuC, hucFile.ggtt + hucSignature};
+	// intel_huc_auth() by GuC. The answer is polled
+	const uint32_t action[] {ActionAuthHuC, m.hucFile.ggtt + m.hucSignature};
 	uint32_t answer = 0;
 	if (link.send(action))
 		answer = link.wait(1000, [&link](uint16_t from, uint32_t header) {
 			return from == link.fence && hxgFromGuC(header) && hxgType(header) != HxgBusy;
 		});
-	const bool verified = guc70Wait(mmio, 0xD3B0, 7, 1, 1, 500); // HUC_STATUS2, HUC_FW_VERIFIED
-	snprintf(text, sizeof(text), "GuC %u.%u.%u running, HuC %sauthenticated, answer %08X, HUC_STATUS2 %08X, device %04X",
-			 guc.version >> 16, (guc.version >> 8) & 0xFF, guc.version & 0xFF, verified ? "" : "not ", answer, *reg(0xD3B0), device);
+	verified = guc70Wait(mmio, 0xD3B0, 7, 1, 1, 500); // HUC_STATUS2, HUC_FW_VERIFIED
+	snprintf(text, room, "GuC %u.%u.%u running, HuC %sauthenticated, answer %08X, HUC_STATUS2 %08X, device %04X",
+			 m.guc.version >> 16, (m.guc.version >> 8) & 0xFF, m.guc.version & 0xFF, verified ? "" : "not ", answer, *reg(0xD3B0), device);
+	return true;
+}
 
-	if (streamer) {
+void IGFX::loadGuC70(IOService *accelerator, IOService *provider) {
+	using namespace GuC70;
+	auto report = [accelerator](const char *text) {
+		SYSLOG("igfx", "GuC70: %s", text);
+		accelerator->setProperty("weg-guc70", text);
+	};
+
+	auto mmio = getMember<uint8_t *>(accelerator, 0x11F8);
+	if (!mmio || !provider)
+		return report("no registers or PCI device");
+	auto reg = [mmio](uint32_t offset) { return reinterpret_cast<volatile uint32_t *>(mmio + offset); };
+	if (auto error = guc70Prepare(accelerator))
+		return report(error);
+
+	// The context, its ring and the target of the run, and its page table, empty: commands through GGTT never walk it
+	// shortcut: stays allocated, once per boot
+	GuC70Buffer context {};
+	uint64_t pml4 = 0;
+	if (guc70Run) {
+		context = guc70Allocate(accelerator, 4 * PageSize);
+		auto page = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task, kIODirectionInOut | kIOMemoryPhysicallyContiguous,
+			PageSize, 0x7FFFFFF000ULL);
+		if (!context.cpu || !page)
+			return report("no memory for the run");
+		bzero(page->getBytesNoCopy(), PageSize);
+		pml4 = page->getPhysicalSegment(0, nullptr, kIOMemoryMapperNone);
+	}
+
+	auto forceWake = reinterpret_cast<void (*)(void *, bool, uint32_t)>(guc70ForceWake);
+	forceWake(accelerator, true, 7);
+	// Decided before the load, GuC gets the scheduler and the one engine only for the run
+	void *streamer = guc70Run ? guc70VideoEnhance(accelerator, mmio) : nullptr;
+	GuC70Engine engine {};
+	if (streamer)
+		engine.save(mmio); // before GuC sees the engine
+
+	char text[512];
+	bool verified = false;
+	GuC70Link link {mmio, guc70Memory.ct.cpu};
+	const bool running = guc70Start(provider, link, streamer ? 1U << VideoEnhanceClass : AllClasses, streamer != nullptr, 0,
+		verified, text, sizeof(text));
+	if (running && streamer) {
 		link.count = 0;
 		guc70Submit(link, context.cpu, context.ggtt, pml4, engine.status, text, sizeof(text));
-	} else if (guc70Run) {
+	} else if (running && guc70Run) {
 		const size_t used = strlen(text);
 		snprintf(text + used, sizeof(text) - used, "; run: skipped, not IGScheduler5 or the video enhance engine is busy, MI_MODE %08X", *reg(0x1A09C));
 	}
-	finish(verified);
+
+	if (streamer)
+		engine.giveBack(mmio);
+	else if (!verified)
+		resetGPUDomain(mmio, 1U << 5); // GEN9_GRDOM_GUC
+	forceWake(accelerator, false, 7);
+	// Apple's own resync of the context status buffer, after our ForceWake as it takes its own
+	if (streamer)
+		reinterpret_cast<void (*)(void *)>(guc70ResetOnWake)(streamer);
+	report(text);
 }
 
+// -igfxguc70 with igfxfw=1: IGScheduler4 submits through GuC 70. The lock covers the buffers, the table and the counts
+static struct {
+	IOLock *lock;
+	mach_vm_address_t updateRingTail;
+	bool active; // chosen at boot, the GuC 9.39 of Apple is never loaded
+	bool up;     // GuC runs and takes submissions
+	uint32_t generation; // of the loads and stops, each one forgets every context
+	IOService *accelerator;
+	GuC70Link link;
+	GuC70::ContextTable table;
+	uint32_t registered, submitted, refused, errors, lowContexts, interrupts;
+	uint32_t lastError[3]; // of GuC: header, first dword after it and fence
+	// The first submissions since the load, for the dump at a hang
+	struct { uint8_t id, engine; uint32_t tail, descriptor; } first[4];
+	uint32_t firstCount;
+	void *last; // the context submitted last, for the dump
+	GuC70::StampOrder order;
+	uint32_t waits, timeouts; // of that order
+} guc70Scheduler;
+
+static void guc70ForceWakeScheduler(bool on) {
+	reinterpret_cast<void (*)(void *, bool, uint32_t)>(guc70ForceWake)(guc70Scheduler.accelerator, on, 7);
+}
+
+// Where the registers of the engines start, in Apple's order
+static constexpr uint32_t GuC70RingBase[] {0x2000, 0x12000, 0x22000, 0x1A000};
+
+// What GuC sent since the last look. With the lock held
+static void guc70Drain() {
+	using namespace GuC70;
+	auto &s = guc70Scheduler;
+	uint16_t from = 0;
+	uint32_t data[2] {};
+	while (uint32_t header = s.link.receive(from, &data)) {
+		const uint32_t type = hxgType(header), action = hxgAction(header);
+		if (type == HxgEvent && action == ActionModeDone && !data[1]) {
+			s.table.disabled(data[0]);
+		} else if (type == HxgEvent && action == ActionDeregisterDone) {
+			s.table.release(data[0]);
+		} else if (type == HxgFailure || (type == HxgEvent && (action == ActionContextReset || action == ActionEngineFailure))) {
+			s.errors++;
+			s.lastError[0] = header;
+			s.lastError[1] = data[0];
+			s.lastError[2] = from;
+		}
+	}
+}
+
+// Not from a submission: it writes to the registry
+static void guc70Report() {
+	auto &s = guc70Scheduler;
+	char text[256];
+	IOLockLock(s.lock);
+	snprintf(text, sizeof(text), "submission %s: %u contexts registered, %u more submissions, %u refused, %u below the bias, "
+		"%u interrupts, %u errors, last %08X %08X fence %u", s.up ? "on" : "off", s.registered, s.submitted, s.refused,
+		s.lowContexts, s.interrupts, s.errors, s.lastError[0], s.lastError[1], s.lastError[2]);
+	IOLockUnlock(s.lock);
+	s.accelerator->setProperty("weg-guc70-run", text);
+}
+
+// With the lock held. The buffer to GuC can be full, wait for it then
+template <size_t N>
+static bool guc70SendWait(const uint32_t (&action)[N]) {
+	for (uint32_t i = 0; i < 100; i++) {
+		if (guc70Scheduler.link.send(action))
+			return true;
+		guc70Drain();
+		IOSleep(1);
+	}
+	return false;
+}
+
+// Instead of IGScheduler4::push. GuC 9.39 gets the tail of the ring in its work item and puts it into the context,
+// GuC 70 reads it from the context. The first submission of a context registers it
+static bool guc70Push(void *context, uint32_t tail) {
+	using namespace GuC70;
+	auto &s = guc70Scheduler;
+	const uint32_t engine = getMember<uint8_t>(context, 0x62);
+	const uint64_t descriptor = getMember<uint64_t>(context, 0x79);
+	const uint32_t lrca = static_cast<uint32_t>(descriptor);
+	if (engine >= Classes)
+		return false;
+	reinterpret_cast<void (*)(void *, uint32_t)>(s.updateRingTail)(context, tail);
+
+	bool sent = false;
+	const uint32_t errors = s.errors;
+	guc70ForceWakeScheduler(true);
+	IOLockLock(s.lock);
+	if (s.up) {
+		guc70Drain();
+		uint32_t id = s.table.find(context);
+		if (id) {
+			const uint32_t submit[] {fastRequest(ActionSchedule), id};
+			sent = guc70SendWait(submit);
+			s.submitted += sent;
+		} else if ((id = s.table.add(context))) {
+			uint32_t registration[12], policy[8];
+			// CTX_DESC_FORCE_RESTORE as i915 registers a context, the other bits are those Apple gave it
+			registerContext(registration, id, engineClass(engine), descriptor | 4);
+			// No time slices and no time limit for a preemption: the one hang seen with i915's values was in compute work, and
+			// its report showed preempted contexts
+			contextPolicy(policy, id, 0, 0);
+			const uint32_t enable[] {fastRequest(ActionModeSet), id, 1};
+			if (!guc70SendWait(registration))
+				s.table.release(id);
+			else
+				sent = guc70SendWait(policy) && guc70SendWait(enable);
+			s.registered += sent;
+			s.lowContexts += (lrca & ~0xFFFU) < WOPCMTotal - wopcmBase(guc70Memory.huc.upload);
+		}
+		s.refused += !sent;
+		if (s.firstCount < arrsize(s.first))
+			s.first[s.firstCount++] = {static_cast<uint8_t>(id), static_cast<uint8_t>(engine), tail, lrca};
+		s.last = context;
+	}
+	IOLockUnlock(s.lock);
+	guc70ForceWakeScheduler(false);
+	if (s.errors != errors)
+		SYSLOG("igfx", "GuC70: error %08X %08X, fence %u", s.lastError[0], s.lastError[1], s.lastError[2]);
+	SYSLOG_COND(!sent, "igfx", "GuC70: submission of engine %u refused", engine);
+	return sent;
+}
+
+// Before Apple frees a context GuC has to be done with it: disabled, then deregistered. False if GuC did not answer,
+// its memory must stay then
+static bool guc70Release(void *context) {
+	using namespace GuC70;
+	auto &s = guc70Scheduler;
+	IOLockLock(s.lock);
+	const uint32_t id = s.table.find(context), generation = s.generation;
+	if (s.last == context)
+		s.last = nullptr;
+	IOLockUnlock(s.lock);
+	// Never submitted, or forgotten by a load since
+	if (!id)
+		return true;
+
+	// Sends one request and reads until done() or a new load, which makes GuC forget the context
+	auto request = [&s, generation](const auto &action, auto done) {
+		IOLockLock(s.lock);
+		bool finished = s.generation != generation;
+		const bool sent = !finished && guc70SendWait(action);
+		IOLockUnlock(s.lock);
+		for (uint32_t ms = 0; sent && !finished && ms < 500; ms++) {
+			IOSleep(1);
+			IOLockLock(s.lock);
+			guc70Drain();
+			finished = s.generation != generation || done();
+			IOLockUnlock(s.lock);
+		}
+		return finished;
+	};
+	guc70ForceWakeScheduler(true);
+	const uint32_t disable[] {fastRequest(ActionModeSet), id, 0};
+	const uint32_t deregister[] {fastRequest(ActionDeregister), id};
+	const bool done = request(disable, [&s, id]() { return s.table.isDisabled(id); }) &&
+		request(deregister, [&s, id, context]() { return !s.table.holds(id, context); });
+	guc70ForceWakeScheduler(false);
+	SYSLOG_COND(!done, "igfx", "GuC70: context %u was not deregistered, its memory stays", id);
+	return done;
+}
+
+// GuC stops or starts again, it knows no context after that
+static void guc70Down() {
+	auto &s = guc70Scheduler;
+	IOLockLock(s.lock);
+	s.up = false;
+	s.generation++;
+	s.table.clear();
+	s.order.clear();
+	s.firstCount = 0;
+	s.last = nullptr;
+	IOLockUnlock(s.lock);
+}
+
+// Instead of Apple's load of GuC 9.39, on boot, on wake and after a hang. `accelerator` is the IntelAccelerator
+static bool guc70LoadScheduler(IOService *accelerator) {
+	using namespace GuC70;
+	auto &s = guc70Scheduler;
+	guc70Down();
+	s.accelerator = accelerator;
+	auto mmio = getMember<uint8_t *>(accelerator, 0x11F8);
+
+	char text[256];
+	bool running = false, verified = false;
+	auto error = guc70Prepare(accelerator);
+	GuC70Link link {mmio, guc70Memory.ct.cpu};
+	if (error) {
+		snprintf(text, sizeof(text), "%s", error);
+	} else {
+		auto reg = [mmio](uint32_t offset) { return reinterpret_cast<volatile uint32_t *>(mmio + offset); };
+		guc70ForceWakeScheduler(true);
+		running = guc70Start(accelerator->getProvider(), link, AllClasses, true, PolicyNoEngineReset, verified, text, sizeof(text));
+		if (running) {
+			// The reset drops what IGHardwareGuC::initInterrupts wrote, the same values as for GuC 9.39
+			*reg(0xC550) = 0xFFEEFFEE; // GUC_BCS_RCS_IER
+			*reg(0xC554) = 0xFFFFFFEE; // GUC_VCS2_VCS1_IER
+			*reg(0xC558) = 0xFFFFFFEE; // GUC_WD_VECS_IER
+			*reg(0xC3E4) = 0xA;        // GUC_MAX_IDLE_COUNT
+			// GuC has to get the context switch events, unmask them as the run of -igfxguc70run did
+			for (size_t i = 0; i < arrsize(GuC70RingBase); i++)
+				*reg(GuC70RingBase[i] + 0xA8) &= ~(1U << 8);
+		} else {
+			resetGPUDomain(mmio, 1U << 5); // GEN9_GRDOM_GUC
+		}
+		guc70ForceWakeScheduler(false);
+	}
+	if (running) {
+		IOLockLock(s.lock);
+		s.link = link;
+		s.up = true;
+		IOLockUnlock(s.lock);
+	}
+	SYSLOG("igfx", "GuC70: %s", text);
+	accelerator->setProperty("weg-guc70", text);
+	guc70Report();
+	return running;
+}
+
+// At a GPU hang, on the screen of a boot with -v: whether GuC read the requests, got the context switch events
+// (the read pointer of the context status buffer follows the write pointer then) and what was submitted first
+static void guc70Dump(uint32_t engine) {
+	auto &s = guc70Scheduler;
+	if (!s.up || engine >= arrsize(GuC70RingBase))
+		return;
+	auto mmio = s.link.mmio;
+	const uint32_t base = GuC70RingBase[engine];
+	auto reg = [mmio](uint32_t offset) { return *reinterpret_cast<volatile uint32_t *>(mmio + offset); };
+	SYSLOG("igfx", "GuC70 dump: CSB %08X exec %08X %08X IMR %08X MODE %08X IER %08X head %08X tail %08X MI %08X GUC %08X",
+		reg(base + 0x3A0), reg(base + 0x234), reg(base + 0x238), reg(base + 0xA8), reg(base + 0x29C), reg(0xC550),
+		reg(base + 0x34), reg(base + 0x30), reg(base + 0x9C), reg(0xC000));
+	IOLockLock(s.lock);
+	guc70Drain();
+	auto h2g = reinterpret_cast<volatile GuC70::CtDesc *>(s.link.ct);
+	auto g2h = reinterpret_cast<volatile GuC70::CtDesc *>(s.link.ct + GuC70::CtDescSize);
+	SYSLOG("igfx", "GuC70 dump: h2g %u/%u/%u g2h %u/%u/%u reg %u again %u refused %u waits %u late %u irq %u errors %u %08X %08X %u",
+		h2g->head, h2g->tail, h2g->status, g2h->head, g2h->tail, g2h->status, s.registered, s.submitted, s.refused,
+		s.waits, s.timeouts, s.interrupts, s.errors, s.lastError[0], s.lastError[1], s.lastError[2]);
+	auto &f = s.first;
+	SYSLOG("igfx", "GuC70 dump: first id/engine/tail/lrc %u/%u/%X/%08X %u/%u/%X/%08X %u/%u/%X/%08X %u/%u/%X/%08X",
+		f[0].id, f[0].engine, f[0].tail, f[0].descriptor, f[1].id, f[1].engine, f[1].tail, f[1].descriptor,
+		f[2].id, f[2].engine, f[2].tail, f[2].descriptor, f[3].id, f[3].engine, f[3].tail, f[3].descriptor);
+	// The entries of the context status buffer, and head and tail in the image of the context submitted last
+	uint32_t csb[12];
+	for (uint32_t i = 0; i < arrsize(csb); i++)
+		csb[i] = reg(base + 0x370 + i * 4);
+	const uint32_t *state = nullptr;
+	if (s.last) {
+		// Apple's buffer of the image, its CPU address. The registers are in the second page
+		auto image = static_cast<uint8_t **>(getMember<void *>(s.last, 0x88))[7];
+		state = reinterpret_cast<const uint32_t *>(image + PAGE_SIZE);
+	}
+	SYSLOG("igfx", "GuC70 dump: csb %X:%X %X:%X %X:%X %X:%X %X:%X %X:%X last head %X tail %X", csb[0], csb[1], csb[2],
+		csb[3], csb[4], csb[5], csb[6], csb[7], csb[8], csb[9], csb[10], csb[11], state ? state[5] : 0, state ? state[7] : 0);
+	IOLockUnlock(s.lock);
+}
+
+// The GuC to host interrupt, on the work loop of the accelerator
+static void guc70Interrupt() {
+	auto &s = guc70Scheduler;
+	IOLockLock(s.lock);
+	const bool up = s.up;
+	if (up) {
+		s.interrupts++;
+		guc70Drain();
+	}
+	IOLockUnlock(s.lock);
+	// The interrupt can come before the first load has set the accelerator
+	if (up)
+		guc70Report();
+}
+
+// The IGHardwareGuC that runs, null between sleep or a GPU reset and the next load
+static void *gucObject;
+
 bool IGFX::wrapLoadGuCBinary(void *that, bool flag) {
+	if (guc70Scheduler.active) {
+		// Apple's shared data and context pool, createUkContext uses them right after. Not through WEG's route,
+		// which adds what GuC 9.39 takes
+		auto accelerator = getMember<IOService *>(that, 0x38);
+		const bool loaded = FunctionCast(wrapInitSchedControl, callbackIGFX->orgInitSchedControl)(that, nullptr) &&
+			guc70LoadScheduler(accelerator);
+		if (loaded) {
+			callbackIGFX->gucMMIO = getMember<uint8_t *>(accelerator, 0x11F8);
+			__atomic_store_n(&gucObject, that, __ATOMIC_RELEASE);
+		}
+		return loaded;
+	}
+
 	bool r = false;
 	DBGLOG("igfx", "attempting to load firmware for %d scheduler for cpu gen %d",
 		   callbackIGFX->fwLoadMode, BaseDeviceInfo::get().cpuGeneration);
@@ -530,6 +862,9 @@ bool IGFX::wrapLoadGuCBinary(void *that, bool flag) {
 	if (accelerator)
 		forceWake(accelerator, false, 7);
 
+	if (r)
+		__atomic_store_n(&gucObject, that, __ATOMIC_RELEASE);
+
 	return r;
 }
 
@@ -538,6 +873,12 @@ static mach_vm_address_t orgRoutedHostToGuC, gucSafeForceWake;
 // i915 takes ForceWake around every command to GuC (intel_guc_send_mmio), Apple around none. After sleep nothing
 // else keeps the GT awake: the command is lost, the answer reads 0 and no doorbell is allocated
 static bool wrapHostToGuC(void *that, uint32_t action, uint32_t data, int timeout, uint32_t *status) {
+	// What Apple asks GuC 9.39 for, doorbells and log flushes, GuC 70 does not know
+	if (guc70Scheduler.active) {
+		if (status)
+			*status = 0xF0000000;
+		return true;
+	}
 	auto call = reinterpret_cast<bool (*)(void *, uint32_t, uint32_t, int, uint32_t *)>(orgRoutedHostToGuC);
 	auto forceWake = reinterpret_cast<void (*)(void *, bool, uint32_t)>(gucSafeForceWake);
 	auto accelerator = getMember<void *>(that, 0x38);
@@ -592,6 +933,36 @@ static void gucRestoreInterrupts(void *accelerator) {
 static bool gucUnfinished(void *accelerator, const GuCSubmissions::Entry &submission) {
 	auto stamps = getMember<volatile uint32_t **>(getMember<void *>(accelerator, 0x380), 0x28);
 	return static_cast<int32_t>(*stamps[submission.index] - submission.stamp) < 0;
+}
+
+// Before a submission to GuC 70: the stamps of a channel in the order of the submissions, see GuC70::StampOrder
+// shortcut: the CPU waits for the GPU at every change of context, so one context runs at a time per channel. A queue
+// of our own, as Apple's host scheduler keeps, if GuC 70 is ever to be used for more than trying it
+static void guc70Order(void *accelerator, void *context, bool stamped, uint32_t stamp) {
+	auto &s = guc70Scheduler;
+	const uint32_t channel = getMember<uint32_t>(getMember<void *>(context, 0xA0), 0x20);
+	uint32_t previous = 0;
+	IOLockLock(s.lock);
+	const bool wait = s.order.waits(channel, context, previous);
+	IOLockUnlock(s.lock);
+
+	uint32_t polls = 0;
+	const GuCSubmissions::Entry entry {nullptr, 0, previous, channel, false};
+	// About 2 s, a hung GPU is left to Apple's timeout then
+	while (wait && gucUnfinished(accelerator, entry) && polls < 2000) {
+		if (polls++ < 100)
+			IODelay(10);
+		else
+			IOSleep(1);
+	}
+	SYSLOG_COND(polls == 2000, "igfx", "GuC70: stamp %u of channel %u did not arrive, submitting all the same", previous, channel);
+
+	IOLockLock(s.lock);
+	s.waits += polls != 0;
+	s.timeouts += polls == 2000;
+	if (stamped)
+		s.order.record(channel, context, stamp);
+	IOLockUnlock(s.lock);
 }
 
 // Apple sends pmNotify, on which its own requests for a GPU clock and the power features of WhateverGreen ride,
@@ -696,13 +1067,18 @@ static void gucNotifyTick(thread_call_param_t, thread_call_param_t) {
 }
 
 static bool gucPush(void *that, void *context, uint32_t tail, uint32_t unused, bool stamped, bool flag) {
-	auto push = reinterpret_cast<bool (*)(void *, void *, uint32_t, uint32_t, bool, bool)>(gucRecovery.push);
+	auto push = [&]() {
+		if (guc70Scheduler.active)
+			return guc70Push(context, tail);
+		return reinterpret_cast<bool (*)(void *, void *, uint32_t, uint32_t, bool, bool)>(gucRecovery.push)(that, context,
+			tail, unused, stamped, flag);
+	};
 	if (!gucIdle.kick)
-		return push(that, context, tail, unused, stamped, flag);
+		return push();
 	__atomic_fetch_add(&gucIdle.pushing, 1, __ATOMIC_ACQ_REL);
 	// Before the GPU can finish the work, so that its interrupt is on by then
 	reinterpret_cast<void (*)(void *)>(gucIdle.kick)(getMember<void *>(that, 0x10));
-	bool r = push(that, context, tail, unused, stamped, flag);
+	bool r = push();
 	__atomic_store_n(&gucIdle.lastPush, mach_absolute_time(), __ATOMIC_RELEASE);
 	__atomic_fetch_sub(&gucIdle.pushing, 1, __ATOMIC_ACQ_REL);
 	return r;
@@ -755,6 +1131,8 @@ static bool wrapGuCPush(void *that, void *context, uint32_t tail, uint32_t unuse
 		gucRecovery.submitted.add({context, tail, stamp, index, flag});
 		IOSimpleLockUnlock(gucRecovery.lock);
 	}
+	if (guc70Scheduler.active)
+		guc70Order(getMember<void *>(that, 0x10), context, stamped, getMember<uint32_t>(getMember<void *>(context, 0x98), 0x44));
 	bool r = gucPush(that, context, tail, unused, stamped, flag);
 	// Not from here: WhateverGreen's handling writes to the registry, among others
 	if (gucNotify.call) {
@@ -774,6 +1152,14 @@ static void wrapGuCContextFree(void *that) {
 	if (gucRecovery.hung == that)
 		gucRecovery.hung = nullptr;
 	IOSimpleLockUnlock(gucRecovery.lock);
+	if (guc70Scheduler.active) {
+		IOLockLock(guc70Scheduler.lock);
+		guc70Scheduler.order.forget(that);
+		IOLockUnlock(guc70Scheduler.lock);
+		// Kept, not freed, while GuC may still use it
+		if (!guc70Release(that))
+			return;
+	}
 	reinterpret_cast<void (*)(void *)>(gucRecovery.contextFree)(that);
 }
 
@@ -796,6 +1182,8 @@ static void wrapGuCActiveContexts(void *that, uint32_t engine, void **context, u
 	forceWake(accelerator, true, 7);
 	auto mmio = getMember<uint8_t *>(accelerator, 0x11F8);
 	uint32_t start = *reinterpret_cast<volatile uint32_t *>(mmio + RingStart[engine]);
+	if (guc70Scheduler.active)
+		guc70Dump(engine);
 	for (size_t i = 0; i < arrsize(GuCRingIMR); i++)
 		gucRecovery.interruptMask[i] = *reinterpret_cast<volatile uint32_t *>(mmio + GuCRingIMR[i]);
 	forceWake(accelerator, false, 7);
@@ -842,6 +1230,8 @@ static void gucResubmit(void *scheduler, void *hung, uint32_t engine) {
 		// The ring of the hung context is empty now, write only the stamp so that the waiters go on
 		if (s.context == hung)
 			reinterpret_cast<void (*)(void *, uint32_t, uint32_t *)>(gucRecovery.resubmitStamp)(getMember<void *>(s.context, 0x98), s.stamp, &s.tail);
+		if (guc70Scheduler.active)
+			guc70Order(accelerator, s.context, true, s.stamp);
 		gucPush(scheduler, s.context, s.tail, 0, true, s.flag);
 		gucRecovery.replayed++;
 	}
@@ -858,8 +1248,11 @@ static void wrapGuCProcessReset(void *that, uint32_t engine, void *context) {
 	auto forceWake = reinterpret_cast<void (*)(void *, bool, uint32_t)>(gucRecovery.forceWake);
 	forceWake(accelerator, true, 7);
 	// i915 resets the whole GPU when it cannot reset one engine. It also stops what GuC put on the others
-	if (!gucRecovery.byGuC)
+	if (!gucRecovery.byGuC) {
 		resetGPUDomain(getMember<uint8_t *>(accelerator, 0x11F8), 1U << 0);
+		if (guc70Scheduler.active)
+			guc70Down(); // it went with the GPU
+	}
 
 	// Drop the hung batch: the steps of Apple's host scheduler
 	reinterpret_cast<void (*)(void *)>(gucRecovery.beginReset)(context);
@@ -1112,6 +1505,14 @@ void IGFX::wrapSystemWillSleep(IOService *that) {
 		gucNotify.time = 0;
 		__atomic_store_n(&gucNotify.pending, 0, __ATOMIC_RELEASE);
 	}
+	// GuC 70 gets no ENTER_S_STATE, it is loaded again on wake. Only let the GPU finish before it goes. It keeps
+	// taking submissions, Apple waits for the stamps after this call
+	if (guc70Scheduler.active) {
+		auto accelerator = getMember<void *>(that, 0x10);
+		if (gucPower.finishAllStamps)
+			reinterpret_cast<void (*)(void *, uint32_t)>(gucPower.finishAllStamps)(getMember<void *>(accelerator, 0x380), 0x2B);
+		return;
+	}
 	// The ADS is only there past Mojave
 	if (!gucPower.ads || !gucPower.finishAllStamps)
 		return;
@@ -1134,6 +1535,7 @@ void IGFX::wrapSystemDidWake(IOService *that) {
 	auto &GuC = (reinterpret_cast<OSObject **>(that))[recent ? 143 : 76];
 	DBGLOG("igfx", "reloading firmware on wake discovered IGHardwareGuC %d", GuC != nullptr);
 	if (GuC) {
+		__atomic_store_n(&gucObject, nullptr, __ATOMIC_RELEASE);
 		GuC->release();
 		GuC = nullptr;
 	}
@@ -1213,7 +1615,20 @@ uint32_t IGFX::wrapReleaseFromGPUPageTable(void *that) {
 	return r;
 }
 
+// Apple registers this with IGInterruptBridge for the IGHardwareGuC of the boot only: a later one asks too late,
+// and nothing unregisters the freed one, a panic at its next interrupt. Pass it on to the one that runs
+static void wrapGuCHardwareInterrupt(OSObject *, void *) {
+	auto guc = __atomic_load_n(&gucObject, __ATOMIC_ACQUIRE);
+	auto source = guc ? getMember<IOInterruptEventSource *>(guc, 0x948) : nullptr;
+	if (source)
+		source->interruptOccurred(nullptr, nullptr, 0);
+}
+
 void IGFX::wrapGuCToHostInterrupt(void *that, void *source, int count) {
+	// Apple's handler reads the log of GuC 9.39 and answers it, the messages of GuC 70 are in its buffer
+	if (guc70Scheduler.active)
+		return guc70Interrupt();
+
 	auto mmio = getMember<uint8_t *>(getMember<void *>(that, 0x38), 0x11F8);
 	auto message = reinterpret_cast<volatile uint32_t *>(mmio + 0xC1BC); // SOFT_SCRATCH(15)
 	uint32_t value = *message;
@@ -1405,6 +1820,7 @@ bool IGFX::loadIGScheduler4Patches(KernelPatcher &patcher, size_t index, mach_vm
 						{"__ZN16IGAccelMemoryMap22commitIntoGPUPageTableEv", wrapCommitIntoGPUPageTable, orgCommitIntoGPUPageTable},
 						{"__ZN16IGAccelMemoryMap23releaseFromGPUPageTableEv", wrapReleaseFromGPUPageTable, orgReleaseFromGPUPageTable},
 						{"__ZN13IGHardwareGuC32handleSoftwareGuCToHostInterruptEP22IOInterruptEventSourcei", wrapGuCToHostInterrupt, orgGuCToHostInterrupt},
+						{"__ZN13IGHardwareGuC32handleHardwareGuCToHostInterruptEP8OSObjectPv", wrapGuCHardwareInterrupt},
 					};
 					if (!patcher.routeMultiple(index, linuxRequests, address, size)) {
 						SYSLOG("igfx", "failed to route the GuC maintenance functions %d", patcher.getError());
@@ -1469,6 +1885,22 @@ bool IGFX::loadIGScheduler4Patches(KernelPatcher &patcher, size_t index, mach_vm
 						}
 					}
 
+					// -igfxguc70: submit through GuC 70. Without one of these GuC 9.39 is used as without the option
+					if (guc70) {
+						auto updateRingTail = patcher.solveSymbol(index, "__ZN17IGHardwareContext14updateRingTailEj", address, size);
+						patcher.clearError();
+						auto &s = guc70Scheduler;
+						s.lock = IOLockAlloc();
+						// The push hook and the one of the context free come with the recovery
+						if (gucRecovery.push && updateRingTail && s.lock) {
+							s.updateRingTail = updateRingTail;
+							s.active = true;
+						} else {
+							SYSLOG("igfx", "GuC70: not for submission, GuC 9.39 instead");
+							guc70 = false;
+						}
+					}
+
 					// Only for ENTER_S_STATE, GuC is used all the same without it
 					gucPower.finishAllStamps = patcher.solveSymbol(index, "__ZN19IGAccelEventMachine15finishAllStampsEj", address, size);
 					patcher.clearError();
@@ -1489,31 +1921,34 @@ bool IGFX::loadIGScheduler4Patches(KernelPatcher &patcher, size_t index, mach_vm
 						return false;
 					}
 
-					// GuC 9.39 uses the page below a context address to share data with the driver. i915 4.19 starts
-					// every context object with a spare page for it (LRC_GUCSHR_PN), do the same in two patches.
-					// The first one marks the allocation of the image in IGHardwareContext::initWithOptions
-					static const uint8_t markFind[] {0x8B, 0x74, 0x08, 0x41, 0xBA, 0x02, 0x00, 0x00, 0x00, 0x31, 0xC9, 0xE8};
-					static const uint8_t markRepl[] {0x8B, 0x74, 0x08, 0x41, 0xBA, 0x02, 0x00, 0x00, 0x80, 0x31, 0xC9, 0xE8};
-					KernelPatcher::LookupPatch markPatch {currentGraphics, markFind, markRepl, sizeof(markFind), 1};
-					patcher.applyLookupPatch(&markPatch, reinterpret_cast<uint8_t *>(address), size);
-					if (patcher.getError() != KernelPatcher::Error::NoError) {
-						SYSLOG("igfx", "failed to mark the context image allocation");
-						patcher.clearError();
-						return false;
-					}
+					// GuC 70 takes the context as the host scheduler lays it out
+					if (!guc70Scheduler.active) {
+						// GuC 9.39 uses the page below a context address to share data with the driver. i915 4.19 starts
+						// every context object with a spare page for it (LRC_GUCSHR_PN), do the same in two patches.
+						// The first one marks the allocation of the image in IGHardwareContext::initWithOptions
+						static const uint8_t markFind[] {0x8B, 0x74, 0x08, 0x41, 0xBA, 0x02, 0x00, 0x00, 0x00, 0x31, 0xC9, 0xE8};
+						static const uint8_t markRepl[] {0x8B, 0x74, 0x08, 0x41, 0xBA, 0x02, 0x00, 0x00, 0x80, 0x31, 0xC9, 0xE8};
+						KernelPatcher::LookupPatch markPatch {currentGraphics, markFind, markRepl, sizeof(markFind), 1};
+						patcher.applyLookupPatch(&markPatch, reinterpret_cast<uint8_t *>(address), size);
+						if (patcher.getError() != KernelPatcher::Error::NoError) {
+							SYSLOG("igfx", "failed to mark the context image allocation");
+							patcher.clearError();
+							return false;
+						}
 
-					// The second one adds a page to the address in the context descriptor of the same function:
-					// and ecx, 0xFFF (which does nothing there) -> add eax, 0x1000; nop
-					static const uint8_t lrcaFind[] {0x25, 0x00, 0xF0, 0xFF, 0xFF, 0x81, 0xE1, 0xFF, 0x0F, 0x00, 0x00, 0x48, 0x09, 0xC1};
-					static const uint8_t lrcaRepl[] {0x25, 0x00, 0xF0, 0xFF, 0xFF, 0x05, 0x00, 0x10, 0x00, 0x00, 0x90, 0x48, 0x09, 0xC1};
-					KernelPatcher::LookupPatch lrcaPatch {currentGraphics, lrcaFind, lrcaRepl, sizeof(lrcaFind), 1};
-					patcher.applyLookupPatch(&lrcaPatch, reinterpret_cast<uint8_t *>(address), size);
-					if (patcher.getError() != KernelPatcher::Error::NoError) {
-						SYSLOG("igfx", "failed to patch the context address");
-						patcher.clearError();
-						return false;
+						// The second one adds a page to the address in the context descriptor of the same function:
+						// and ecx, 0xFFF (which does nothing there) -> add eax, 0x1000; nop
+						static const uint8_t lrcaFind[] {0x25, 0x00, 0xF0, 0xFF, 0xFF, 0x81, 0xE1, 0xFF, 0x0F, 0x00, 0x00, 0x48, 0x09, 0xC1};
+						static const uint8_t lrcaRepl[] {0x25, 0x00, 0xF0, 0xFF, 0xFF, 0x05, 0x00, 0x10, 0x00, 0x00, 0x90, 0x48, 0x09, 0xC1};
+						KernelPatcher::LookupPatch lrcaPatch {currentGraphics, lrcaFind, lrcaRepl, sizeof(lrcaFind), 1};
+						patcher.applyLookupPatch(&lrcaPatch, reinterpret_cast<uint8_t *>(address), size);
+						if (patcher.getError() != KernelPatcher::Error::NoError) {
+							SYSLOG("igfx", "failed to patch the context address");
+							patcher.clearError();
+							return false;
+						}
+						gucContextPage = true;
 					}
-					gucContextPage = true;
 
 					// initModeRegisters enables the execution list only for the host scheduler. Run it for the
 					// firmware one instead (type 1 -> 2), and steer interrupts to GuC (0xC0008000 -> 0xC000C000).

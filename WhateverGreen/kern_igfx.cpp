@@ -243,11 +243,11 @@ void IGFX::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 			}
 			loadHuC = checkKernelArgument("-igfxhuc") || propertyOn(info->videoBuiltin, "enable-huc");
 			guc70 = checkKernelArgument("-igfxguc70") || propertyOn(info->videoBuiltin, "enable-guc70");
-			if (guc70 && fwLoadMode != FW_DISABLE) {
-				SYSLOG("igfx", "GuC70: not together with igfxfw, ignored");
+			if (guc70 && fwLoadMode != FW_DISABLE && fwLoadMode != FW_GENERIC) {
+				SYSLOG("igfx", "GuC70: not together with this igfxfw, ignored");
 				guc70 = false;
 			}
-			guc70Run = guc70 && checkKernelArgument("-igfxguc70run");
+			guc70Run = guc70 && fwLoadMode == FW_DISABLE && checkKernelArgument("-igfxguc70run");
 		} else {
 			fwLoadMode = FW_APPLE; /* Do nothing, GuC is either unsupported due to low OS or Apple */
 		}
@@ -1294,6 +1294,7 @@ bool IGFX::processKext(KernelPatcher &patcher, size_t index, mach_vm_address_t a
 					// Selecting the reference scheduler without these hangs the GPU
 					SYSLOG("igfx", "GuC is not used, the host scheduler is");
 					fwLoadMode = FW_DISABLE;
+					guc70 = false; // it was asked for with submission, not next to the host scheduler
 				}
 		}
 		
@@ -2378,7 +2379,8 @@ bool IGFX::wrapAcceleratorStart(IOService *that, IOService *provider) {
 
 	bool ret = FunctionCast(wrapAcceleratorStart, callbackIGFX->orgAcceleratorStart)(that, provider);
 
-	if (ret && callbackIGFX->guc70)
+	// With igfxfw=1 IGScheduler4 loads it, see loadIGScheduler4Patches
+	if (ret && callbackIGFX->guc70 && callbackIGFX->fwLoadMode == FW_DISABLE)
 		callbackIGFX->loadGuC70(that, provider);
 
 	if (metalPluginName) {

@@ -116,9 +116,10 @@ static constexpr uint32_t PrivateOffset = CaptureOffset + PageSize;
 static constexpr uint32_t adsSize(uint32_t privateData) { return PrivateOffset + alignUp(privateData, PageSize); }
 
 // __guc_ads_init(). The memory is zeroed, adsSize() bytes long and at `base` in GGTT. GuC gets the engines in the mask
-static inline void fillAds(void *memory, uint32_t base, uint32_t classes) {
+static inline void fillAds(void *memory, uint32_t base, uint32_t classes, uint32_t globalFlags = 0) {
 	auto blob = static_cast<AdsBlob *>(memory);
 	auto &ads = blob->ads;
+	blob->policies.globalFlags = globalFlags;
 	blob->policies.dpcPromoteTime = 500000;
 	blob->policies.isValid = 1;
 	blob->policies.maxWorkItems = 15;
@@ -146,6 +147,9 @@ static inline void fillAds(void *memory, uint32_t base, uint32_t classes) {
 	ads.privateData = base + PrivateOffset;
 }
 
+// guc_policies global_flags: GuC never resets one engine by itself
+static constexpr uint32_t PolicyNoEngineReset = 1;
+
 // The two command transport buffers: descriptors at 0 and 2 KB, host to GuC at 4 KB, GuC to host at 8 KB
 static constexpr uint32_t CtDescSize = 2048, CtH2GSize = 4096, CtG2HSize = 16384;
 static constexpr uint32_t CtSize = 2 * CtDescSize + CtH2GSize + CtG2HSize;
@@ -170,8 +174,10 @@ static inline bool ctWrite(volatile CtDesc &desc, uint32_t *ring, uint32_t size,
 	return true;
 }
 
-// ct_read(): 1 with the fence and the HXG header of one message, 0 if there is none, -1 if the buffer is broken
-static inline int ctRead(volatile CtDesc &desc, const uint32_t *ring, uint32_t size, uint16_t &fence, uint32_t &hxg) {
+// ct_read(): 1 with the fence, the HXG header and the first two dwords after it of one message, 0 if there is none,
+// -1 if the buffer is broken
+static inline int ctRead(volatile CtDesc &desc, const uint32_t *ring, uint32_t size, uint16_t &fence, uint32_t &hxg,
+		uint32_t (*data)[2] = nullptr) {
 	const uint32_t head = desc.head, tail = desc.tail;
 	__atomic_thread_fence(__ATOMIC_SEQ_CST);
 	if (desc.status || head >= size || tail >= size)
@@ -183,6 +189,8 @@ static inline int ctRead(volatile CtDesc &desc, const uint32_t *ring, uint32_t s
 		return -1;
 	fence = header >> 16;
 	hxg = length > 1 ? ring[(head + 1) % size] : 0;
+	for (uint32_t i = 0; data && i < 2; i++)
+		(*data)[i] = length > 2 + i ? ring[(head + 2 + i) % size] : 0;
 	desc.head = (head + length) % size;
 	return 1;
 }
@@ -195,8 +203,87 @@ static constexpr uint32_t hxgAction(uint32_t header) { return header & 0xFFFF; }
 // A request GuC answers only when it fails (GUC_HXG_TYPE_FAST_REQUEST), as i915 submits
 static constexpr uint32_t fastRequest(uint32_t action) { return (2U << 28) | action; }
 
-static constexpr uint32_t ActionModeSet = 0x1001, ActionModeDone = 0x1002, ActionRegister = 0x4502,
-	ActionDeregister = 0x4503, ActionDeregisterDone = 0x4600;
+static constexpr uint32_t ActionSchedule = 0x1000, ActionModeSet = 0x1001, ActionModeDone = 0x1002, ActionContextReset = 0x1008,
+	ActionEngineFailure = 0x1009, ActionRegister = 0x4502, ActionDeregister = 0x4503, ActionDeregisterDone = 0x4600;
+
+// The GuC class of the engines as Apple numbers them: render, video, blitter, video enhance
+static constexpr uint32_t engineClass(uint32_t engine) { return engine == 2 ? 3 : engine == 3 ? 2 : engine; }
+
+// Apple's stamps are per channel, not per context, and a waiter takes a later value for all earlier work. GuC runs a
+// context as far as its tail says, ahead of what another context got in between, whose stamp then lands last. So a
+// context is submitted only once the last stamp another one got on the channel is written. This keeps who got it.
+// The caller locks
+struct StampOrder {
+	// shortcut: channels from here on are not ordered, Apple's driver stays below
+	static constexpr uint32_t Channels = 64;
+	struct Entry { const void *owner; uint32_t stamp; } entries[Channels];
+
+	// Whether `owner` has to wait, then for `stamp`
+	bool waits(uint32_t channel, const void *owner, uint32_t &stamp) const {
+		if (channel >= Channels || !entries[channel].owner || entries[channel].owner == owner)
+			return false;
+		stamp = entries[channel].stamp;
+		return true;
+	}
+	void record(uint32_t channel, const void *owner, uint32_t stamp) {
+		if (channel < Channels)
+			entries[channel] = {owner, stamp};
+	}
+	// Another context can come at the address of a freed one
+	void forget(const void *owner) {
+		for (auto &entry : entries)
+			if (entry.owner == owner)
+				entry = {};
+	}
+	void clear() {
+		for (auto &entry : entries)
+			entry = {};
+	}
+};
+
+// The ids GuC knows the contexts by. An id is free again only after GuC has deregistered it, until then the memory
+// of its owner stays. The caller locks
+struct ContextTable {
+	// shortcut: a fixed number of contexts alive at once, grow it if "no free id" is ever logged
+	static constexpr uint32_t Size = 4096;
+	struct Entry { const void *owner; bool disabled; } entries[Size];
+	uint32_t used; // ids above this were never given out
+
+	uint32_t find(const void *owner) const {
+		for (uint32_t i = 0; i < used; i++)
+			if (entries[i].owner == owner)
+				return i + 1;
+		return 0;
+	}
+	// 0 when all are taken
+	uint32_t add(const void *owner) {
+		uint32_t i = 0;
+		while (i < used && entries[i].owner)
+			i++;
+		if (i == Size)
+			return 0;
+		if (i == used)
+			used++;
+		entries[i] = {owner, false};
+		return i + 1;
+	}
+	// Whether this id is still of this owner
+	bool holds(uint32_t id, const void *owner) const { return id - 1 < used && entries[id - 1].owner == owner; }
+	bool isDisabled(uint32_t id) const { return id - 1 < used && entries[id - 1].disabled; }
+	void disabled(uint32_t id) {
+		if (id - 1 < used)
+			entries[id - 1].disabled = true;
+	}
+	void release(uint32_t id) {
+		if (id - 1 < used)
+			entries[id - 1] = {};
+	}
+	void clear() {
+		for (uint32_t i = 0; i < used; i++)
+			entries[i] = {};
+		used = 0;
+	}
+};
 
 // The image of a context: the status page of the context, then the registers it is restored from
 static constexpr uint32_t ContextPages = 2;
@@ -239,7 +326,9 @@ static inline void fillContext(uint32_t *state, uint32_t engine, uint32_t ring, 
 static constexpr uint32_t contextDescriptor(uint32_t image) { return image | (3U << 3) | (1U << 8) | 4 | 1; }
 
 // The registration of one context (struct guc_ctxt_registration_info), no work queue
-static inline void registerContext(uint32_t (&request)[12], uint32_t id, uint32_t engineClass, uint32_t descriptor) {
+// The upper half of the descriptor is the context ID of the hardware: two contexts with the same one are one context
+// to it, and it only reloads the tail instead of switching
+static inline void registerContext(uint32_t (&request)[12], uint32_t id, uint32_t engineClass, uint64_t descriptor) {
 	for (auto &word : request)
 		word = 0;
 	request[0] = fastRequest(ActionRegister);
@@ -247,13 +336,14 @@ static inline void registerContext(uint32_t (&request)[12], uint32_t id, uint32_
 	request[2] = id;
 	request[3] = engineClass;
 	request[4] = 1; // the first engine of the class
-	request[10] = descriptor;
+	request[10] = static_cast<uint32_t>(descriptor);
+	request[11] = static_cast<uint32_t>(descriptor >> 32);
 }
 
-// guc_context_policy_init_v70() of a kernel context: priority, 1 ms of quantum and 640 ms to preempt, sent before
-// the context is enabled
-static inline void contextPolicy(uint32_t (&request)[8], uint32_t id) {
-	const uint32_t words[] {fastRequest(0x100B), id, (0x2003U << 16) | 1, 2, (0x2001U << 16) | 1, 1000, (0x2002U << 16) | 1, 640000};
+// guc_context_policy_init_v70() of a kernel context: priority, quantum and time to preempt in us, 0 is without limit,
+// sent before the context is enabled. i915 has 1 ms and 640 ms
+static inline void contextPolicy(uint32_t (&request)[8], uint32_t id, uint32_t quantum = 1000, uint32_t preempt = 640000) {
+	const uint32_t words[] {fastRequest(0x100B), id, (0x2003U << 16) | 1, 2, (0x2001U << 16) | 1, quantum, (0x2002U << 16) | 1, preempt};
 	for (uint32_t i = 0; i < 8; i++)
 		request[i] = words[i];
 }

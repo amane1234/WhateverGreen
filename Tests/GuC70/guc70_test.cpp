@@ -61,6 +61,9 @@ static void ads() {
 	CHECK(blob->ads.captureClass[1][15] == base + CaptureOffset);
 	CHECK(blob->ads.privateData == base + PrivateOffset);
 	CHECK(blob->ads.regState[0][0].address == 0 && blob->ads.regState[0][0].count == 0);
+	CHECK(blob->policies.globalFlags == 0);
+	fillAds(memory.data(), base, AllClasses, PolicyNoEngineReset);
+	CHECK(blob->policies.globalFlags == 1);
 
 	// Video enhance alone
 	std::memset(memory.data(), 0, memory.size() * 4);
@@ -93,6 +96,16 @@ static void ring() {
 	CHECK(ctRead(desc, buffer, Size, fence, hxg) == -1);
 	desc.tail = Size;
 	CHECK(ctRead(desc, buffer, Size, fence, hxg) == -1);
+	// The dwords after the HXG header, across the end of the buffer
+	desc = {};
+	desc.head = desc.tail = 6;
+	const uint32_t done[] {ActionModeDone, 42, 1};
+	CHECK(ctWrite(desc, buffer, Size, 3, done, 3));
+	uint32_t data[2] {};
+	CHECK(ctRead(desc, buffer, Size, fence, hxg, &data) == 1);
+	CHECK(hxg == ActionModeDone && data[0] == 42 && data[1] == 1);
+	CHECK(ctWrite(desc, buffer, Size, 4, done, 2));
+	CHECK(ctRead(desc, buffer, Size, fence, hxg, &data) == 1 && data[0] == 42 && data[1] == 0);
 }
 
 static void context() {
@@ -117,9 +130,14 @@ static void context() {
 	CHECK(request[0] == 0x20004502 && request[1] == 1 && request[2] == 1 && request[3] == 2 && request[4] == 1);
 	CHECK(request[5] == 0 && request[9] == 0 && request[10] == 0x7F00011D && request[11] == 0);
 
+	registerContext(request, 1, 0, 0x1234000007F119ULL);
+	CHECK(request[10] == 0x0007F119 && request[11] == 0x123400);
+
 	uint32_t policy[8];
 	contextPolicy(policy, 1);
 	CHECK(policy[0] == 0x2000100B && policy[1] == 1 && policy[2] == 0x20030001 && policy[3] == 2 && policy[7] == 640000);
+	contextPolicy(policy, 9, 0, 0);
+	CHECK(policy[1] == 9 && policy[4] == 0x20010001 && policy[5] == 0 && policy[6] == 0x20020001 && policy[7] == 0);
 }
 
 static void messages() {
@@ -132,6 +150,53 @@ static void messages() {
 	CHECK(!hxgFromGuC(0x00004000));
 }
 
+static void contexts() {
+	CHECK(engineClass(0) == 0 && engineClass(1) == 1 && engineClass(2) == 3 && engineClass(3) == 2);
+
+	static ContextTable table;
+	int a, b, c;
+	CHECK(table.find(&a) == 0);
+	CHECK(table.add(&a) == 1 && table.add(&b) == 2);
+	CHECK(table.find(&a) == 1 && table.find(&b) == 2 && table.holds(2, &b) && !table.holds(2, &a));
+	// Disabled is not free: the id stays taken until it is released
+	table.disabled(1);
+	CHECK(table.isDisabled(1) && table.holds(1, &a));
+	CHECK(table.add(&c) == 3);
+	table.release(1);
+	CHECK(table.find(&a) == 0 && !table.isDisabled(1));
+	CHECK(table.add(&a) == 1 && !table.isDisabled(1));
+	// GuC answers with any id
+	table.disabled(0); table.release(0); table.disabled(4); table.release(ContextTable::Size + 1);
+	CHECK(!table.holds(0, nullptr) && !table.holds(4, nullptr));
+	table.clear();
+	CHECK(table.used == 0 && table.find(&b) == 0);
+	for (uint32_t i = 0; i < ContextTable::Size; i++)
+		CHECK(table.add(&a) == i + 1);
+	CHECK(table.add(&b) == 0);
+	table.release(7);
+	CHECK(table.add(&b) == 7);
+}
+
+static void order() {
+	static StampOrder stamps;
+	int a, b;
+	uint32_t stamp = 0;
+	CHECK(!stamps.waits(0, &a, stamp));
+	// The boot of the accelerator: A with stamp 1, B with 2, A again with 3
+	stamps.record(0, &a, 1);
+	CHECK(!stamps.waits(0, &a, stamp) && stamps.waits(0, &b, stamp) && stamp == 1);
+	stamps.record(0, &b, 2);
+	CHECK(stamps.waits(0, &a, stamp) && stamp == 2);
+	CHECK(!stamps.waits(1, &a, stamp)); // another channel
+	stamps.forget(&b);
+	CHECK(!stamps.waits(0, &a, stamp));
+	stamps.record(StampOrder::Channels, &a, 9);
+	CHECK(!stamps.waits(StampOrder::Channels, &b, stamp));
+	stamps.record(5, &a, 4);
+	stamps.clear();
+	CHECK(!stamps.waits(5, &b, stamp));
+}
+
 int main() {
 	layout();
 	css();
@@ -139,5 +204,7 @@ int main() {
 	ring();
 	context();
 	messages();
+	contexts();
+	order();
 	std::puts("guc70 ok");
 }

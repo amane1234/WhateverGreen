@@ -525,7 +525,7 @@ private:
 	bool loadHuC {false};
 
 	/**
-	 *  -igfxguc70: load GuC 70 and HuC 4 next to the host scheduler
+	 *  -igfxguc70: load GuC 70 and HuC 4 next to the host scheduler, or with igfxfw=1 submit through it
 	 */
 	bool guc70 {false};
 	/**
