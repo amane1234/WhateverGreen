@@ -3446,6 +3446,8 @@ private:
 
 		// -igfxs4handoff. In effect if orgHwSetMode is set, the framebuffer driver has to be a known one
 		bool handoff {false};
+		// Asked for by the user rather than on by default
+		bool handoffRequested {false};
 		// Where the handoff of this wake is. Pending until the first modeset of the internal panel
 		enum HandoffState : uint32_t { HandoffPending, HandoffRunning, HandoffDone, HandoffFailed };
 		uint32_t handoffState {HandoffPending};

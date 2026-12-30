@@ -1,7 +1,7 @@
  WhateverGreen Changelog
 =======================
 #### v1.7.2
-- Added `-igfxs4handoff` (`enable-hibernate-display-handoff`, CFL framebuffer, off by default) to turn off the display the firmware has lit before the first modeset after a wake from hibernation, as Apple's driver does at boot, so that the panel does not have to be turned off and on afterwards. The cycle of `-igfxs4cycle` still runs if the registers do not show success. Not tested on hardware
+- Added `-igfxs4handoff` (`enable-hibernate-display-handoff`, CFL framebuffer, off by default) to turn off the display the firmware has lit before the first modeset after a wake from hibernation, as Apple's driver does at boot, so that the panel does not have to be turned off and on afterwards. The cycle of `-igfxs4cycle` still runs if the registers do not show success. Works on a Comet Lake laptop with macOS 15.8.2
 - `-igfxblt` uses the hooks of `-igfxblr` when the Coffee Lake framebuffer calls `WriteRegister32` for the backlight, as that of macOS 15.8.2 does. It changed nothing there before, and the panel stayed dark on a laptop that needs the fix (the fallback is not tested on hardware)
 - The workaround for rare force wake timeout panics is on for Comet Lake (CPU models 165 and 166) too, as proposed by magnaprog in upstream pull request 131. `-igfxnofwwa` / `disable-force-wake-workaround` turns it off on every generation and leaves the wake to Apple's driver (not tested on hardware)
 - Removed `-igfxvblboost`, `-igfxfreqprofile`, `-igfxrc6fix` / `enable-rc6-fix` (it only reported) and the GuC snapshots that Debug builds with `igfxfw=1` wrote to `/var/log/weg-guc.txt` every 10 s, waking the GPU. The log says so when one of the boot-args is still given

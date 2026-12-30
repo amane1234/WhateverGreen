@@ -180,7 +180,7 @@ From a checkout:
 | `-igfxdither6` | `enable-dither-6bpc` property on IGPU | Dither an internal panel with 6 bits per color to 6 bpc as Linux i915 does, instead of the 8 bpc of Apple's framebuffer. Not tested on hardware. On macOS 14.8.10 the inlined writes of the framebuffer are hooked for it, **never booted** |
 | `-igfxdmc` | `enable-dmc-load` and `dmc-firmware-path` properties on IGPU | Load the DMC firmware from a file when the display engine has none |
 | `-igfxs4cycle` | `enable-hibernate-display-cycle` property on IGPU | Put the display to sleep and wake it after a wake from hibernation, to fix a black screen (Skylake+ is where this was seen) |
-| `-igfxs4handoff` | `enable-hibernate-display-handoff` property on IGPU | Turn off the display the firmware has lit before the first modeset after a wake from hibernation, instead of the off and on afterwards, which stays as the fallback. CFL framebuffer only. **Not tested on hardware** |
+| `-igfxs4handoff` | `enable-hibernate-display-handoff` property on IGPU | Turn off the display the firmware has lit before the first modeset after a wake from hibernation, instead of the off and on afterwards, which stays as the fallback. CFL framebuffer only. Works on a Comet Lake laptop with macOS 15.8.2 |
 | `igfxs4cycledelay=1000` | `hibernate-display-cycle-delay` property on IGPU | Delay of the above in milliseconds, at most 30000 |
 | `igfxpwr=MASK` | `igfxpwr` property on IGPU, or the named properties below | Power options of KBL, CFL and CML, see the table below |
 | `igfxfbc=1` | `igfxfbc` property on IGPU | Force FBC. Safety and memory checks only log and no longer turn it off |
