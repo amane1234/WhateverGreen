@@ -82,6 +82,7 @@ while getopts m:l:f:rth opt; do
 done
 if [ $compare = 1 ]; then report "$csv"; exit; fi
 case $minutes in "" | *[!0-9]*) usage; exit 2 ;; esac
+minutes=$((10#$minutes)) # $(( )) reads a leading 0 as octal
 [ "$minutes" -ge 2 ] || { echo "-m은 2 이상이어야 합니다"; exit 2; }
 
 root=0

@@ -974,8 +974,8 @@ static struct {
 	mach_vm_address_t original, kick; // both or neither
 	uint32_t pushing;
 	uint64_t lastPush; // mach time
-	// Answers, busy and idle, of Apple's isGpuIdle and of the one used
-	uint32_t apple[2], ours[2];
+	// Answers, busy and idle
+	uint32_t answers[2];
 } gucIdle;
 
 bool IGFX::gucClockSubmitted() {
@@ -1037,9 +1037,8 @@ static void gucNotifyTick(thread_call_param_t, thread_call_param_t) {
 	}
 #ifdef DEBUG
 	if (gucIdle.original) {
-		char text[96];
-		snprintf(text, sizeof(text), "apple busy %u idle %u, used busy %u idle %u", gucIdle.apple[0], gucIdle.apple[1],
-			gucIdle.ours[0], gucIdle.ours[1]);
+		char text[48];
+		snprintf(text, sizeof(text), "busy %u idle %u", gucIdle.answers[0], gucIdle.answers[1]);
 		static_cast<IOService *>(accelerator)->setProperty("weg-guc-idle", text);
 	}
 #endif
@@ -1224,8 +1223,9 @@ static bool gucEnginesIdle(void *accelerator) {
 	return idle;
 }
 
+// Does not call Apple's: it reads the GuC object at +0x478, which is null from a wake or a reset of the whole GPU until
+// GuC has loaded again, and for good when it does not load
 static bool wrapGuCIsGpuIdle(void *that) {
-	bool apple = reinterpret_cast<bool (*)(void *)>(gucIdle.original)(that);
 	bool idle = !__atomic_load_n(&gucIdle.pushing, __ATOMIC_ACQUIRE) &&
 		!__atomic_load_n(&guc70Scheduler.waiting.count, __ATOMIC_ACQUIRE);
 	if (idle) {
@@ -1233,8 +1233,7 @@ static bool wrapGuCIsGpuIdle(void *that) {
 		absolutetime_to_nanoseconds(mach_absolute_time() - __atomic_load_n(&gucIdle.lastPush, __ATOMIC_ACQUIRE), &since);
 		idle = since > 50 * NSEC_PER_MSEC && gucEnginesIdle(getMember<void *>(that, 0x10));
 	}
-	gucIdle.apple[apple]++;
-	gucIdle.ours[idle]++;
+	gucIdle.answers[idle]++;
 	return idle;
 }
 
