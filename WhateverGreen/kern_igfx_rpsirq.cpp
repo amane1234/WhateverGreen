@@ -266,8 +266,12 @@ void IGFX::InterruptRPS::irqStep() {
 	const auto caps = controller ? rps.readCaps(controller) : 0;
 	const uint32_t limit = __atomic_load_n(&rps.policyLimit, __ATOMIC_RELAXED) & ~RPSControlPatch::BatteryPolicy;
 	// Without a limit the AC/thermal policy leaves the GT to Apple
-	if (!caps || (!limit && irqParked))
+	if (!caps)
 		return;
+	if (!limit && irqParked) {
+		__atomic_store_n(&irqRatio, 0, __ATOMIC_RELEASE); // a park leaves RPn there, pmNotify would go on answering for Apple
+		return;
+	}
 
 	const uint32_t rp0 = (caps & 0xFF) * GEN9_FREQ_SCALER, rp1 = ((caps >> 8) & 0xFF) * GEN9_FREQ_SCALER,
 		rpn = ((caps >> 16) & 0xFF) * GEN9_FREQ_SCALER;
