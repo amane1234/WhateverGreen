@@ -1,6 +1,7 @@
  WhateverGreen Changelog
 =======================
 #### v1.7.1
+- Added `-igfxpsr` / `enable-psr` (off by default, not tested on hardware: no PSR panel was available): PSR1 on the internal eDP panel of Kaby, Coffee and Comet Lake laptops with the KBL or CFL framebuffer, entered after 200 ms without a change of the screen, with the panel timing from the VBT. It is not used together with DRRS, DRRS is used if the panel has no PSR, and it stays off until the next boot after an error. The state is published as `weg-psr-status` on the IGPU
 - `igfxfw=1` and `3`: fixed a kernel panic when the GPU idle timer fired while GuC was not loaded, after a wake or a reset of the whole GPU (not tested on hardware)
 - `igfxrpsc=7`: when the temperature cannot be read while the GPU is parked, the clock goes back to Apple's driver (not tested on hardware)
 - Added `-igfxhuc` / `enable-huc` (off by default; authentication seen after sleep on one Comet Lake laptop, the H.264 encode bitrates did not change): with `igfxfw=1` the Intel HuC firmware 2.00.1810 (linux-firmware, `Manual/LICENSE.i915`) is loaded before GuC and authenticated through it, on the KBL accelerator of macOS 15.8.2

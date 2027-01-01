@@ -111,7 +111,8 @@ void IGFX::DPCDMaxLinkRateFix::processKernel(KernelPatcher &patcher, DeviceInfo 
 		patchLinkRate = propertyOn(info->videoBuiltin, "enable-dpcd-max-link-rate-fix");
 	// igfxpwr=512 reads the PSR support of the panel through the same hook
 	reportPSR = (callbackIGFX->powerOptions & ReportPSR) != 0;
-	enabled = patchLinkRate || reportPSR;
+	servePSR = PanelDRRS::psrRequested(info);
+	enabled = patchLinkRate || reportPSR || servePSR;
 	if (!patchLinkRate)
 		return;
 	
@@ -256,6 +257,8 @@ IOReturn IGFX::DPCDMaxLinkRateFix::wrapReadAUX(const AUXContext &context, uint32
 		return retVal;
 
 	auto &self = callbackIGFX->modDPCDMaxLinkRateFix;
+	if (self.servePSR && context.controller)
+		callbackIGFX->modPanelDRRS.setAUX(context.controller, context.framebuffer, context.displayPath, self.orgCFLReadAUX);
 	if (self.reportPSR && !__atomic_exchange_n(&self.panelReported, 1U, __ATOMIC_ACQ_REL))
 		self.reportPanelPSR(context);
 	if (!self.patchLinkRate)

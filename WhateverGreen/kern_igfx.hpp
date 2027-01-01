@@ -1117,6 +1117,8 @@ private:
 		 */
 		bool patchLinkRate {false};
 		bool reportPSR {false};
+		// -igfxpsr needs the AUX channel of the panel
+		bool servePSR {false};
 		uint32_t panelReported {0};
 		/**
 		 *  Read and publish the PSR support of the builtin panel (DPCD 0x070) and its eDP revision (DPCD 0x700)
@@ -3514,10 +3516,25 @@ private:
 	 *  no M2/N2 registers, so as i915 intel_drrs.c does there, M1/N1 are rewritten (LINK_N1 last arms them).
 	 *  As in i915 the VBT of the firmware must declare seamless DRRS for the panel; -igfxdrrsforce / force-drrs
 	 *  goes on without it, BranchDefaults::DRRSWithoutVBT does not ask. -igfxdrrsbat / drrs-battery-only switches on battery power only.
+	 *
+	 *  -igfxpsr / enable-psr (off by default, never run on a panel with PSR): i915 PSR1 for the internal panel, with
+	 *  the same idle and activity tracking (kern_igfx_psr.hpp). Apple's framebuffer switches PSR on for the panels of
+	 *  Macs only, so after 200 ms without activity the VSC packet, the panel (DPCD 0x170) and SRD_CTL are set up
+	 *  here, and any activity clears SRD_CTL again. PSR and DRRS are never used together: DRRS takes over only when
+	 *  PSR is given up. disable-psr (igfxpwr=16) wins over it. The result is in weg-psr-status.
 	 */
 	class PanelDRRS: public PatchSubmodule {
+	public:
+		// AppleIntelFramebufferController::ReadAUX and WriteAUX
+		using AUXFunction = IOReturn (*)(AppleIntelFramebufferController *, IORegistryEntry *, uint32_t, uint16_t, void *, void *);
+
+	private:
 		static constexpr uint32_t PipeConfEDP = 0x7F008, DataM1 = 0x6F030, DataN1 = 0x6F034,
 			LinkM1 = 0x6F040, LinkN1 = 0x6F044, DPLLControl1 = 0x6C058, FrameCount = 0x70040;
+		static constexpr uint32_t HTotalEDP = 0x6F000, VTotalEDP = 0x6F00C, VideoDipCtlEDP = 0x6F200,
+			VideoDipVscEDP = 0x6F320, SrdCtlEDP = 0x6F800, SrdStatusEDP = 0x6F840, SrdPerfCountEDP = 0x6F844,
+			SrdDebugEDP = 0x6F860, DCStateEnable = 0x45504;
+		static constexpr uint32_t DPCDPSRErrorStatus = 0x2006, DPCDPSRSinkStatus = 0x2008, DPCDSyncLatency = 0x2009;
 
 		bool routed {false};
 		// The IGPU, for the DEBUG weg-drrs-* properties
@@ -3559,6 +3576,55 @@ private:
 		static void idle(thread_call_param_t param0, thread_call_param_t);
 		static void registerWritten(void *controller, uint32_t address, uint32_t value);
 
+		// Which of the two is asked for and not given up. PSR takes the place of DRRS while psr is true
+		bool drrs {false}, psr {false};
+		// PSR, guarded by lock: SRD_CTL is on, the panel has been set up since the last change of the display, it
+		// has PSR enabled in DPCD 0x170, and the idle call is talking to it (a power state change waits for that)
+		bool inPSR {false}, sinkPrepared {false}, sinkEnabled {false}, preparing {false}, panelOn {true};
+		bool panelChecked {false}, linkStandby {false}, sinkTPS3 {false};
+		// Counts the changes of the display, which undo a preparation in flight
+		uint32_t generation {0}, auxFailures {0};
+		uint32_t idleFrames {0}, tp1Us {0}, tp23Us {0}, setupUs {0};
+		// Published: times switched on, SRD_STATUS and SRD_PERF_CNT at the last exit
+		uint32_t psrEntries {0}, srdStatus {0}, srdPerfCount {0};
+		const char *psrStatus {nullptr};
+		// AUX channel of the panel, from Apple's own reads of its receiver capabilities
+		AppleIntelFramebufferController *auxController {nullptr};
+		IORegistryEntry *auxFramebuffer {nullptr};
+		void *auxPath {nullptr};
+		AUXFunction orgReadAUX {nullptr}, orgWriteAUX {nullptr};
+		uint32_t auxReady {0};
+
+		uint64_t idleTime() const;
+		bool readDPCD(uint32_t address, void *buffer, uint16_t length);
+		bool writeDPCD(uint32_t address, uint8_t value);
+		OSData *copyPanelEDID();
+		// All run on the idle call, without the lock
+		const char *checkPanel();
+		const char *checkSink(void *controller);
+		const char *prepareSink();
+		void disableSink();
+		void idlePSR();
+		// Both require the lock
+		const char *enterPSR(void *controller);
+		void leavePSR(void *controller);
+		// Off until the next boot
+		void abandonPSR(const char *reason);
+		const char *auxFailed();
+		bool waitPSRIdle(void *controller, bool canSleep);
+		void publishPSR();
+
+		uintptr_t (*orgConfigureVBL)(void *, void *, void *, bool, bool) {nullptr};
+		static uintptr_t wrapConfigureVBL(void *controller, void *framebuffer, void *displayPath, bool enable, bool locked);
+		uintptr_t (*orgWaitForVBlank)(void *, void *, uint32_t) {nullptr};
+		static uintptr_t wrapWaitForVBlank(void *controller, void *framebuffer, uint32_t count);
+		uintptr_t (*orgGammaTransaction)(void *, void *, void *) {nullptr};
+		static uintptr_t wrapGammaTransaction(void *framebuffer, void *pipe, void *arguments);
+		uintptr_t (*orgPlaneGammaTransaction)(void *, void *, bool) {nullptr};
+		static uintptr_t wrapPlaneGammaTransaction(void *framebuffer, void *pipe, bool flag);
+		uintptr_t (*orgUpdateCDClk)(void *) {nullptr};
+		static uintptr_t wrapUpdateCDClk(void *controller);
+
 		IOReturn (*orgPerformFlip)(void *, void *, unsigned long long, void *) {nullptr};
 		static IOReturn wrapPerformFlip(void *framebuffer, void *transaction, unsigned long long id, void *params);
 		uintptr_t (*orgSetCursorState)(void *, void *, int, int, bool, bool) {nullptr};
@@ -3573,6 +3639,23 @@ private:
 		MMIOWriteInjectionDescriptor dLinkN {LinkN1, registerWritten};
 
 	public:
+		/**
+		 *  Why -igfxpsr cannot be used here, nullptr if it can or was not asked for
+		 */
+		static const char *psrRefusal(DeviceInfo *info);
+		/**
+		 *  -igfxpsr / enable-psr was given and can be used
+		 */
+		static bool psrRequested(DeviceInfo *info);
+		/**
+		 *  Take the AUX channel of the internal panel, from a read of its receiver capabilities
+		 */
+		void setAUX(AppleIntelFramebufferController *controller, IORegistryEntry *framebuffer, void *displayPath, AUXFunction read);
+		/**
+		 *  Leave self refresh before a change of the screen, without touching DRRS
+		 */
+		void exitPSR();
+
 		// MARK: Patch Submodule IMP
 		void init() override;
 		void deinit() override;

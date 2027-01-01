@@ -15,6 +15,7 @@ Intel 내장 GPU의 **FBC(Frame Buffer Compression)** 와 **동적 FBC(Dynamic F
 - Debug/Release 빌드를 했습니다.
 - Kaby/Comet Lake 노트북(Debug 빌드)에서 파워 게이팅이 켜지는 것과 프레임버퍼가 SAGV를 직접 제어하는 것을 확인했습니다.
 - PSR/eDP 보고는 PSR을 지원하지 않는 eDP 1.2 패널의 노트북에서 확인했습니다.
+- PSR 켜기(`-igfxpsr`)는 PSR을 지원하는 패널이 없어 **한 번도 동작시켜 보지 못했습니다**. Linux i915 소스를 보고 만들었고, 빌드와 계산 부분의 호스트 테스트만 했습니다.
 - Comet Lake-U MacBookPro16,3에서 DC5/DC6 진입 횟수를 확인했습니다.
 - DRRS는 MacBookPro16,3(60/48Hz 패널, Debug 빌드)에서 유휴 시 48Hz, 화면 갱신 시 60Hz, S3 복귀 뒤 재개를 확인했습니다. 해상도 변경과 장시간 사용은 확인하지 않았습니다.
 - IPC, RC6 타이머, 링 클럭 표, RPS 기본값, TLB 몫, 효율 클럭은 Linux i915 소스를 보고 만든 것이고, 실제 Mac에서 확인하지 않았습니다.
@@ -57,6 +58,7 @@ device property는 IGPU 디바이스에 넣습니다. 켜고 끄는 항목(`enab
 | `-igfxfbctimerguard` | `enable-fbc-timer-guard` | FBC 타이머 보호. CFL 프레임버퍼 드라이버가 15.8.2 (24H232), 13.7.7 (22H722), 14.8.10 (23J643), 26.7.5 (25G450) 빌드와 정확히 같을 때만 동작. 15.8.2 외의 세 버전은 **부팅해 보지 않았습니다** |
 | `-igfxpmlifecycle` | `enable-pm-lifecycle` | 전원 상태 추적과 FBC 검증. CFL 프레임버퍼 드라이버가 15.8.2 (24H232), 13.7.7 (22H722), 14.8.10 (23J643), 26.7.5 (25G450) 빌드와 정확히 같을 때만 동작. 15.8.2 외의 세 버전은 **부팅해 보지 않았습니다** |
 | `-igfxdrrs` | `enable-drrs` | 내장 패널이 1초 동안 그대로면 EDID의 낮은 주사율(예: 60→48Hz)로 낮춤. 꺼져 있음([확인 범위](#확인-범위)). macOS 14.8.10 (23J643)에서는 드라이버에 인라인된 쓰기를 훅으로 되돌려 동작하게 했으며 **부팅해 보지 않았습니다** |
+| `-igfxpsr` | `enable-psr` | PSR1을 지원하는 내장 eDP 패널에서 화면이 0.2초 동안 그대로면 패널이 스스로 화면을 유지하게 함. 꺼져 있음. **실기에서 확인하지 않음** ([PSR 켜기](#psr-켜기--igfxpsr)) |
 | `-igfxdrrsbat` | `drrs-battery-only` | `-igfxdrrs`를 배터리에서만 사용. **실기에서 확인하지 않음** |
 | `-igfxdither6` | `enable-dither-6bpc` | EDID상 색당 6비트인 내장 패널에서 디더링 목표를 8비트 대신 6비트로 함 (Linux i915처럼, Kaby/Coffee/Comet Lake). 실제 Mac에서 확인하지 않음. macOS 14.8.10 (23J643)에서는 드라이버에 인라인된 쓰기를 훅으로 되돌려 동작하게 했으며 **부팅해 보지 않았습니다** |
 | `igfxcdclk=540`, `450`, `337` | `cdclk-freq` (숫자, MHz) | 디스플레이 클럭(CDCLK)을 동적 CDCLK 대신 이 값으로 고정 (Kaby/Coffee/Comet Lake). 화면이 한 번 꺼졌다 켜진 뒤부터 적용. 클럭이 감당하지 못하는 해상도는 목록에서 빠짐. `337`은 Comet Lake 노트북 한 대의 내장 화면(1920x1080, HiDPI 1280x720)에서만 확인. `Manual/IntelPowerExperiments.md`의 Display clock 항목 참고 |
@@ -93,7 +95,7 @@ device property는 IGPU 디바이스에 넣습니다. 켜고 끄는 항목(`enab
 
 `igfxpwr` 숫자 property(비트마스크)도 계속 쓸 수 있고, 위의 이름 property와 합쳐집니다. 이름 property는 값이 0이 아니면 켜지고 0이면 꺼집니다. `disable-psr`, `disable-dc-states`, `disable-forced-complete-modeset`은 PSR, DC 상태, 강제 complete modeset을 끄는 옵션이고, FBC, 파워 게이팅, SAGV와 두 workaround 비트를 끄는 것은 `disable-fbc`, `disable-power-gating`, `disable-sagv`, `disable-chicken-dcpr-workaround`, `disable-rc6-entry-latency-workaround`입니다. 이 브랜치에서 새로 추가한 property는 `igfxpwr` 비트별 이름, `enable-dynamic-fbc`, `enable-fbc-timer-guard`, `enable-pm-lifecycle`, `igfxfbc`, `igfxpwr`이고, 나머지는 experimental README의 기존 이름입니다.
 
-PSR, DC 상태, RC6는 이 브랜치에서 켤 수 없고 Apple 드라이버가 요청한 것을 낮추거나 보고만 하므로 기본값에 포함되지 않습니다.
+DC 상태와 RC6는 이 브랜치에서 켤 수 없고 Apple 드라이버가 요청한 것을 낮추거나 보고만 하므로 기본값에 포함되지 않습니다. PSR은 `-igfxpsr`로 켤 수 있지만 실기에서 확인하지 않아 기본값에 넣지 않았습니다.
 
 ## boot-arg
 
@@ -133,9 +135,34 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/amane1234/WhateverGreen/
 
 | boot-arg | 동작 |
 | --- | --- |
-| `igfxpwr=512` | PSR 보고: Apple 프레임버퍼가 PSR1/PSR2 enable 비트를 쓰는지 시스템 로그에 남깁니다. 아무것도 바꾸지 않습니다. 쓰지 않는다면 이 패널에서 PSR이 꺼져 있다는 뜻이며, 켜려면 이 빌드에 없는 전체 초기화 과정이 필요합니다. |
+| `igfxpwr=512` | PSR 보고: Apple 프레임버퍼가 PSR1/PSR2 enable 비트를 쓰는지 시스템 로그에 남깁니다. 아무것도 바꾸지 않습니다. 쓰지 않는다면 Apple 드라이버가 이 패널의 PSR을 켜지 않는다는 뜻입니다. 패널이 지원하면 [`-igfxpsr`](#psr-켜기--igfxpsr)로 켜 볼 수 있습니다. |
 | `igfxpwr=8192` | **기본으로 켜져 있습니다.** SAGV(시스템 에이전트 전압/주파수 조절)를 Linux i915처럼 pcode 메일박스로 켭니다. 활성 파이프가 1개 이하이고 인터레이스가 아닐 때 켜고, 그렇지 않으면 끕니다. Linux처럼 워터마크 검사도 합니다. Apple 드라이버가 켠 워터마크 레벨 중 모든 플레인이 공통으로 켠 가장 높은 레벨의 메모리 지연(pcode)이 30 µs 이상일 때만 켜고, 아니거나 읽을 수 없으면 켜지 않습니다. Apple의 워터마크는 i915의 것과 다르므로 화면 언더런이나 깜빡임이 생길 수 있습니다. `-igfxnosagv`로 끌 수 있습니다. 프레임버퍼가 파이프를 켜기 직전에 SAGV를 먼저 끄고, 1초 뒤부터 조건이 맞으면 다시 켭니다. 잠자기에서 깨어나면 다시 설정합니다. 프레임버퍼가 SAGV 제어를 직접 쓰거나 pcode에 SAGV 명령이 없으면 손대지 않습니다. 로그는 `SAGV:`로 시작합니다. |
 | `igfxpwr=1024` | **기본으로 켜져 있습니다**(`-igfxnopg`로 끔). Apple 드라이버가 RC6를 켠 경우에 한해 render/media 파워 게이팅(`GEN9_PG_ENABLE` 0xA210, 유휴 히스테리시스 250)을 켭니다. Linux i915처럼 GT 등급과 무관하게 적용합니다. Apple GuC 사용 시에는 동작하지 않습니다. 결과는 시스템 로그(`igfx_pm`)의 `power gating:` 줄에 남습니다. |
+
+### PSR 켜기 (`-igfxpsr`)
+
+PSR(Panel Self Refresh)은 화면이 그대로인 동안 패널이 자기 메모리의 화면을 보여 주고 iGPU는 전송을 멈추는 기능입니다. macOS 15.8.2의 CFL 프레임버퍼를 읽어 보면 PSR을 켜는 코드는 Mac 전용 TCON에만 있어서, 일반 노트북 패널은 WhateverGreen이 직접 켭니다.
+
+**PSR을 지원하는 패널로 동작시켜 본 적이 없습니다. 화면이 멈추거나 깜빡이거나 검게 될 수 있으니, 이 옵션이 없는 EFI를 USB에 두고 처음에는 시험용 USB EFI에서만 켜세요.**
+
+- 대상: Kaby/Coffee/Comet Lake, KBL·CFL 프레임버퍼, 내장 eDP 패널. Mac 펌웨어에서는 켜지 않습니다.
+- PSR1만 씁니다. PSR2 패널도 PSR1로 동작시킵니다.
+- 화면 전환, 커서 이동, 밝기(DPST) 조정, 감마 변경이 0.2초 동안 없으면 들어가고, 하나라도 있으면 나옵니다.
+- DC5/DC6가 켜져 있는 동안에는 들어가지 않습니다.
+- `-igfxdrrs`와 함께 주면 PSR만 쓰고, 패널이 PSR을 지원하지 않거나 PSR 오류가 나면 DRRS를 씁니다.
+- 패널 오류, AUX 실패, self refresh가 제때 끝나지 않는 일이 생기면 다음 부팅까지 끕니다.
+- `igfxpwr=16`(`disable-psr`)이 있으면 켜지 않습니다.
+
+시험 순서:
+
+1. `igfxpwr=512`로 부팅해 패널이 PSR을 지원하는지 봅니다. `sudo dmesg | grep "PSR: panel"`의 `DPCD 0x70` 값이 0이면 지원하지 않습니다(Debug 빌드는 IGPU의 `weg-psr-panel`에도 남깁니다).
+2. `-igfxpsr`을 넣고 부팅한 뒤, 잠시 화면을 그대로 두었다가 `ioreg -l -x | grep weg-psr`를 봅니다(Release 빌드에도 나옵니다).
+   - `weg-psr-status`: `on:`은 켜는 중, `waiting:`은 지금은 못 들어가는 이유, `off:`는 이번 부팅에서 쓰지 않는 이유입니다.
+   - `weg-psr-entries`: WhateverGreen이 PSR을 켠 횟수입니다.
+   - `weg-psr-srd-status`: 마지막으로 PSR에서 나올 때의 `SRD_STATUS`입니다. 상위 3비트가 0이 아니면 그때 하드웨어가 실제로 self refresh 중이었습니다. `weg-psr-perf-count`는 하드웨어의 PSR 성능 카운터입니다.
+3. 화면이 늦게 갱신되거나 멈추거나 깜빡이면 `-igfxpsr`을 뺍니다. 잠자기/깨우기, 덮개 닫기, 외부 모니터 연결도 확인하세요.
+
+결과(패널, macOS 버전, 위 `ioreg` 출력)를 알려 주시면 도움이 됩니다.
 
 ### 추가된 Linux 기본값
 
@@ -149,7 +176,7 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/amane1234/WhateverGreen/
 
 전력 측정 방법은 [Manual/MeasuringPower.md](Manual/MeasuringPower.md)를 참고하세요.
 
-Linux i915의 기본값에 맞춰 FBC, 파워 게이팅, SAGV, 두 workaround 비트(`32768`, `65536`)와 [추가된 Linux 기본값](#추가된-linux-기본값)은 `igfxpwr`와 상관없이 항상 켜집니다(Kaby/Coffee/Comet Lake). 끄는 boot-arg는 각각 `-igfxnofbc`, `-igfxnopg`, `-igfxnosagv`, `-igfxnodcprwa`, `-igfxnorc6wa`이고(추가된 것은 [위의 표](#기본으로-켜져-있음)), IGPU 프로퍼티 `disable-fbc`, `disable-power-gating`, `disable-sagv`, `disable-chicken-dcpr-workaround`, `disable-rc6-entry-latency-workaround`(값이 0이 아니면 끔, 0이면 그대로 켜 둠)로도 끌 수 있습니다. `igfxfbc`도 같은 이름의 IGPU 프로퍼티(4바이트 Data)로 줄 수 있고 boot-arg가 우선합니다. `igfxpwr`는 boot-arg 대신 IGPU의 `igfxpwr` 프로퍼티(4바이트 Data, 예: `igfxpwr` = `<02000000>`은 `igfxpwr=2`)로도 줄 수 있고, 둘 다 있으면 boot-arg가 우선합니다. `igfxpwr`는 실험 옵션만 추가하므로 `igfxpwr=0`으로는 더 이상 끌 수 없습니다. 끄는 boot-arg는 `igfxpwr`와 `igfxfbc`보다 우선하며, `-igfxnofbc`가 있으면 `igfxfbc`는 무시됩니다. PSR, DC 상태, RC6는 Apple 드라이버가 요청한 것보다 낮추거나 보고만 할 수 있어서 기본값에 넣지 않았습니다. 실기에서 확인한 범위는 [확인 범위](#확인-범위)를 참고하세요. `igfxpwr=1024`는 RC6 자체를 켜지는 않습니다.
+Linux i915의 기본값에 맞춰 FBC, 파워 게이팅, SAGV, 두 workaround 비트(`32768`, `65536`)와 [추가된 Linux 기본값](#추가된-linux-기본값)은 `igfxpwr`와 상관없이 항상 켜집니다(Kaby/Coffee/Comet Lake). 끄는 boot-arg는 각각 `-igfxnofbc`, `-igfxnopg`, `-igfxnosagv`, `-igfxnodcprwa`, `-igfxnorc6wa`이고(추가된 것은 [위의 표](#기본으로-켜져-있음)), IGPU 프로퍼티 `disable-fbc`, `disable-power-gating`, `disable-sagv`, `disable-chicken-dcpr-workaround`, `disable-rc6-entry-latency-workaround`(값이 0이 아니면 끔, 0이면 그대로 켜 둠)로도 끌 수 있습니다. `igfxfbc`도 같은 이름의 IGPU 프로퍼티(4바이트 Data)로 줄 수 있고 boot-arg가 우선합니다. `igfxpwr`는 boot-arg 대신 IGPU의 `igfxpwr` 프로퍼티(4바이트 Data, 예: `igfxpwr` = `<02000000>`은 `igfxpwr=2`)로도 줄 수 있고, 둘 다 있으면 boot-arg가 우선합니다. `igfxpwr`는 실험 옵션만 추가하므로 `igfxpwr=0`으로는 더 이상 끌 수 없습니다. 끄는 boot-arg는 `igfxpwr`와 `igfxfbc`보다 우선하며, `-igfxnofbc`가 있으면 `igfxfbc`는 무시됩니다. DC 상태와 RC6는 Apple 드라이버가 요청한 것보다 낮추거나 보고만 할 수 있어서 기본값에 넣지 않았습니다. PSR은 `-igfxpsr`로 켤 수 있지만 실기에서 확인하지 않아 기본값이 아닙니다. 실기에서 확인한 범위는 [확인 범위](#확인-범위)를 참고하세요. `igfxpwr=1024`는 RC6 자체를 켜지는 않습니다.
 
 예:
 
@@ -199,7 +226,7 @@ igfxfbc=2 -igfxfbctimerguard
 | `WhateverGreen/kern_igfx_pm.cpp` | 전원 관리의 중심: 후킹과 순서, 이벤트, RC6 감시 |
 | `WhateverGreen/kern_igfx_rps.cpp`, `kern_igfx_rpsirq.cpp` | GPU 부하 측정과 정책(`igfxrpsc=3`~`6`), 인터럽트 방식(`igfxrpsc=7`) |
 | `WhateverGreen/kern_igfx_gtpower.cpp`, `kern_igfx_pcode.cpp`, `kern_igfx_dmc.cpp` | 파워 게이팅과 GT 레지스터, SAGV·IPC·링 표, DMC 펌웨어 로드 |
-| `WhateverGreen/kern_igfx_panel.cpp`, `kern_igfx_displaypolicy.cpp`, `kern_igfx_hibernate.cpp` | DRRS와 디더링, PSR·DC·eDP 링크, 하이버네이트 뒤 화면 |
+| `WhateverGreen/kern_igfx_panel.cpp`, `kern_igfx_displaypolicy.cpp`, `kern_igfx_hibernate.cpp` | DRRS·PSR과 디더링, PSR·DC·eDP 링크, 하이버네이트 뒤 화면 |
 | `WhateverGreen/kern_igfx_guc.cpp`, `kern_igfx_forcewake.cpp`, `kern_igfx_telemetry.cpp` | `igfxfw=1`, ForceWake, Debug 빌드의 `weg-*` 값 |
 | `Manual/IntelPowerExperiments.md` | 기존 `igfxpwr` 등 전원 실험 옵션과 FBC 관련 상세 설명 |
 | `Changelog.md` | 변경 내역 |

@@ -1854,8 +1854,11 @@ void IGFX::DisplayPowerSaving::work(void *param0, void *) {
 				self.status = self.look(controller, seen);
 			// The panel may have been off and on since the last step
 			engine.checkLost(access, access);
-			if (engine.ramp.moving() && engine.requested && (!looked || seen))
+			if (engine.ramp.moving() && engine.requested && (!looked || seen)) {
+				// The new curve has to reach the screen: leave panel self refresh
+				callbackIGFX->modPanelDRRS.exitPSR();
 				engine.step(access, access);
+			}
 			moving = engine.ramp.moving() && engine.requested && (!looked || seen);
 		}
 		IOSimpleLockUnlockEnableInterrupt(self.lock, irq);

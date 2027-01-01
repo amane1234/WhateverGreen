@@ -2,7 +2,8 @@
 //  kern_igfx_vbt.hpp
 //  WhateverGreen
 //
-//  Reads what the Video BIOS Table of the firmware says about refresh rate switching (DRRS) of the internal panel.
+//  Reads what the Video BIOS Table of the firmware says about refresh rate switching (DRRS) and self refresh (PSR) of
+//  the internal panel.
 //  Layouts and rules are those of Linux i915 (intel_vbt_defs.h, intel_bios.c, intel_opregion.c). The table is
 //  firmware data: every offset and size is checked. No kernel types, so that Tests/VBT can run it on the host. The
 //  includer provides the fixed width integer types and size_t.
@@ -155,24 +156,21 @@ struct VBTPanelDRRS {
 };
 
 /**
- *  DRRS support of the internal panel (LFP1), as i915 parse_panel_options(), parse_panel_driver_features() and
- *  parse_power_conservation_features() decide it. Stricter than i915 where the VBT is incomplete: i915 takes panel 0
- *  when none matches, and trusts the DRRS type when the block with the enable bit is missing.
+ *  Index of the internal panel (LFP1) in the tables of the VBT
  *
- *  @param edid  EDID of the panel, to find it when the VBT leaves the choice to the panel ID (type 0xFF)
+ *  @param options      block 40
+ *  @param optionsSize  its size
+ *  @param edid         EDID of the panel, to find it when the VBT leaves the choice to the panel ID (type 0xFF)
+ *  @param panel        index, above 15 when the VBT does not say which of its panels is the internal one
+ *
+ *  @return false without block 40
  */
-static inline VBTPanelDRRS::Support vbtPanelDRRS(const uint8_t *vbt, size_t size, const uint8_t *edid, size_t edidSize, VBTPanelDRRS &result) {
-	result = {};
-	size_t bdbSize = 0, blockSize = 0;
-	const uint8_t *bdb = vbtDataBlocks(vbt, size, bdbSize);
-	if (!bdb)
-		return VBTPanelDRRS::Invalid;
-	result.version = vbtRead16(bdb + 16);
-
-	const uint8_t *options = vbtFindBlock(bdb, bdbSize, 40, blockSize);
-	if (!options || !blockSize)
-		return VBTPanelDRRS::Invalid;
-	uint32_t panel = options[0];
+static inline bool vbtPanelIndex(const uint8_t *bdb, size_t bdbSize, const uint8_t *edid, size_t edidSize,
+								 const uint8_t *&options, size_t &optionsSize, uint32_t &panel) {
+	options = vbtFindBlock(bdb, bdbSize, 40, optionsSize);
+	if (!options || !optionsSize)
+		return false;
+	panel = options[0];
 	if (panel == 0xFF && edid && edidSize >= 18) {
 		// Bytes 8 to 17 of the EDID: manufacturer, product, serial, week and year. A VBT entry without a date matches
 		// any date, but an exact match wins
@@ -193,6 +191,28 @@ static inline VBTPanelDRRS::Support vbtPanelDRRS(const uint8_t *vbt, size_t size
 				panel = i;
 		}
 	}
+	return true;
+}
+
+/**
+ *  DRRS support of the internal panel (LFP1), as i915 parse_panel_options(), parse_panel_driver_features() and
+ *  parse_power_conservation_features() decide it. Stricter than i915 where the VBT is incomplete: i915 takes panel 0
+ *  when none matches, and trusts the DRRS type when the block with the enable bit is missing.
+ *
+ *  @param edid  EDID of the panel, to find it when the VBT leaves the choice to the panel ID (type 0xFF)
+ */
+static inline VBTPanelDRRS::Support vbtPanelDRRS(const uint8_t *vbt, size_t size, const uint8_t *edid, size_t edidSize, VBTPanelDRRS &result) {
+	result = {};
+	size_t bdbSize = 0, blockSize = 0;
+	const uint8_t *bdb = vbtDataBlocks(vbt, size, bdbSize);
+	if (!bdb)
+		return VBTPanelDRRS::Invalid;
+	result.version = vbtRead16(bdb + 16);
+
+	const uint8_t *options = nullptr;
+	uint32_t panel = 0;
+	if (!vbtPanelIndex(bdb, bdbSize, edid, edidSize, options, blockSize, panel))
+		return VBTPanelDRRS::Invalid;
 	if (panel > 15)
 		return VBTPanelDRRS::UnknownPanel;
 	result.panel = panel;
@@ -223,6 +243,70 @@ static inline VBTPanelDRRS::Support vbtPanelDRRS(const uint8_t *vbt, size_t size
 		if (const uint8_t *tail = vbtPanelData(bdb, bdbSize, 1 + 16 * 9, 16 * 66, 16 * 13 + 2 + 16))
 			result.minRefresh = tail[16 * 13 + 2 + panel];
 	return VBTPanelDRRS::Seamless;
+}
+
+/**
+ *  What the VBT says about PSR
+ */
+struct VBTPanelPSR {
+	enum Support {
+		Invalid,      // no usable VBT
+		UnknownPanel, // the VBT does not say which of its panels is the internal one
+		NoTable,      // no PSR block for the panel
+		Found
+	};
+	uint32_t version, panel;
+	// Unchanged frames before self refresh, and the training times of the wake up in microseconds
+	uint32_t idleFrames, tp1Us, tp23Us;
+	bool fullLink; // the main link stays on in self refresh
+	bool enabled;  // the switch of the platform for PSR
+};
+
+/**
+ *  PSR settings of the internal panel, as i915 parse_psr(), parse_driver_features() and
+ *  parse_power_conservation_features() read them
+ */
+static inline VBTPanelPSR::Support vbtPanelPSR(const uint8_t *vbt, size_t size, const uint8_t *edid, size_t edidSize, VBTPanelPSR &result) {
+	result = {};
+	size_t bdbSize = 0, blockSize = 0;
+	const uint8_t *bdb = vbtDataBlocks(vbt, size, bdbSize);
+	if (!bdb)
+		return VBTPanelPSR::Invalid;
+	result.version = vbtRead16(bdb + 16);
+
+	const uint8_t *options = nullptr;
+	uint32_t panel = 0;
+	if (!vbtPanelIndex(bdb, bdbSize, edid, edidSize, options, blockSize, panel))
+		return VBTPanelPSR::Invalid;
+	if (panel > 15)
+		return VBTPanelPSR::UnknownPanel;
+	result.panel = panel;
+
+	if (result.version < 228) {
+		const uint8_t *features = vbtFindBlock(bdb, bdbSize, 12, blockSize);
+		result.enabled = features && blockSize >= 17 + 2 && (vbtRead16(features + 17) & (1U << 9));
+	} else {
+		const uint8_t *power = vbtFindBlock(bdb, bdbSize, 44, blockSize);
+		result.enabled = power && blockSize >= 24 + 2 && (vbtRead16(power + 24) & (1U << panel));
+	}
+
+	// 6 bytes per panel: link, idle frames and the two training times
+	const uint8_t *table = vbtFindBlock(bdb, bdbSize, 9, blockSize);
+	if (!table || blockSize < (panel + 1) * 6)
+		return VBTPanelPSR::NoTable;
+	table += panel * 6;
+	result.fullLink = table[0] & 1;
+	result.idleFrames = table[1] & 0xF;
+	const uint32_t tp1 = vbtRead16(table + 2), tp23 = vbtRead16(table + 4);
+	// Since version 205 the field is a code, before it a time in units of 100 us
+	auto time = [&](uint32_t value) -> uint32_t {
+		if (result.version < 205)
+			return value * 100;
+		return value == 0 ? 500 : value == 1 ? 100 : value == 3 ? 0 : 2500;
+	};
+	result.tp1Us = time(tp1);
+	result.tp23Us = time(tp23);
+	return VBTPanelPSR::Found;
 }
 
 #endif /* kern_igfx_vbt_hpp */

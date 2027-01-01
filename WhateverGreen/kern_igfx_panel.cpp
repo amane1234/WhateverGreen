@@ -2,7 +2,8 @@
 //  kern_igfx_panel.cpp
 //  WhateverGreen
 //
-//  The internal panel: refresh rate switching (-igfxdrrs) and 6 bpc dithering (-igfxdither6).
+//  The internal panel: refresh rate switching (-igfxdrrs), self refresh (-igfxpsr) and 6 bpc dithering
+//  (-igfxdither6).
 //
 
 /*
@@ -30,18 +31,20 @@
 
 #include "kern_igfx_pm.hpp"
 #include "kern_igfx_drrs.hpp"
+#include "kern_igfx_psr.hpp"
 #include "kern_igfx_vbt.hpp"
 
-// MARK: - Panel DRRS
+// MARK: - Panel DRRS and PSR
 
 namespace {
 constexpr uint64_t DRRSIdleNs = 1000ULL * 1000 * 1000;
+// Leaving and entering PSR is cheap compared with a refresh rate switch
+constexpr uint64_t PSRIdleNs = 200ULL * 1000 * 1000;
+// Waits in milliseconds: for self refresh to end, and for the idle call to finish talking to the panel
+constexpr uint32_t PSRExitWaitMs = 50, PSRPreparingWaitMs = 200;
 
-uint64_t drrsIdleTime() {
-	uint64_t time;
-	nanoseconds_to_absolutetime(DRRSIdleNs, &time);
-	return time;
-}
+// DPLL_CTRL1 link rate of DPLL0 as link symbol clocks in kHz
+const uint32_t linkClocks[8] {540000, 270000, 162000, 324000, 216000, 432000, 0, 0};
 
 // Copy physical memory of the firmware (not RAM macOS manages). The caller frees the buffer with IOFree
 uint8_t *copyFirmwareMemory(uint64_t address, size_t size) {
@@ -67,7 +70,52 @@ int externalPowerOf(IOService *source) {
 	OSSafeReleaseNULL(property);
 	return result;
 }
+// Run a VBT parser on the VBT outside of the OpRegion, or on the one inside of it when that is not a valid one.
+// parse returns false for an invalid VBT. False if the OpRegion cannot be read
+template <typename Parser>
+bool readVBT(uint32_t opRegion, Parser parse) {
+	if (!opRegion || opRegion == UINT32_MAX)
+		return false;
+	auto region = copyFirmwareMemory(opRegion, VBTLocation::OpRegionSize);
+	if (!region)
+		return false;
+	VBTLocation location {};
+	if (vbtLocate(region, opRegion, location)) {
+		bool valid = false;
+		if (location.externalSize) {
+			if (auto vbt = copyFirmwareMemory(location.external, location.externalSize)) {
+				valid = parse(vbt, location.externalSize);
+				IOFree(vbt, location.externalSize);
+			}
+		}
+		if (!valid)
+			parse(region + location.offset, location.size);
+	}
+	IOFree(region, VBTLocation::OpRegionSize);
+	return true;
+}
 } // namespace
+
+const char *IGFX::PanelDRRS::psrRefusal(DeviceInfo *info) {
+	if (!checkKernelArgument("-igfxpsr") && !propertyOn(info->videoBuiltin, "enable-psr"))
+		return nullptr;
+	const auto generation = BaseDeviceInfo::get().cpuGeneration;
+	if (!info->videoBuiltin || info->reportedFramebufferIsConnectorLess || callbackIGFX->disableAccel)
+		return "off: no accelerated internal display";
+	if (generation != CPUInfo::CpuGeneration::KabyLake && generation != CPUInfo::CpuGeneration::CoffeeLake &&
+		generation != CPUInfo::CpuGeneration::CometLake)
+		return "off: only Kaby, Coffee and Comet Lake are supported";
+	// Apple's framebuffer drives PSR itself there (the TCON classes)
+	if (info->firmwareVendor == DeviceInfo::FirmwareVendor::Apple)
+		return "off: not used on Apple hardware";
+	if (callbackIGFX->powerOptions & DisablePSR)
+		return "off: disable-psr is set";
+	return nullptr;
+}
+
+bool IGFX::PanelDRRS::psrRequested(DeviceInfo *info) {
+	return (checkKernelArgument("-igfxpsr") || propertyOn(info->videoBuiltin, "enable-psr")) && !psrRefusal(info);
+}
 
 void IGFX::PanelDRRS::init() {
 	requiresPatchingFramebuffer = true;
@@ -78,10 +126,17 @@ void IGFX::PanelDRRS::init() {
 
 void IGFX::PanelDRRS::processKernel(KernelPatcher &, DeviceInfo *info) {
 	const auto generation = BaseDeviceInfo::get().cpuGeneration;
-	enabled = info->videoBuiltin && !info->reportedFramebufferIsConnectorLess && !callbackIGFX->disableAccel &&
+	drrs = info->videoBuiltin && !info->reportedFramebufferIsConnectorLess && !callbackIGFX->disableAccel &&
 		(generation == CPUInfo::CpuGeneration::KabyLake || generation == CPUInfo::CpuGeneration::CoffeeLake ||
 		 generation == CPUInfo::CpuGeneration::CometLake) &&
 		(checkKernelArgument("-igfxdrrs") || propertyOn(info->videoBuiltin, "enable-drrs"));
+	psr = psrRequested(info);
+	if (auto refusal = psrRefusal(info)) {
+		SYSLOG("igfx", "PSR: %s", refusal);
+		if (info->videoBuiltin)
+			info->videoBuiltin->setProperty("weg-psr-status", refusal);
+	}
+	enabled = drrs || psr;
 	if (!enabled)
 		return;
 	device = info->videoBuiltin;
@@ -93,7 +148,7 @@ void IGFX::PanelDRRS::processKernel(KernelPatcher &, DeviceInfo *info) {
 	if (!lock || !idleCall) {
 		SYSLOG("igfx", "DRRS: out of memory, off");
 		deinit();
-		enabled = false;
+		enabled = drrs = psr = false;
 	}
 }
 
@@ -117,6 +172,7 @@ void IGFX::PanelDRRS::processFramebufferKext(KernelPatcher &patcher, size_t inde
 	const auto framebuffer = callbackIGFX->getRealFramebuffer(index);
 	if (framebuffer != &kextIntelKBLFb && framebuffer != &kextIntelCFLFb) {
 		SYSLOG("igfx", "DRRS: only the KBL and CFL framebuffers are supported, off");
+		psr = false;
 		return;
 	}
 	KernelPatcher::RouteRequest requests[] {
@@ -128,9 +184,29 @@ void IGFX::PanelDRRS::processFramebufferKext(KernelPatcher &patcher, size_t inde
 	if (!patcher.routeMultiple(index, requests, address, size)) {
 		SYSLOG("igfx", "DRRS: failed to route the framebuffer, off");
 		patcher.clearError();
+		psr = false;
 		return;
 	}
 	routed = true;
+	if (psr) {
+		// What else needs the screen to be scanned out, and the clock change
+		KernelPatcher::RouteRequest more[] {
+			{"__ZN31AppleIntelFramebufferController23hwConfigureVBLInterruptEP21AppleIntelFramebufferP21AppleIntelDisplayPathbb", wrapConfigureVBL, orgConfigureVBL},
+			{"__ZN31AppleIntelFramebufferController15hwWaitForVBlankEP21AppleIntelFramebufferj", wrapWaitForVBlank, orgWaitForVBlank},
+			{"__ZN21AppleIntelFramebuffer23PerformGammaTransactionEP30IOAccelDisplayPipeTransaction2P20GammaTransactionArgs", wrapGammaTransaction, orgGammaTransaction},
+			{"__ZN21AppleIntelFramebuffer28PerformPlaneGammaTransactionEP30IOAccelDisplayPipeTransaction2b", wrapPlaneGammaTransaction, orgPlaneGammaTransaction},
+			{"__ZN31AppleIntelFramebufferController15UpdateCDClkFreqEv", wrapUpdateCDClk, orgUpdateCDClk}
+		};
+		KernelPatcher::SolveRequest solve {"__ZN31AppleIntelFramebufferController8WriteAUXEP21AppleIntelFramebufferjtPvP21AppleIntelDisplayPath", orgWriteAUX};
+		if (!patcher.routeMultiple(index, more, address, size) || !patcher.solveMultiple(index, &solve, 1, address, size)) {
+			patcher.clearError();
+			psr = false;
+			unsupported = !drrs;
+			psrStatus = "off: the framebuffer could not be patched";
+			SYSLOG("igfx", "PSR: %s", psrStatus);
+			publishPSR();
+		}
+	}
 	auto &writes = callbackIGFX->modMMIORegistersWriteSupport.prologueList;
 	writes.add(&dPipeConf);
 	writes.add(&dDataM);
@@ -144,6 +220,12 @@ void IGFX::PanelDRRS::arm(uint64_t deadline) {
 	thread_call_enter_delayed(static_cast<thread_call_t>(idleCall), deadline);
 }
 
+uint64_t IGFX::PanelDRRS::idleTime() const {
+	uint64_t time;
+	nanoseconds_to_absolutetime(psr ? PSRIdleNs : DRRSIdleNs, &time);
+	return time;
+}
+
 // Anything that changes the screen or its configuration: back to Apple's values before it goes on
 void IGFX::PanelDRRS::activity() {
 	if (!routed)
@@ -154,7 +236,7 @@ void IGFX::PanelDRRS::activity() {
 	lastActivity = mach_absolute_time();
 	restore(controller);
 	if (!armed && !unsupported)
-		arm(lastActivity + drrsIdleTime());
+		arm(lastActivity + idleTime());
 	IOSimpleLockUnlockEnableInterrupt(lock, irq);
 }
 
@@ -166,6 +248,7 @@ void IGFX::PanelDRRS::screenUpdate(void *framebuffer) {
 }
 
 void IGFX::PanelDRRS::restore(void *controller) {
+	leavePSR(controller);
 	if (!low)
 		return;
 	// Without access the display is changing its power state, and Apple programs M/N again afterwards
@@ -193,8 +276,6 @@ const char *IGFX::PanelDRRS::downclock(void *controller) {
 	const uint32_t dpll = callbackIGFX->readRegister32(controller, DPLLControl1);
 	if (data == UINT32_MAX || link == UINT32_MAX || linkN == UINT32_MAX || dpll == UINT32_MAX || !(dpll & 1))
 		return "waiting: the link registers are unreadable";
-	// DPLL_CTRL1 link rate of DPLL0 as link symbol clocks in kHz
-	static const uint32_t linkClocks[8] {540000, 270000, 162000, 324000, 216000, 432000, 0, 0};
 	// The mode in use must be the panel's preferred one, otherwise the low clock is not known to work
 	if (!drrsClockMatches(link, linkN, linkClocks[(dpll >> 1) & 7], highClock))
 		return "off: the current pixel clock is not the preferred mode of the panel";
@@ -210,20 +291,20 @@ const char *IGFX::PanelDRRS::downclock(void *controller) {
 	return "low refresh rate";
 }
 
-// AppleBacklightDisplay is the internal panel
-bool IGFX::PanelDRRS::readEDID() {
+// AppleBacklightDisplay is the internal panel. Returns its EDID, retained, or nullptr while it is not published
+OSData *IGFX::PanelDRRS::copyPanelEDID() {
 	auto matching = IOService::serviceMatching("AppleBacklightDisplay");
 	if (!matching)
-		return false;
+		return nullptr;
 	auto iterator = IOService::getMatchingServices(matching);
 	matching->release();
 	if (!iterator)
-		return false;
-	bool found = false;
+		return nullptr;
+	OSData *edid = nullptr;
 	if (auto display = OSDynamicCast(IOService, iterator->getNextObject())) {
 		auto property = display->copyProperty("IODisplayEDID");
-		if (auto data = OSDynamicCast(OSData, property)) {
-			found = true;
+		edid = OSDynamicCast(OSData, property);
+		if (edid) {
 			// IOFramebuffer <- IODisplayConnect <- AppleBacklightDisplay
 			for (auto provider = display->getProvider(); provider; provider = provider->getProvider())
 				if (provider->metaCast("IOFramebuffer")) {
@@ -231,52 +312,52 @@ bool IGFX::PanelDRRS::readEDID() {
 					break;
 				}
 			SYSLOG_COND(!panelFramebuffer, "igfx", "DRRS: the framebuffer of the panel is unknown, updates of every display count");
-			auto edid = static_cast<const uint8_t *>(data->getBytesNoCopy());
-			uint32_t high = 0, lower = 0, minRefresh = 0;
-			auto refusal = BranchDefaults::DRRSWithoutVBT ? nullptr : checkVBT(edid, data->getLength(), minRefresh);
-			if (refusal && ignoreVBT)
-				SYSLOG("igfx", "DRRS: forced, but the VBT check says %s", refusal);
-			if (refusal && !ignoreVBT) {
-				unsupported = true;
-				status = refusal;
-				SYSLOG("igfx", "DRRS: %s (-igfxdrrsforce ignores this)", status);
-			} else if (drrsFindModes(edid, data->getLength(), minRefresh, high, lower)) {
-				highClock = high;
-				lowClock = lower;
-				SYSLOG("igfx", "DRRS: the panel switches between %u and %u kHz", high, lower);
-			} else {
-				unsupported = true;
-				status = "off: the EDID lists no lower refresh rate";
-				SYSLOG("igfx", "DRRS: %s", status);
-			}
+		} else {
+			OSSafeReleaseNULL(property);
 		}
-		OSSafeReleaseNULL(property);
 	}
 	iterator->release();
-	return found;
+	return edid;
+}
+
+bool IGFX::PanelDRRS::readEDID() {
+	auto data = copyPanelEDID();
+	if (!data)
+		return false;
+	auto edid = static_cast<const uint8_t *>(data->getBytesNoCopy());
+	uint32_t high = 0, lower = 0, minRefresh = 0;
+	auto refusal = BranchDefaults::DRRSWithoutVBT ? nullptr : checkVBT(edid, data->getLength(), minRefresh);
+	if (refusal && ignoreVBT)
+		SYSLOG("igfx", "DRRS: forced, but the VBT check says %s", refusal);
+	if (refusal && !ignoreVBT) {
+		unsupported = true;
+		status = refusal;
+		SYSLOG("igfx", "DRRS: %s (-igfxdrrsforce ignores this)", status);
+	} else if (drrsFindModes(edid, data->getLength(), minRefresh, high, lower)) {
+		highClock = high;
+		lowClock = lower;
+		SYSLOG("igfx", "DRRS: the panel switches between %u and %u kHz", high, lower);
+	} else {
+		unsupported = true;
+		status = "off: the EDID lists no lower refresh rate";
+		SYSLOG("igfx", "DRRS: %s", status);
+	}
+	data->release();
+	return true;
 }
 
 // i915 switches only when the VBT declares seamless DRRS for the panel. Returns the reason if it does not
 const char *IGFX::PanelDRRS::checkVBT(const uint8_t *edid, size_t size, uint32_t &minRefresh) {
 	if (!opRegion || opRegion == UINT32_MAX)
 		return "off: the firmware provides no OpRegion with a VBT";
-	auto region = copyFirmwareMemory(opRegion, VBTLocation::OpRegionSize);
-	if (!region)
-		return "off: the OpRegion of the firmware cannot be read";
-	VBTLocation location {};
 	VBTPanelDRRS panel {};
 	auto support = VBTPanelDRRS::Invalid;
-	if (vbtLocate(region, opRegion, location)) {
-		if (location.externalSize) {
-			if (auto vbt = copyFirmwareMemory(location.external, location.externalSize)) {
-				support = vbtPanelDRRS(vbt, location.externalSize, edid, size, panel);
-				IOFree(vbt, location.externalSize);
-			}
-		}
-		if (support == VBTPanelDRRS::Invalid)
-			support = vbtPanelDRRS(region + location.offset, location.size, edid, size, panel);
-	}
-	IOFree(region, VBTLocation::OpRegionSize);
+	const bool read = readVBT(opRegion, [&](const uint8_t *vbt, size_t vbtSize) {
+		support = vbtPanelDRRS(vbt, vbtSize, edid, size, panel);
+		return support != VBTPanelDRRS::Invalid;
+	});
+	if (!read)
+		return "off: the OpRegion of the firmware cannot be read";
 	switch (support) {
 		case VBTPanelDRRS::Seamless:
 			SYSLOG("igfx", "DRRS: VBT %u declares seamless DRRS for panel %u, lowest rate %u Hz (0: no limit)",
@@ -370,9 +451,27 @@ void IGFX::PanelDRRS::measure([[maybe_unused]] void *controller) {
 #endif
 }
 
-// The only timer: armed by activity, runs once the screen has been still for a second
+// The only timer: armed by activity, runs once the screen has been still for 200 ms (PSR) or a second (DRRS)
 void IGFX::PanelDRRS::idle(thread_call_param_t param0, thread_call_param_t) {
 	auto &self = *static_cast<PanelDRRS *>(param0);
+	if (self.psr) {
+		self.idlePSR();
+		return;
+	}
+	// PSR was given up: tell the panel if it was left on, and publish why
+	if (self.sinkEnabled) {
+		auto irq = IOSimpleLockLockDisableInterrupt(self.lock);
+		if (self.preparing || self.powerChanges) {
+			self.arm(mach_absolute_time() + self.idleTime());
+			IOSimpleLockUnlockEnableInterrupt(self.lock, irq);
+			return;
+		}
+		__atomic_store_n(&self.preparing, true, __ATOMIC_RELEASE);
+		IOSimpleLockUnlockEnableInterrupt(self.lock, irq);
+		self.disableSink();
+		__atomic_store_n(&self.preparing, false, __ATOMIC_RELEASE);
+	}
+	self.publishPSR();
 	if (!self.highClock && !self.unsupported && !self.readEDID()) {
 		// The display is not published yet: the next activity tries again
 		auto irq = IOSimpleLockLockDisableInterrupt(self.lock);
@@ -384,7 +483,7 @@ void IGFX::PanelDRRS::idle(thread_call_param_t param0, thread_call_param_t) {
 	// A change after this counts as activity: it moves the deadline checked below, or restores the full rate
 	const bool allowed = !self.batteryOnly || self.unsupported || self.onBattery();
 	auto irq = IOSimpleLockLockDisableInterrupt(self.lock);
-	const uint64_t deadline = self.lastActivity + drrsIdleTime();
+	const uint64_t deadline = self.lastActivity + self.idleTime();
 	if (self.unsupported) {
 		self.armed = false;
 	} else if (mach_absolute_time() < deadline) {
@@ -404,8 +503,19 @@ void IGFX::PanelDRRS::idle(thread_call_param_t param0, thread_call_param_t) {
 	self.measure(controller);
 }
 
-void IGFX::PanelDRRS::registerWritten(void *, uint32_t, uint32_t) {
-	callbackIGFX->modPanelDRRS.activity();
+// Before Apple's write of the transcoder or its M/N values
+void IGFX::PanelDRRS::registerWritten(void *controller, uint32_t address, uint32_t value) {
+	auto &self = callbackIGFX->modPanelDRRS;
+	self.activity();
+	if (!self.psr)
+		return;
+	auto irq = IOSimpleLockLockDisableInterrupt(self.lock);
+	++self.generation;
+	self.sinkPrepared = false;
+	IOSimpleLockUnlockEnableInterrupt(self.lock, irq);
+	// Self refresh has to be over before the transcoder goes off
+	if (address == PipeConfEDP && !(value & (1U << 31)) && !self.waitPSRIdle(controller, false))
+		self.abandonPSR("off: self refresh did not end before a mode change");
 }
 
 IOReturn IGFX::PanelDRRS::wrapPerformFlip(void *framebuffer, void *transaction, unsigned long long id, void *params) {
@@ -421,7 +531,7 @@ uintptr_t IGFX::PanelDRRS::wrapSetCursorState(void *controller, void *framebuffe
 	return self.orgSetCursorState(controller, framebuffer, x, y, visible, force);
 }
 
-// Full rate before the display changes its power state, and no switch while it does
+// Full rate and no self refresh before the display changes its power state, and no switch while it does
 IOReturn IGFX::PanelDRRS::wrapSetPowerState(void *framebuffer, uint32_t state) {
 	auto &self = callbackIGFX->modPanelDRRS;
 	if (!self.routed)
@@ -429,13 +539,366 @@ IOReturn IGFX::PanelDRRS::wrapSetPowerState(void *framebuffer, uint32_t state) {
 	auto irq = IOSimpleLockLockDisableInterrupt(self.lock);
 	++self.powerChanges;
 	IOSimpleLockUnlockEnableInterrupt(self.lock, irq);
+	// The idle call does not start to talk to the panel now, but may be doing so. Bounded: it may itself be waiting
+	// for the AUX lock that our caller holds
+	for (uint32_t i = 0; i < PSRPreparingWaitMs && __atomic_load_n(&self.preparing, __ATOMIC_ACQUIRE); ++i)
+		IOSleep(1);
 	self.activity();
+	if (self.psr && !self.waitPSRIdle(callbackIGFX->defaultController(), true))
+		self.abandonPSR("off: self refresh did not end before a power state change");
+	// State 2 is on. The panel is told to stop PSR while it still has power
+	const bool panel = framebuffer == static_cast<void *>(self.auxFramebuffer);
+	if (panel && state < 2)
+		self.disableSink();
 	const IOReturn result = self.orgSetPowerState(framebuffer, state);
 	irq = IOSimpleLockLockDisableInterrupt(self.lock);
+	if (panel) {
+		self.panelOn = state >= 2;
+		// Without power the panel forgets what it was told
+		if (!self.panelOn)
+			self.sinkEnabled = false;
+	}
+	++self.generation;
+	self.sinkPrepared = false;
 	--self.powerChanges;
 	IOSimpleLockUnlockEnableInterrupt(self.lock, irq);
 	self.activity();
 	return result;
+}
+
+// MARK: Panel self refresh
+
+void IGFX::PanelDRRS::setAUX(AppleIntelFramebufferController *controller, IORegistryEntry *framebuffer, void *displayPath, AUXFunction read) {
+	if (!psr)
+		return;
+	auxController = controller;
+	auxFramebuffer = framebuffer;
+	auxPath = displayPath;
+	orgReadAUX = read;
+	__atomic_store_n(&auxReady, 1U, __ATOMIC_RELEASE);
+}
+
+bool IGFX::PanelDRRS::readDPCD(uint32_t address, void *buffer, uint16_t length) {
+	return orgReadAUX(auxController, auxFramebuffer, address, length, buffer, auxPath) == kIOReturnSuccess;
+}
+
+bool IGFX::PanelDRRS::writeDPCD(uint32_t address, uint8_t value) {
+	return orgWriteAUX(auxController, auxFramebuffer, address, 1, &value, auxPath) == kIOReturnSuccess;
+}
+
+void IGFX::PanelDRRS::leavePSR(void *controller) {
+	if (!inPSR)
+		return;
+	const auto epoch = callbackIGFX->token();
+	// Without access the next activity tries again
+	if (!controller || !callbackIGFX->beginAccess(controller, epoch))
+		return;
+	const uint32_t control = callbackIGFX->readRegister32(controller, SrdCtlEDP);
+	if (control != UINT32_MAX) {
+		// Whether the hardware really was in self refresh, for the properties
+		srdStatus = callbackIGFX->readRegister32(controller, SrdStatusEDP);
+		srdPerfCount = callbackIGFX->readRegister32(controller, SrdPerfCountEDP);
+		if (control & PSRControlEnable)
+			callbackIGFX->writeRegister32(controller, SrdCtlEDP, control & ~PSRControlEnable);
+		inPSR = false;
+	}
+	callbackIGFX->endAccess();
+}
+
+void IGFX::PanelDRRS::exitPSR() {
+	if (!routed || !psr)
+		return;
+	auto controller = callbackIGFX->defaultController();
+	auto irq = IOSimpleLockLockDisableInterrupt(lock);
+	if (inPSR) {
+		lastActivity = mach_absolute_time();
+		leavePSR(controller);
+		if (!armed && !unsupported)
+			arm(lastActivity + idleTime());
+	}
+	IOSimpleLockUnlockEnableInterrupt(lock, irq);
+}
+
+// SRD_STATUS reports idle once the hardware has left self refresh
+bool IGFX::PanelDRRS::waitPSRIdle(void *controller, bool canSleep) {
+	if (!controller)
+		return true;
+	for (uint32_t i = 0; i < PSRExitWaitMs; ++i) {
+		const uint32_t value = callbackIGFX->readRegister32(controller, SrdStatusEDP);
+		// No access: the display is off
+		if (value == UINT32_MAX || !(value & PSRStatusState))
+			return true;
+		if (canSleep)
+			IOSleep(1);
+		else
+			IODelay(1000);
+	}
+	return false;
+}
+
+// DRRS takes over if it was asked for as well
+void IGFX::PanelDRRS::abandonPSR(const char *reason) {
+	auto controller = callbackIGFX->defaultController();
+	bool was = false;
+	auto irq = IOSimpleLockLockDisableInterrupt(lock);
+	if (psr) {
+		was = true;
+		lastActivity = mach_absolute_time();
+		leavePSR(controller);
+		psr = false;
+		psrStatus = reason;
+		unsupported = !drrs;
+		// The idle call publishes the reason and tells the panel
+		arm(lastActivity + idleTime());
+	}
+	IOSimpleLockUnlockEnableInterrupt(lock, irq);
+	SYSLOG_COND(was, "igfx", "PSR: %s", reason);
+}
+
+const char *IGFX::PanelDRRS::auxFailed() {
+	if (++auxFailures < 3)
+		return "waiting: the panel did not answer over AUX";
+	abandonPSR("off: the panel does not answer over AUX");
+	return psrStatus;
+}
+
+// Once: whether the panel can do PSR, and with which timings
+const char *IGFX::PanelDRRS::checkPanel() {
+	uint8_t caps[3] {}, support[2] {}, edpCaps = 0, latency = 8, oui[3] {};
+	if (!readDPCD(0x000, caps, sizeof(caps)) || !readDPCD(0x070, support, sizeof(support)) ||
+		!readDPCD(0x701, &edpCaps, 1) || !readDPCD(0x400, oui, sizeof(oui)))
+		return auxFailed();
+	auxFailures = 0;
+	if (!readDPCD(DPCDSyncLatency, &latency, 1))
+		latency = 8;
+	const PSRPanel panel {support[0], support[1], caps[2], edpCaps, latency, {oui[0], oui[1], oui[2]}};
+	if (auto problem = psrPanelProblem(panel)) {
+		abandonPSR(problem);
+		return problem;
+	}
+
+	// The VBT gives the timings only: PSR was asked for, so its switch does not matter, as with i915 enable_psr=1
+	auto edid = copyPanelEDID();
+	if (!edid)
+		return "waiting: the display of the panel is not published yet";
+	VBTPanelPSR vbt {};
+	auto found = VBTPanelPSR::Invalid;
+	readVBT(opRegion, [&](const uint8_t *data, size_t size) {
+		found = vbtPanelPSR(data, size, static_cast<const uint8_t *>(edid->getBytesNoCopy()), edid->getLength(), vbt);
+		return found != VBTPanelPSR::Invalid;
+	});
+	edid->release();
+	if (found == VBTPanelPSR::Found) {
+		SYSLOG_COND(!vbt.enabled, "igfx", "PSR: the VBT has PSR switched off, on because it was asked for");
+		linkStandby = vbt.fullLink;
+		tp1Us = vbt.tp1Us;
+		tp23Us = vbt.tp23Us;
+	} else {
+		SYSLOG("igfx", "PSR: no PSR settings in the VBT, using the longest wake up times");
+		vbt.idleFrames = 0;
+		linkStandby = false;
+		tp1Us = tp23Us = 2500;
+	}
+	idleFrames = psrIdleFrames(vbt.idleFrames, latency);
+	setupUs = psrSetupTimeUs(support[1]);
+	// DPCD 1.2 and later: training pattern 3, as i915 drm_dp_tps3_supported()
+	sinkTPS3 = caps[0] >= 0x12 && (caps[2] & 0x40);
+	panelChecked = true;
+	SYSLOG("igfx", "PSR: panel DPCD 0x70 = 0x%02x, caps 0x%02x; %u idle frames, TP1 %u us, TP2/3 %u us, link %s",
+		support[0], support[1], idleFrames, tp1Us, tp23Us, linkStandby ? "on" : "off");
+	return nullptr;
+}
+
+// Before each entry: what the panel and the hardware have to report about the last one
+const char *IGFX::PanelDRRS::checkSink(void *controller) {
+	uint8_t error = 0, state = 0;
+	if (!readDPCD(DPCDPSRErrorStatus, &error, 1) || !readDPCD(DPCDPSRSinkStatus, &state, 1))
+		return auxFailed();
+	auxFailures = 0;
+	if (psrSinkError(error, state)) {
+		SYSLOG("igfx", "PSR: DPCD 0x2006 = 0x%02x, 0x2008 = 0x%02x", error, state);
+		writeDPCD(DPCDPSRErrorStatus, error);
+		abandonPSR("off: the panel reported a PSR error");
+		return psrStatus;
+	}
+	const uint32_t status = callbackIGFX->readRegister32(controller, SrdStatusEDP);
+	// bit 15: the hardware could not reach the panel over AUX
+	if (status != UINT32_MAX && (status & (1U << 15))) {
+		abandonPSR("off: the hardware reported an AUX error");
+		return psrStatus;
+	}
+	return nullptr;
+}
+
+// Tell the panel, again after every change of the display
+const char *IGFX::PanelDRRS::prepareSink() {
+	if (sinkPrepared)
+		return nullptr;
+	// Also on a partial failure: switched off again with the next power down
+	sinkEnabled = true;
+	if (!writeDPCD(0x170, psrSinkConfig(linkStandby)) || !writeDPCD(0x600, 1))
+		return auxFailed();
+	// Errors from before this
+	writeDPCD(DPCDPSRErrorStatus, 7);
+	sinkPrepared = true;
+	return nullptr;
+}
+
+void IGFX::PanelDRRS::disableSink() {
+	if (!sinkEnabled)
+		return;
+	if (!writeDPCD(0x170, 0))
+		SYSLOG("igfx", "PSR: failed to switch PSR off in the panel");
+	sinkEnabled = sinkPrepared = false;
+}
+
+const char *IGFX::PanelDRRS::enterPSR(void *controller) {
+	const auto epoch = callbackIGFX->token();
+	if (!callbackIGFX->beginAccess(controller, epoch))
+		return "waiting: the display is changing its power state";
+	auto read = [controller](uint32_t address) {
+		return callbackIGFX->readRegister32(controller, address);
+	};
+	auto start = [&]() -> const char * {
+		const uint32_t conf = read(PipeConfEDP);
+		// bit 31 enable, bits 22:21 interlace
+		if (conf == UINT32_MAX || !(conf & (1U << 31)) || (conf & (3U << 21)))
+			return "waiting: the eDP transcoder is off or interlaced";
+		// bits 1:0: DC5 and DC6 are left out of this, the display could lose its frames
+		const uint32_t states = read(DCStateEnable);
+		if (states == UINT32_MAX || (states & 3))
+			return "waiting: DC5 or DC6 is enabled";
+		const uint32_t status = read(SrdStatusEDP);
+		if (status == UINT32_MAX || (status & PSRStatusState))
+			return "waiting: the last self refresh has not ended";
+		const uint32_t link = read(LinkM1), linkN = read(LinkN1), dpll = read(DPLLControl1),
+			hTotal = read(HTotalEDP), vTotal = read(VTotalEDP);
+		if (link == UINT32_MAX || linkN == UINT32_MAX || dpll == UINT32_MAX || !(dpll & 1) ||
+			hTotal == UINT32_MAX || vTotal == UINT32_MAX)
+			return "waiting: the link registers are unreadable";
+		const uint32_t linkClock = linkClocks[(dpll >> 1) & 7];
+		if (!psrSetupTimeFits(setupUs, psrPixelClock(link, linkN, linkClock), hTotal, vTotal))
+			return "waiting: the setup time of the panel does not fit into the vertical blank";
+
+		// The VSC packet tells the panel of self refresh. Filled while it is off, as i915 does
+		const uint32_t dip = read(VideoDipCtlEDP), control = read(SrdCtlEDP);
+		if (dip == UINT32_MAX || control == UINT32_MAX)
+			return "waiting: the registers are unreadable";
+		callbackIGFX->writeRegister32(controller, VideoDipCtlEDP, dip & ~PSRDipEnableVSC);
+		callbackIGFX->writeRegister32(controller, VideoDipVscEDP, PSRVscHeader);
+		for (uint32_t i = 1; i < 9; ++i)
+			callbackIGFX->writeRegister32(controller, VideoDipVscEDP + i * 4, 0);
+		callbackIGFX->writeRegister32(controller, VideoDipCtlEDP, dip | PSRDipEnableVSC);
+		callbackIGFX->writeRegister32(controller, SrdDebugEDP, PSRDebugMask);
+		callbackIGFX->writeRegister32(controller, SrdCtlEDP,
+			psrControl(control, idleFrames, linkStandby, tp1Us, tp23Us, sinkTPS3));
+		inPSR = true;
+		++psrEntries;
+		return "on: self refresh while the screen is still";
+	};
+	const char *result = start();
+	callbackIGFX->endAccess();
+	return result;
+}
+
+void IGFX::PanelDRRS::publishPSR() {
+	if (!device || !psrStatus)
+		return;
+	// Also in release builds: testers of other panels run those
+	device->setProperty("weg-psr-status", psrStatus);
+	device->setProperty("weg-psr-entries", psrEntries, 32);
+	device->setProperty("weg-psr-srd-status", srdStatus, 32);
+	device->setProperty("weg-psr-perf-count", srdPerfCount, 32);
+}
+
+// The AUX channel cannot be used under the lock: talk to the panel first, then enter if nothing has changed
+void IGFX::PanelDRRS::idlePSR() {
+	auto controller = callbackIGFX->defaultController();
+	auto irq = IOSimpleLockLockDisableInterrupt(lock);
+	const uint64_t deadline = lastActivity + idleTime();
+	if (mach_absolute_time() < deadline) {
+		arm(deadline);
+		IOSimpleLockUnlockEnableInterrupt(lock, irq);
+		return;
+	}
+	armed = false;
+	const bool ready = controller && __atomic_load_n(&auxReady, __ATOMIC_ACQUIRE);
+	// An AUX transfer powers the display up again: leave a panel alone which is off, e.g. with the lid closed
+	const uint32_t conf = ready ? callbackIGFX->readRegister32(controller, PipeConfEDP) : 0;
+	const bool scanning = conf != UINT32_MAX && (conf & (1U << 31));
+	if (!ready || !scanning || !panelOn || powerChanges || preparing || inPSR) {
+		if (!ready)
+			psrStatus = "waiting: the AUX channel of the panel is not known yet";
+		else if (!scanning)
+			psrStatus = "waiting: the eDP transcoder is off or interlaced";
+		IOSimpleLockUnlockEnableInterrupt(lock, irq);
+		publishPSR();
+		return;
+	}
+	__atomic_store_n(&preparing, true, __ATOMIC_RELEASE);
+	const uint32_t before = generation;
+	IOSimpleLockUnlockEnableInterrupt(lock, irq);
+
+	const char *reason = panelChecked ? checkSink(controller) : checkPanel();
+	if (!reason && psr)
+		reason = prepareSink();
+
+	irq = IOSimpleLockLockDisableInterrupt(lock);
+	__atomic_store_n(&preparing, false, __ATOMIC_RELEASE);
+	if (!reason && psr) {
+		if (before != generation || powerChanges || mach_absolute_time() < lastActivity + idleTime()) {
+			reason = "waiting: the screen changed";
+			if (!armed)
+				arm(lastActivity + idleTime());
+		} else {
+			reason = enterPSR(controller);
+		}
+	}
+	// A permanent reason was set by abandonPSR()
+	if (reason && psr)
+		psrStatus = reason;
+	IOSimpleLockUnlockEnableInterrupt(lock, irq);
+	publishPSR();
+}
+
+// Apple needs the screen to be scanned out, or is about to change it
+
+uintptr_t IGFX::PanelDRRS::wrapConfigureVBL(void *controller, void *framebuffer, void *displayPath, bool enable, bool locked) {
+	auto &self = callbackIGFX->modPanelDRRS;
+	if (self.psr && enable)
+		self.screenUpdate(framebuffer);
+	return self.orgConfigureVBL(controller, framebuffer, displayPath, enable, locked);
+}
+
+uintptr_t IGFX::PanelDRRS::wrapWaitForVBlank(void *controller, void *framebuffer, uint32_t count) {
+	auto &self = callbackIGFX->modPanelDRRS;
+	if (self.psr)
+		self.screenUpdate(framebuffer);
+	return self.orgWaitForVBlank(controller, framebuffer, count);
+}
+
+uintptr_t IGFX::PanelDRRS::wrapGammaTransaction(void *framebuffer, void *pipe, void *arguments) {
+	auto &self = callbackIGFX->modPanelDRRS;
+	if (self.psr)
+		self.screenUpdate(framebuffer);
+	return self.orgGammaTransaction(framebuffer, pipe, arguments);
+}
+
+uintptr_t IGFX::PanelDRRS::wrapPlaneGammaTransaction(void *framebuffer, void *pipe, bool flag) {
+	auto &self = callbackIGFX->modPanelDRRS;
+	if (self.psr)
+		self.screenUpdate(framebuffer);
+	return self.orgPlaneGammaTransaction(framebuffer, pipe, flag);
+}
+
+uintptr_t IGFX::PanelDRRS::wrapUpdateCDClk(void *controller) {
+	auto &self = callbackIGFX->modPanelDRRS;
+	if (self.psr) {
+		self.activity();
+		if (!self.waitPSRIdle(controller, true))
+			self.abandonPSR("off: self refresh did not end before a clock change");
+	}
+	return self.orgUpdateCDClk(controller);
 }
 
 // MARK: - 6 bpc panel dithering

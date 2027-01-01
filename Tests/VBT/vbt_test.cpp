@@ -30,6 +30,10 @@ struct Panel {
 	bool pointers {true};
 	uint8_t minRefresh[16] {};
 	uint8_t ids[16][10] {};
+	bool psrEnabled {false};
+	uint32_t psrEnabledPanels {0};
+	size_t psrSize {16 * 6 + 4};  // 0: no PSR block
+	uint8_t psr[16 * 6 + 4] {};
 
 	Bytes build() const {
 		Bytes data(22);
@@ -55,12 +59,19 @@ struct Panel {
 		add(40, options);
 		if (version < 228) {
 			Bytes features(19);
-			put(features, 17, enabled ? 1U << 5 : 0xFFFFU & ~(1U << 5), 2);
+			uint32_t bits = enabled ? 1U << 5 : 0xFFFFU & ~(1U << 5);
+			bits = psrEnabled ? bits | 1U << 9 : bits & ~(1U << 9);
+			put(features, 17, bits, 2);
 			add(12, features);
 		} else {
 			Bytes power(60);
+			put(power, 24, psrEnabledPanels, 2);
 			put(power, 26, enabledPanels, 2);
 			add(44, power);
+		}
+		if (psrSize) {
+			Bytes block(psr, psr + psrSize);
+			add(9, block);
 		}
 		if (pointers) {
 			Bytes table(148);
@@ -171,6 +182,57 @@ int main() {
 		if (round % 2)
 			broken[48 + 22 + 305 + 3 + 3] = 0xFF;
 		check(broken, edid);
+	}
+
+	// PSR: the entry of the panel in use
+	VBTPanelPSR psr {};
+	auto checkPSR = [&](const Bytes &vbt) { return vbtPanelPSR(vbt.data(), vbt.size(), nullptr, 0, psr); };
+	Panel s;
+	s.type = 2;
+	uint8_t *entry = s.psr + 2 * 6;
+	entry[0] = 1;
+	entry[1] = 0x70 | 9;   // lines to wait and 9 idle frames
+	entry[2] = 1;          // TP1: 100 us
+	entry[4] = 3;          // TP2/TP3: 0 us
+	CHECK(checkPSR(s.build()) == VBTPanelPSR::Found);
+	CHECK(psr.version == 221 && psr.panel == 2 && psr.fullLink && psr.idleFrames == 9);
+	CHECK(psr.tp1Us == 100 && psr.tp23Us == 0 && !psr.enabled);
+	s.psrEnabled = true;
+	entry[0] = 2;          // only "AUX wake up required"
+	entry[2] = 0;
+	entry[4] = 7;          // an unknown code is the slowest one
+	CHECK(checkPSR(s.build()) == VBTPanelPSR::Found && psr.enabled && !psr.fullLink);
+	CHECK(psr.tp1Us == 500 && psr.tp23Us == 2500);
+	// Before version 205 the fields are times in units of 100 us
+	s.version = 204;
+	entry[2] = 5;
+	CHECK(checkPSR(s.build()) == VBTPanelPSR::Found && psr.tp1Us == 500 && psr.tp23Us == 700);
+	// A table which ends before the panel, and none at all
+	s.psrSize = 3 * 6 - 1;
+	CHECK(checkPSR(s.build()) == VBTPanelPSR::NoTable && psr.enabled);
+	s.psrSize = 0;
+	CHECK(checkPSR(s.build()) == VBTPanelPSR::NoTable);
+	// Enable bit per panel since version 228
+	Panel m;
+	m.version = 228;
+	m.type = 4;
+	CHECK(checkPSR(m.build()) == VBTPanelPSR::Found && !psr.enabled);
+	m.psrEnabledPanels = 1U << 4;
+	CHECK(checkPSR(m.build()) == VBTPanelPSR::Found && psr.enabled);
+	m.type = 0xFF;
+	CHECK(checkPSR(m.build()) == VBTPanelPSR::UnknownPanel);
+
+	// A damaged PSR table is not read out of bounds either
+	const Bytes full = s.build(), fullNew = m.build();
+	for (size_t size = 0; size < full.size(); ++size)
+		CHECK(checkPSR(Bytes(full.begin(), full.begin() + static_cast<ptrdiff_t>(size))) == VBTPanelPSR::Invalid);
+	s.psrSize = 100;
+	const Bytes tabled = s.build();
+	for (unsigned round = 0; round < 100000; ++round) {
+		Bytes broken = round % 2 ? tabled : fullNew;
+		for (unsigned i = 0; i < 1 + round % 8; ++i)
+			broken[24 + static_cast<size_t>(std::rand()) % (broken.size() - 24)] = static_cast<uint8_t>(std::rand());
+		checkPSR(broken);
 	}
 
 	// OpRegion
