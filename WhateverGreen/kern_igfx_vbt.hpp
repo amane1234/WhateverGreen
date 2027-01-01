@@ -258,6 +258,7 @@ struct VBTPanelPSR {
 	uint32_t version, panel;
 	// Unchanged frames before self refresh, and the training times of the wake up in microseconds
 	uint32_t idleFrames, tp1Us, tp23Us;
+	uint32_t psr2Tp23Us; // TP2 training time of the wake up from PSR2
 	bool fullLink; // the main link stays on in self refresh
 	bool enabled;  // the switch of the platform for PSR
 };
@@ -294,10 +295,10 @@ static inline VBTPanelPSR::Support vbtPanelPSR(const uint8_t *vbt, size_t size, 
 	const uint8_t *table = vbtFindBlock(bdb, bdbSize, 9, blockSize);
 	if (!table || blockSize < (panel + 1) * 6)
 		return VBTPanelPSR::NoTable;
-	table += panel * 6;
-	result.fullLink = table[0] & 1;
-	result.idleFrames = table[1] & 0xF;
-	const uint32_t tp1 = vbtRead16(table + 2), tp23 = vbtRead16(table + 4);
+	const uint8_t *entry = table + panel * 6;
+	result.fullLink = entry[0] & 1;
+	result.idleFrames = entry[1] & 0xF;
+	const uint32_t tp1 = vbtRead16(entry + 2), tp23 = vbtRead16(entry + 4);
 	// Since version 205 the field is a code, before it a time in units of 100 us
 	auto time = [&](uint32_t value) -> uint32_t {
 		if (result.version < 205)
@@ -306,6 +307,12 @@ static inline VBTPanelPSR::Support vbtPanelPSR(const uint8_t *vbt, size_t size, 
 	};
 	result.tp1Us = time(tp1);
 	result.tp23Us = time(tp23);
+	// Since version 226 PSR2 has its own time, a code of 2 bits per panel after the 16 entries
+	result.psr2Tp23Us = result.tp23Us;
+	if (result.version >= 226 && blockSize >= 16 * 6 + 4) {
+		const uint32_t code = (vbtRead32(table + 16 * 6) >> (panel * 2)) & 3;
+		result.psr2Tp23Us = code == 0 ? 500 : code == 1 ? 100 : code == 3 ? 50 : 2500;
+	}
 	return VBTPanelPSR::Found;
 }
 

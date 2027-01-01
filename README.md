@@ -15,7 +15,7 @@ Intel 내장 GPU의 **FBC(Frame Buffer Compression)** 와 **동적 FBC(Dynamic F
 - Debug/Release 빌드를 했습니다.
 - Kaby/Comet Lake 노트북(Debug 빌드)에서 파워 게이팅이 켜지는 것과 프레임버퍼가 SAGV를 직접 제어하는 것을 확인했습니다.
 - PSR/eDP 보고는 PSR을 지원하지 않는 eDP 1.2 패널의 노트북에서 확인했습니다.
-- PSR 켜기(`-igfxpsr`)는 PSR을 지원하는 패널이 없어 **한 번도 동작시켜 보지 못했습니다**. Linux i915 소스를 보고 만들었고, 빌드와 계산 부분의 호스트 테스트만 했습니다.
+- PSR 켜기(`-igfxpsr`, `-igfxpsr2`)는 PSR을 지원하는 패널이 없어 **한 번도 동작시켜 보지 못했습니다**. Linux i915 소스를 보고 만들었고, 빌드와 계산 부분의 호스트 테스트만 했습니다.
 - Comet Lake-U MacBookPro16,3에서 DC5/DC6 진입 횟수를 확인했습니다.
 - DRRS는 MacBookPro16,3(60/48Hz 패널, Debug 빌드)에서 유휴 시 48Hz, 화면 갱신 시 60Hz, S3 복귀 뒤 재개를 확인했습니다. 해상도 변경과 장시간 사용은 확인하지 않았습니다.
 - IPC, RC6 타이머, 링 클럭 표, RPS 기본값, TLB 몫, 효율 클럭은 Linux i915 소스를 보고 만든 것이고, 실제 Mac에서 확인하지 않았습니다.
@@ -59,6 +59,7 @@ device property는 IGPU 디바이스에 넣습니다. 켜고 끄는 항목(`enab
 | `-igfxpmlifecycle` | `enable-pm-lifecycle` | 전원 상태 추적과 FBC 검증. CFL 프레임버퍼 드라이버가 15.8.2 (24H232), 13.7.7 (22H722), 14.8.10 (23J643), 26.7.5 (25G450) 빌드와 정확히 같을 때만 동작. 15.8.2 외의 세 버전은 **부팅해 보지 않았습니다** |
 | `-igfxdrrs` | `enable-drrs` | 내장 패널이 1초 동안 그대로면 EDID의 낮은 주사율(예: 60→48Hz)로 낮춤. 꺼져 있음([확인 범위](#확인-범위)). macOS 14.8.10 (23J643)에서는 드라이버에 인라인된 쓰기를 훅으로 되돌려 동작하게 했으며 **부팅해 보지 않았습니다** |
 | `-igfxpsr` | `enable-psr` | PSR1을 지원하는 내장 eDP 패널에서 화면이 0.2초 동안 그대로면 패널이 스스로 화면을 유지하게 함. 꺼져 있음. **실기에서 확인하지 않음** ([PSR 켜기](#psr-켜기--igfxpsr)) |
+| `-igfxpsr2` | `enable-psr2` | PSR2를 지원하는 패널에서는 PSR2(화면이 바뀌면 바뀐 줄만 보냄), 아니면 PSR1. 꺼져 있음. **실기에서 확인하지 않음** ([PSR2](#psr2--igfxpsr2)) |
 | `-igfxdrrsbat` | `drrs-battery-only` | `-igfxdrrs`를 배터리에서만 사용. **실기에서 확인하지 않음** |
 | `-igfxdither6` | `enable-dither-6bpc` | EDID상 색당 6비트인 내장 패널에서 디더링 목표를 8비트 대신 6비트로 함 (Linux i915처럼, Kaby/Coffee/Comet Lake). 실제 Mac에서 확인하지 않음. macOS 14.8.10 (23J643)에서는 드라이버에 인라인된 쓰기를 훅으로 되돌려 동작하게 했으며 **부팅해 보지 않았습니다** |
 | `igfxcdclk=540`, `450`, `337` | `cdclk-freq` (숫자, MHz) | 디스플레이 클럭(CDCLK)을 동적 CDCLK 대신 이 값으로 고정 (Kaby/Coffee/Comet Lake). 화면이 한 번 꺼졌다 켜진 뒤부터 적용. 클럭이 감당하지 못하는 해상도는 목록에서 빠짐. `337`은 Comet Lake 노트북 한 대의 내장 화면(1920x1080, HiDPI 1280x720)에서만 확인. `Manual/IntelPowerExperiments.md`의 Display clock 항목 참고 |
@@ -95,7 +96,7 @@ device property는 IGPU 디바이스에 넣습니다. 켜고 끄는 항목(`enab
 
 `igfxpwr` 숫자 property(비트마스크)도 계속 쓸 수 있고, 위의 이름 property와 합쳐집니다. 이름 property는 값이 0이 아니면 켜지고 0이면 꺼집니다. `disable-psr`, `disable-dc-states`, `disable-forced-complete-modeset`은 PSR, DC 상태, 강제 complete modeset을 끄는 옵션이고, FBC, 파워 게이팅, SAGV와 두 workaround 비트를 끄는 것은 `disable-fbc`, `disable-power-gating`, `disable-sagv`, `disable-chicken-dcpr-workaround`, `disable-rc6-entry-latency-workaround`입니다. 이 브랜치에서 새로 추가한 property는 `igfxpwr` 비트별 이름, `enable-dynamic-fbc`, `enable-fbc-timer-guard`, `enable-pm-lifecycle`, `igfxfbc`, `igfxpwr`이고, 나머지는 experimental README의 기존 이름입니다.
 
-DC 상태와 RC6는 이 브랜치에서 켤 수 없고 Apple 드라이버가 요청한 것을 낮추거나 보고만 하므로 기본값에 포함되지 않습니다. PSR은 `-igfxpsr`로 켤 수 있지만 실기에서 확인하지 않아 기본값에 넣지 않았습니다.
+DC 상태와 RC6는 이 브랜치에서 켤 수 없고 Apple 드라이버가 요청한 것을 낮추거나 보고만 하므로 기본값에 포함되지 않습니다. PSR은 `-igfxpsr`, `-igfxpsr2`로 켤 수 있지만 실기에서 확인하지 않아 기본값에 넣지 않았습니다.
 
 ## boot-arg
 
@@ -135,7 +136,7 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/amane1234/WhateverGreen/
 
 | boot-arg | 동작 |
 | --- | --- |
-| `igfxpwr=512` | PSR 보고: Apple 프레임버퍼가 PSR1/PSR2 enable 비트를 쓰는지 시스템 로그에 남깁니다. 아무것도 바꾸지 않습니다. 쓰지 않는다면 Apple 드라이버가 이 패널의 PSR을 켜지 않는다는 뜻입니다. 패널이 지원하면 [`-igfxpsr`](#psr-켜기--igfxpsr)로 켜 볼 수 있습니다. |
+| `igfxpwr=512` | PSR 보고: Apple 프레임버퍼가 PSR1/PSR2 enable 비트를 쓰는지 시스템 로그에 남깁니다. 아무것도 바꾸지 않습니다. 쓰지 않는다면 Apple 드라이버가 이 패널의 PSR을 켜지 않는다는 뜻입니다. 패널이 지원하면 [`-igfxpsr`](#psr-켜기--igfxpsr)이나 [`-igfxpsr2`](#psr2--igfxpsr2)로 켜 볼 수 있습니다. |
 | `igfxpwr=8192` | **기본으로 켜져 있습니다.** SAGV(시스템 에이전트 전압/주파수 조절)를 Linux i915처럼 pcode 메일박스로 켭니다. 활성 파이프가 1개 이하이고 인터레이스가 아닐 때 켜고, 그렇지 않으면 끕니다. Linux처럼 워터마크 검사도 합니다. Apple 드라이버가 켠 워터마크 레벨 중 모든 플레인이 공통으로 켠 가장 높은 레벨의 메모리 지연(pcode)이 30 µs 이상일 때만 켜고, 아니거나 읽을 수 없으면 켜지 않습니다. Apple의 워터마크는 i915의 것과 다르므로 화면 언더런이나 깜빡임이 생길 수 있습니다. `-igfxnosagv`로 끌 수 있습니다. 프레임버퍼가 파이프를 켜기 직전에 SAGV를 먼저 끄고, 1초 뒤부터 조건이 맞으면 다시 켭니다. 잠자기에서 깨어나면 다시 설정합니다. 프레임버퍼가 SAGV 제어를 직접 쓰거나 pcode에 SAGV 명령이 없으면 손대지 않습니다. 로그는 `SAGV:`로 시작합니다. |
 | `igfxpwr=1024` | **기본으로 켜져 있습니다**(`-igfxnopg`로 끔). Apple 드라이버가 RC6를 켠 경우에 한해 render/media 파워 게이팅(`GEN9_PG_ENABLE` 0xA210, 유휴 히스테리시스 250)을 켭니다. Linux i915처럼 GT 등급과 무관하게 적용합니다. Apple GuC 사용 시에는 동작하지 않습니다. 결과는 시스템 로그(`igfx_pm`)의 `power gating:` 줄에 남습니다. |
 
@@ -146,9 +147,10 @@ PSR(Panel Self Refresh)은 화면이 그대로인 동안 패널이 자기 메모
 **PSR을 지원하는 패널로 동작시켜 본 적이 없습니다. 화면이 멈추거나 깜빡이거나 검게 될 수 있으니, 이 옵션이 없는 EFI를 USB에 두고 처음에는 시험용 USB EFI에서만 켜세요.**
 
 - 대상: Kaby/Coffee/Comet Lake, KBL·CFL 프레임버퍼, 내장 eDP 패널. Mac 펌웨어에서는 켜지 않습니다.
-- PSR1만 씁니다. PSR2 패널도 PSR1로 동작시킵니다.
+- `-igfxpsr`은 PSR1만 씁니다. PSR2 패널도 PSR1로 동작시킵니다. PSR2는 [별도 옵션](#psr2--igfxpsr2)입니다.
 - 화면 전환, 커서 이동, 밝기(DPST) 조정, 감마 변경이 0.2초 동안 없으면 들어가고, 하나라도 있으면 나옵니다.
 - DC5/DC6가 켜져 있는 동안에는 들어가지 않습니다.
+- Apple 드라이버가 패널의 AUX 채널을 읽기 전에 나옵니다.
 - `-igfxdrrs`와 함께 주면 PSR만 쓰고, 패널이 PSR을 지원하지 않거나 PSR 오류가 나면 DRRS를 씁니다.
 - 패널 오류, AUX 실패, self refresh가 제때 끝나지 않는 일이 생기면 다음 부팅까지 끕니다.
 - `igfxpwr=16`(`disable-psr`)이 있으면 켜지 않습니다.
@@ -163,6 +165,25 @@ PSR(Panel Self Refresh)은 화면이 그대로인 동안 패널이 자기 메모
 3. 화면이 늦게 갱신되거나 멈추거나 깜빡이면 `-igfxpsr`을 뺍니다. 잠자기/깨우기, 덮개 닫기, 외부 모니터 연결도 확인하세요.
 
 결과(패널, macOS 버전, 위 `ioreg` 출력)를 알려 주시면 도움이 됩니다.
+
+#### PSR2 (`-igfxpsr2`)
+
+PSR1은 화면이 바뀌면 빠져나오지만, PSR2는 켜 둔 채 하드웨어가 바뀐 줄만 패널에 보냅니다. `-igfxpsr2`(또는 IGPU 프로퍼티 `enable-psr2`)만 주면 되고, 기본은 꺼짐입니다.
+
+**PSR2 패널에서 한 번도 실행해 보지 않았습니다.** 화면 일부가 늦게 바뀌거나 남아 있거나 깜빡일 수 있고, GPU를 거치지 않고 화면 메모리에 직접 그리는 내용(패닉 화면 등)은 보이지 않을 수 있습니다. 처음에는 시험용 USB EFI에서만 켜세요. 문제가 있으면 `-igfxpsr2`를 빼고 `-igfxpsr`(PSR1)로 비교하세요.
+
+- PSR2를 쓰는 조건(하나라도 아니면 PSR1): 패널이 Y 좌표와 ALPM이 있는 PSR2를 지원, 3640x2304 이하, 채널당 8비트 이하, 파이프 A, 패널의 갱신 단위와 화면의 blanking이 맞음.
+- 페이지 플립과 커서 이동에는 나오지 않습니다. Apple 드라이버가 VBL 인터럽트를 켜 둔 동안에는 하드웨어가 PSR2를 멈추므로, 실제로 얼마나 켜져 있는지는 알 수 없습니다.
+- vblank 대기, 감마, 밝기(DPST), 디스플레이 클럭, 해상도, 전원 상태 변경, DC5/DC6 켜기, AUX 읽기 전에는 나오고, 0.2초 동안 화면이 그대로면 다시 들어갑니다.
+- 60초마다 잠깐 나와 패널의 오류를 확인합니다. 그 뒤에는 화면이 0.2초 동안 그대로일 때 다시 들어갑니다.
+- 패널 오류, ALPM 잠금 오류, AUX 실패, 제때 끝나지 않는 self refresh가 있으면 PSR1로도 돌아가지 않고 다음 부팅까지 끕니다.
+
+`ioreg -l -x | grep weg-psr`의 값(위의 것에 더해):
+
+- `weg-psr-status`: `on: PSR1`인지 `on: PSR2`인지 나옵니다.
+- `weg-psr2-status`: PSR2를 쓰지 않는 이유, 또는 마지막으로 나올 때의 `PSR2_STATUS`입니다. 상위 4비트가 0이 아니면 하드웨어가 PSR2 상태였습니다.
+- `weg-psr2-su`: `PSR2_SU_STATUS`(부분 갱신한 단위 수)입니다.
+- `weg-psr2-event`: 하드웨어가 self refresh에서 나온 이유(`PSR_EVENT`)입니다.
 
 ### 추가된 Linux 기본값
 

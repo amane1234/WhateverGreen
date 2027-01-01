@@ -228,6 +228,10 @@ IOReturn IGFX::DPCDMaxLinkRateFix::wrapReadAUX(const AUXContext &context, uint32
 	// Phase 2: https://www.firewolf.science/2018/11/coffee-lake-intel-uhd-graphics-630-on-macos-mojave-a-nearly-ultimate-solution-to-the-kernel-panic-due-to-division-by-zero-in-the-framebuffer-driver/
 	// Phase 3: https://www.firewolf.science/2020/10/coffee-lake-intel-uhd-graphics-630-on-macos-catalina-the-ultimate-solution-to-the-kernel-panic-due-to-division-by-zero-in-the-framebuffer-driver/
 
+	// PSR uses the AUX channel of the panel by itself: off during a transfer of the framebuffer
+	if (callbackIGFX->modDPCDMaxLinkRateFix.servePSR)
+		callbackIGFX->modPanelDRRS.beforeAUX(context.framebuffer);
+
 	// Call the original ReadAUX() function to read from DPCD
 	IOReturn retVal = callbackIGFX->modDPCDMaxLinkRateFix.orgReadAUX(context, address, buffer, length);
 

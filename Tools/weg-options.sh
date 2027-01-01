@@ -28,6 +28,7 @@ flipboost|n|GPU boost for a late animation frame, turns on governor (-igfxflipbo
 drrs|y|DRRS: lower refresh rate while the screen is still
 drrsbat|n|DRRS on battery only
 psr|n|PSR1: the panel keeps a still screen itself, on a panel that supports it (-igfxpsr)
+psr2|n|PSR2: only the changed lines are sent to the panel, on a panel that supports it, else PSR1 (-igfxpsr2)
 drrsforce|n|DRRS even if the firmware (VBT) does not declare it, may flicker (Personal never asks it)
 dpst|l|DPST: content adaptive backlight. 1 measures only, 2/3/4 up to 10/20/30%
 dmc|y|Load the DMC firmware for DC5/DC6 (needs the firmware file)
@@ -100,7 +101,7 @@ turn_on() {
 turn_off() {
   known "$1" || fail "unknown feature: $1 (--list)"
   del "$1"
-  case "$1" in dpst) DPST=0 ;; fixed) FIXED=0 ;; drrs) del drrsbat; del drrsforce ;; fbc) del dynfbc ;; governor) del flipboost; del rps7 ;; esac
+  case "$1" in dpst) DPST=0 ;; fixed) FIXED=0 ;; drrs) del drrsbat; del drrsforce ;; fbc) del dynfbc ;; governor) del flipboost; del rps7 ;; psr) del psr2 ;; esac
 }
 
 preset() {
@@ -189,7 +190,9 @@ EOF
   if has flipboost; then arg -igfxflipboost; property enable-flip-boost 1; fi
   if has fixed; then arg "igfxcdclk=$FIXED"; property cdclk-freq "$FIXED"; fi
   if has drrs; then arg -igfxdrrs; property enable-drrs 1; fi
-  if has psr; then arg -igfxpsr; property enable-psr 1; fi
+  # PSR2 includes PSR1, which it falls back to
+  if has psr2; then arg -igfxpsr2; property enable-psr2 1
+  elif has psr; then arg -igfxpsr; property enable-psr 1; fi
   if has drrsbat; then arg -igfxdrrsbat; property drrs-battery-only 1; fi
   if has drrsforce; then arg -igfxdrrsforce; property force-drrs 1; fi
   if has dpst; then arg "igfxdpst=$DPST"; property dpst-level "$DPST"; fi
@@ -209,7 +212,7 @@ EOF
 # Boot-args this script sets, which a merge replaces
 managed() {
   case "$1" in
-    igfxpwr=*|igfxrpsc=*|igfxcdclk=*|igfxdpst=*|dc6config=*|-igfxpsr|-igfxdrrs|-igfxdrrsbat|-igfxdrrsforce|-igfxdmc|-igfxs4cycle|-igfxnos4fix|-igfxpmlifecycle|-igfxdynfbc|-igfxfbctimerguard|-igfxflipboost|igfxfw=1) return 0 ;;
+    igfxpwr=*|igfxrpsc=*|igfxcdclk=*|igfxdpst=*|dc6config=*|-igfxpsr|-igfxpsr2|-igfxdrrs|-igfxdrrsbat|-igfxdrrsforce|-igfxdmc|-igfxs4cycle|-igfxnos4fix|-igfxpmlifecycle|-igfxdynfbc|-igfxfbctimerguard|-igfxflipboost|igfxfw=1) return 0 ;;
     igfxfw=*) if has guc; then return 0; fi ;;
   esac
   printf '%s\n' "$BITS" | cut -d'|' -f3 | grep -qx -- "$1"
@@ -277,7 +280,8 @@ warnings() { # all boot-args of the result
   if has drrs && ! has drrsforce && [ "$BRANCH" = master ]; then
     warn "DRRS on master needs a VBT that declares it. If the rate never drops, try drrsforce, which may flicker."
   fi
-  if has psr; then
+  if has psr || has psr2; then
+    if has psr2; then warn "PSR2 never ran on a panel at all: parts of the screen may not update, and what is drawn without the GPU (a panic screen) may not show. Without -igfxpsr2, try -igfxpsr."; fi
     warn "PSR was never tested on a panel that supports it: the screen may freeze or flicker. Try it from a USB EFI and see weg-psr-status in ioreg."
     if [ $((MASK & 16)) -ne 0 ]; then warn "igfxpwr=$MASK contains 16, which turns PSR off."; fi
     if has drrs; then warn "PSR and DRRS are not used together: DRRS runs only if PSR cannot be used."; fi
@@ -416,6 +420,7 @@ EOF
       -igfxfbctimerguard) echo "$word: guards the FBC timer (CFL driver of macOS 15.8.2; 13.7.7, 14.8.10 and 26.7.5 never booted)" ;;
       -igfxvblboost|-igfxfreqprofile|-igfxrc6fix) echo "$word: was removed and does nothing, take it out" ;;
       -igfxpsr) echo "$word: PSR1, the panel keeps a still screen itself (never tested on a panel that supports it)" ;;
+      -igfxpsr2) echo "$word: PSR2, only the changed lines are sent to the panel, else PSR1 (never run on a panel that supports it)" ;;
       -igfxdrrs) echo "$word: lower refresh rate while the screen is still" ;;
       -igfxdrrsbat) echo "$word: DRRS on battery only" ;;
       -igfxdrrsforce) echo "$word: DRRS without the VBT allowing it" ;;

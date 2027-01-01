@@ -3522,6 +3522,11 @@ private:
 	 *  Macs only, so after 200 ms without activity the VSC packet, the panel (DPCD 0x170) and SRD_CTL are set up
 	 *  here, and any activity clears SRD_CTL again. PSR and DRRS are never used together: DRRS takes over only when
 	 *  PSR is given up. disable-psr (igfxpwr=16) wins over it. The result is in weg-psr-status.
+	 *
+	 *  -igfxpsr2 / enable-psr2 (off by default, never run on a panel with PSR2): PSR2 where the panel and the mode
+	 *  allow it, else PSR1. PSR2 stays on across flips and cursor moves, the hardware then sends the changed lines.
+	 *  It is left for what waits for the vertical blank, for gamma, backlight, clock, mode and power changes, for
+	 *  DC5 and DC6, and every minute to ask the panel for errors. Why it is not used is in weg-psr2-status.
 	 */
 	class PanelDRRS: public PatchSubmodule {
 	public:
@@ -3534,7 +3539,11 @@ private:
 		static constexpr uint32_t HTotalEDP = 0x6F000, VTotalEDP = 0x6F00C, VideoDipCtlEDP = 0x6F200,
 			VideoDipVscEDP = 0x6F320, SrdCtlEDP = 0x6F800, SrdStatusEDP = 0x6F840, SrdPerfCountEDP = 0x6F844,
 			SrdDebugEDP = 0x6F860, DCStateEnable = 0x45504;
-		static constexpr uint32_t DPCDPSRErrorStatus = 0x2006, DPCDPSRSinkStatus = 0x2008, DPCDSyncLatency = 0x2009;
+		static constexpr uint32_t PSR2CtlEDP = 0x6F900, PSR2StatusEDP = 0x6F940, PSR2SuStatusEDP = 0x6F914,
+			PSREventEDP = 0x6F848, TransDdiEDP = 0x6F400, PipeMiscA = 0x70030, ChickenPipeslA = 0x420B0,
+			ChickenPar1 = 0x42080, ChickenTransEDP = 0x420CC;
+		static constexpr uint32_t DPCDPSRErrorStatus = 0x2006, DPCDPSRSinkStatus = 0x2008, DPCDSyncLatency = 0x2009,
+			DPCDALPMStatus = 0x200B;
 
 		bool routed {false};
 		// The IGPU, for the DEBUG weg-drrs-* properties
@@ -3561,8 +3570,9 @@ private:
 		uint32_t externalPower {1}, powerSourceGone {0};
 
 		void arm(uint64_t deadline);
-		void activity();
-		void screenUpdate(void *framebuffer);
+		// hardwareTracked: a change which PSR2 sends to the panel by itself
+		void activity(bool hardwareTracked = false);
+		void screenUpdate(void *framebuffer, bool hardwareTracked = false);
 		// Both require the lock
 		void restore(void *controller);
 		const char *downclock(void *controller);
@@ -3575,6 +3585,7 @@ private:
 		void measure(void *controller);
 		static void idle(thread_call_param_t param0, thread_call_param_t);
 		static void registerWritten(void *controller, uint32_t address, uint32_t value);
+		static void dcStateWritten(void *controller, uint32_t address, uint32_t value);
 
 		// Which of the two is asked for and not given up. PSR takes the place of DRRS while psr is true
 		bool drrs {false}, psr {false};
@@ -3594,6 +3605,14 @@ private:
 		void *auxPath {nullptr};
 		AUXFunction orgReadAUX {nullptr}, orgWriteAUX {nullptr};
 		uint32_t auxReady {0};
+		// PSR2: asked for, the panel can do it, the current or last self refresh is one, and the panel is set up for it
+		bool psr2Requested {false}, psr2Panel {false}, inPSR2 {false}, sinkPSR2 {false};
+		uint8_t syncLatency {0};
+		uint32_t suWidth {0}, suHeight {0}, psr2Tp23Us {0}, ioWakeLines {0}, fastWakeLines {0};
+		uint64_t psr2Entered {0};
+		// Published: why PSR2 is not used, and PSR2_STATUS, PSR2_SU_STATUS and PSR_EVENT of the last exits
+		const char *psr2Reason {nullptr};
+		uint32_t psr2Status {0}, psr2SuStatus {0}, psr2Event {0};
 
 		uint64_t idleTime() const;
 		bool readDPCD(uint32_t address, void *buffer, uint16_t length);
@@ -3602,11 +3621,12 @@ private:
 		// All run on the idle call, without the lock
 		const char *checkPanel();
 		const char *checkSink(void *controller);
-		const char *prepareSink();
+		const char *prepareSink(bool psr2);
 		void disableSink();
 		void idlePSR();
-		// Both require the lock
-		const char *enterPSR(void *controller);
+		// These require the lock
+		bool modeAllowsPSR2(void *controller);
+		const char *enterPSR(void *controller, bool psr2);
 		void leavePSR(void *controller);
 		// Off until the next boot
 		void abandonPSR(const char *reason);
@@ -3637,14 +3657,15 @@ private:
 		MMIOWriteInjectionDescriptor dDataN {DataN1, registerWritten};
 		MMIOWriteInjectionDescriptor dLinkM {LinkM1, registerWritten};
 		MMIOWriteInjectionDescriptor dLinkN {LinkN1, registerWritten};
+		MMIOWriteInjectionDescriptor dDCState {DCStateEnable, dcStateWritten};
 
 	public:
 		/**
-		 *  Why -igfxpsr cannot be used here, nullptr if it can or was not asked for
+		 *  Why PSR cannot be used here, nullptr if it can or was not asked for
 		 */
 		static const char *psrRefusal(DeviceInfo *info);
 		/**
-		 *  -igfxpsr / enable-psr was given and can be used
+		 *  -igfxpsr / enable-psr or -igfxpsr2 / enable-psr2 was given and can be used
 		 */
 		static bool psrRequested(DeviceInfo *info);
 		/**
@@ -3655,6 +3676,10 @@ private:
 		 *  Leave self refresh before a change of the screen, without touching DRRS
 		 */
 		void exitPSR();
+		/**
+		 *  Before an AUX transfer of the framebuffer: self refresh uses the AUX channel of the panel by itself
+		 */
+		void beforeAUX(IORegistryEntry *framebuffer);
 
 		// MARK: Patch Submodule IMP
 		void init() override;

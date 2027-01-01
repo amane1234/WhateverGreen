@@ -203,6 +203,23 @@ int main() {
 	entry[4] = 7;          // an unknown code is the slowest one
 	CHECK(checkPSR(s.build()) == VBTPanelPSR::Found && psr.enabled && !psr.fullLink);
 	CHECK(psr.tp1Us == 500 && psr.tp23Us == 2500);
+	// PSR2 has its own time since version 226, two bits per panel after the 16 entries; before that the PSR1 one
+	CHECK(psr.psr2Tp23Us == 2500);
+	s.psr[16 * 6] = 1U << 4;   // panel 2: 100 us
+	CHECK(checkPSR(s.build()) == VBTPanelPSR::Found && psr.psr2Tp23Us == 2500);
+	s.version = 226;
+	CHECK(checkPSR(s.build()) == VBTPanelPSR::Found && psr.psr2Tp23Us == 100 && psr.tp23Us == 2500);
+	const unsigned psr2Times[4] {500, 100, 2500, 50};
+	for (unsigned code = 0; code < 4; ++code) {
+		s.psr[16 * 6] = static_cast<uint8_t>(code << 4 | 0x0F);
+		CHECK(checkPSR(s.build()) == VBTPanelPSR::Found && psr.psr2Tp23Us == psr2Times[code]);
+	}
+	// A block without the field
+	s.psrSize = 16 * 6 + 3;
+	CHECK(checkPSR(s.build()) == VBTPanelPSR::Found && psr.psr2Tp23Us == 2500);
+	s.psrSize = 16 * 6 + 4;
+	s.version = 225;
+	CHECK(checkPSR(s.build()) == VBTPanelPSR::Found && psr.psr2Tp23Us == 2500);
 	// Before version 205 the fields are times in units of 100 us
 	s.version = 204;
 	entry[2] = 5;
