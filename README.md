@@ -1,12 +1,18 @@
 # WhateverGreen – `igfxfbc` (FBC / Dynamic FBC 강제 활성화)
 
-이 브랜치(`Personal-(UHD-620)`)는 WhateverGreen `experimental` 브랜치에 boot-arg `igfxfbc`를 추가한 실험용 버전입니다.
+이 브랜치(`experimental`)는 boot-arg `igfxfbc`를 비롯한 Intel 내장 GPU의 실험용 옵션을 넣은 WhateverGreen입니다.
 Intel 내장 GPU의 **FBC(Frame Buffer Compression)** 와 **동적 FBC(Dynamic FBC)** 를, 기존의 안전장치가 꺼 버리더라도 강제로 켜 둡니다.
 
 > **실험용입니다.** stolen memory(DVMT)가 모자란 상태에서 강제하면 화면이 깨지거나 커널 패닉이 날 수 있습니다.
 > 동적 FBC는 이전 테스트에서 패닉이 보고된 경로입니다. 실기기에서는 일부 기능만 확인했고, FBC 강제는 실기 확인 기록이 없습니다([확인 범위](#확인-범위)).
 
 ## 기본값 정리
+
+> **`experimental` 브랜치의 기본값은 아래 설명과 다릅니다.** 아래 내용과 `Manual/` 문서의 "기본으로 켜짐"은 `Personal-(UHD-620)` 기준입니다. 이 브랜치에서는 [`kern_igfx_defaults.hpp`](WhateverGreen/kern_igfx_defaults.hpp)의 네 항목이 모두 꺼져 있어 다음은 직접 켜야 합니다.
+>
+> - [기본으로 켜져 있음](#기본으로-켜져-있음) 표의 FBC부터 효율 클럭, 동적 CDCLK까지: `igfxpwr`의 해당 비트 또는 `enable-*` 프로퍼티
+> - 하이버네이트 디스플레이 사이클과 화면 넘겨받기: `-igfxs4cycle`, `-igfxs4handoff`
+> - VBT 확인 없는 DRRS: `-igfxdrrs`와 함께 `-igfxdrrsforce`
 
 이 브랜치에서 아무 boot-arg도 주지 않았을 때의 상태입니다. 코드와 문서를 읽고 정리한 것입니다. 실기에서 확인한 범위는 아래와 같습니다.
 
@@ -243,7 +249,7 @@ igfxfbc=2 -igfxfbctimerguard
 | --- | --- |
 | `WhateverGreen/kern_igfx.cpp` | boot-arg 파싱(`processKernel`), 플랫폼 플래그 처리(`applyPowerFlags`), 감독 veto 우회(`wrapWriteFBCControl`, `refreshFBC`), 로그(`noteForcedFBC`) |
 | `WhateverGreen/kern_igfx.hpp` | `forceFBC`, `forceDynamicFBC`, `noteForcedFBC` 선언 |
-| `WhateverGreen/kern_igfx_defaults.hpp` | **이 브랜치에서 기본으로 켜는 것.** `experimental`과 다른 소스는 이 파일뿐입니다 |
+| `WhateverGreen/kern_igfx_defaults.hpp` | **이 브랜치에서 기본으로 켜는 것.** |
 | `WhateverGreen/kern_igfx_pm.cpp` | 전원 관리의 중심: 후킹과 순서, 이벤트, RC6 감시 |
 | `WhateverGreen/kern_igfx_rps.cpp`, `kern_igfx_rpsirq.cpp` | GPU 부하 측정과 정책(`igfxrpsc=3`~`6`), 인터럽트 방식(`igfxrpsc=7`) |
 | `WhateverGreen/kern_igfx_gtpower.cpp`, `kern_igfx_pcode.cpp`, `kern_igfx_dmc.cpp` | 파워 게이팅과 GT 레지스터, SAGV·IPC·링 표, DMC 펌웨어 로드 |
