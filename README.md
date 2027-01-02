@@ -243,11 +243,22 @@ Add the values to combine them: `igfxpwr=107522` (`2+1024+8192+32768+65536`) tur
 
 DVMT that FBC and dynamic FBC need with a framebuffer of 57 MB stolen memory such as `0x3E9B0000`, from the check of Apple's driver. The values change with `framebuffer-stolenmem` and `framebuffer-fbmem`.
 
-| HiDPI mode | Rendered | Needed | DVMT |
-|---	|---	|---	|---	|
-| 1280x720 | 2560x1440 | 81 MB | 96 MB |
-| 1600x900 | 3200x1800 | 88 MB | 96 MB |
-| 1920x1080 | 3840x2160 | 98 MB | 128 MB |
+| HiDPI mode | Rendered | Compressed buffer | Needed | DVMT |
+|---	|---	|---	|---	|---	|
+| 960x540 | 1920x1080 | 9 MB | 75 MB | 96 MB |
+| 960x600 | 1920x1200 | 9 MB | 75 MB | 96 MB |
+| 1280x720 | 2560x1440 | 15 MB | 81 MB | 96 MB |
+| 1280x800 | 2560x1600 | 16 MB | 82 MB | 96 MB |
+| 1440x900 | 2880x1800 | 21 MB | 87 MB | 96 MB |
+| 1600x900 | 3200x1800 | 22 MB | 88 MB | 96 MB |
+| 1680x1050 | 3360x2100 | 28 MB | 94 MB | 96 MB |
+| 1920x1080 | 3840x2160 | 32 MB | 98 MB | 128 MB |
+| 1920x1200 | 3840x2400 | 36 MB | 102 MB | 128 MB |
+| 2048x1280 | 4096x2560 | 40 MB | 106 MB | 128 MB |
+
+Needed is `stolen + compressed buffer + 9 MB + 4 KB` and must be below the DVMT. The compressed buffer is `width * 4 bytes (512-byte aligned) * height (at most 2560 lines)`, rounded up to whole MB and at least 9 MB. Without HiDPI, go by the rendered size. Dynamic FBC uses the buffer of FBC and needs no more DVMT. A screen wider or taller than 4096 pixels cannot use FBC, whatever the DVMT.
+
+The memory check at boot only knows the size of the boot console. A buffer too small for a HiDPI mode is only found, and FBC turned off, with `-igfxpmlifecycle`. An explicit `framebuffer-fbmem` keeps its size, so it must be at least the compressed buffer in the table. `weg-fbc-buffer-mb` in IORegistry shows the size that was reserved.
 
 The `enable-*`, `disable-*`, `limit-*`, `report-*` and `force-*` properties are on for any non-zero value. Numeric properties (`igfxpwr`, `igfxfbc`, `rps-control`, `gt-floor-freq`, `cdclk-freq`, `dpst-level`, `dc6config`, `hibernate-display-cycle-delay`) need 4 bytes of little-endian Data. A boot argument wins over the property of the same setting.
 
