@@ -249,6 +249,34 @@ igfxfbc=2 -igfxfbctimerguard
 
    부팅 때의 메모리 검사는 부트 콘솔 해상도만 봅니다. HiDPI 화면에 버퍼가 모자란 경우는 `-igfxpmlifecycle`을 켰을 때만 찾아서 FBC를 끕니다. `framebuffer-fbmem`을 직접 지정하면 그 크기가 그대로 쓰이므로 표의 압축 버퍼 이상이어야 합니다. 실제로 잡힌 크기는 IORegistry의 `weg-fbc-buffer-mb`에 나옵니다.
 
+   **BIOS에서 DVMT를 바꿀 수 없을 때**
+
+   DVMT는 BIOS가 부팅 초기에 예약하므로 OpenCore나 WhateverGreen으로 늘릴 수 없습니다. `-igfxdvmt`도 늘리는 옵션이 아니라 Ice Lake의 계산 오류를 고치는 패치입니다. 대신 `framebuffer-stolenmem`으로 드라이버가 프레임버퍼용으로 잡는 크기를 줄이면 필요한 DVMT가 작아집니다. BIOS에서 바꿀 수 없는 노트북은 32MB나 64MB인 경우가 많습니다.
+
+   stolenmem별로 필요한 DVMT (`framebuffer-fbmem` 0, 실제 렌더링 기준):
+
+   | stolenmem | 1920×1080 | 2560×1440 | 3200×1800 | 3840×2160 |
+   | --- | --- | --- | --- | --- |
+   | 57MB (`0x3E9B0000`, `0x3EA50009` 기본) | 96MB | 96MB | 96MB | 128MB |
+   | 38MB | 64MB | 64MB | 96MB | 96MB |
+   | 34MB (`0x59160000`, `0x87C00000` 기본) | 64MB | 64MB | 96MB | 96MB |
+
+   DVMT가 64MB인 노트북에서 1920×1080을 1:1로 쓰는 예입니다. 필요량이 75MB에서 56MB로 줄어듭니다. IGPU(`PciRoot(0x0)/Pci(0x2,0x0)`)에 Data로 넣습니다.
+
+   ```
+   framebuffer-patch-enable = 01000000
+   framebuffer-stolenmem    = 00006002   (38MB)
+   ```
+
+   boot-arg는 `igfxpwr=2 -igfxdynfbc -igfxfbctimerguard`입니다.
+
+   - `framebuffer-fbmem`은 넣지 마세요. 그래야 버퍼가 자동으로 커집니다(이 예에서는 16MB).
+   - `0x591B0000`은 fbmem이 기본 21MB라 64MB를 넘습니다. stolenmem 대신 `framebuffer-fbmem` = `00009000`(9MB)을 넣으면 56MB가 됩니다.
+   - 1920×1080 HiDPI는 3840×2160을 렌더링하므로 stolenmem 38MB에서도 DVMT 96MB가 필요합니다. 19MB로 낮추면 계산상 64MB에 들어가지만, 그 해상도의 화면 한 장(약 32MB)보다 작아서 권하지 않습니다.
+   - DVMT 32MB에서는 stolenmem이 19MB여도 37MB가 필요해서 FBC를 쓸 수 없습니다.
+   - 계산한 값이며 stolenmem을 줄인 구성은 **실기에서 확인하지 않았습니다.** 복구용 OpenCore USB를 준비하고, 외장 모니터와 잠자기 복귀도 확인하세요.
+   - 적용 후 IORegistry에서 `weg-fbc-dvmt-mb`(실제 DVMT), `weg-fbc-platform-budget-ok`(`1`이면 검사 통과), `weg-dynamic-fbc-result`(`requested`는 요청했다는 뜻이며 동작을 보장하지 않음)를 확인하세요.
+
 2. 먼저 `igfxfbc=1`로 확인하고, 문제가 없을 때 `igfxfbc=2`로 올리세요.
 3. 문제가 생기면 boot-arg를 지우면 기존(안전장치가 켜진) 동작으로 돌아갑니다.
 4. 강제된 경우에는 시스템 로그에서 `igfx`로 검색하면 어떤 검사가 무시되었는지 볼 수 있습니다. IORegistry의 `weg-fbc-validation`에도 `forced on by igfxfbc although: …`로 남습니다.
