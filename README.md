@@ -262,6 +262,34 @@ The memory check at boot only knows the size of the boot console. A buffer too s
 
 The `enable-*`, `disable-*`, `limit-*`, `report-*` and `force-*` properties are on for any non-zero value. Numeric properties (`igfxpwr`, `igfxfbc`, `rps-control`, `gt-floor-freq`, `cdclk-freq`, `dpst-level`, `dc6config`, `hibernate-display-cycle-delay`) need 4 bytes of little-endian Data. A boot argument wins over the property of the same setting.
 
+###### When the BIOS cannot change the DVMT
+
+The BIOS reserves the DVMT early at boot, so OpenCore and WhateverGreen cannot raise it. `-igfxdvmt` does not either, it fixes a calculation on Ice Lake. A smaller `framebuffer-stolenmem` lowers what the driver takes for framebuffers, and with it the DVMT that FBC needs. Laptops without the BIOS setting often have 32 MB or 64 MB.
+
+DVMT needed per stolenmem (`framebuffer-fbmem` 0, by rendered size):
+
+| stolenmem | 1920x1080 | 2560x1440 | 3200x1800 | 3840x2160 |
+|---	|---	|---	|---	|---	|
+| 57 MB (default of `0x3E9B0000`, `0x3EA50009`) | 96 MB | 96 MB | 96 MB | 128 MB |
+| 38 MB | 64 MB | 64 MB | 96 MB | 96 MB |
+| 34 MB (default of `0x59160000`, `0x87C00000`) | 64 MB | 64 MB | 96 MB | 96 MB |
+
+Example for a laptop with a DVMT of 64 MB and 1920x1080 without HiDPI, which needs 56 MB instead of 75 MB. Data properties on IGPU (`PciRoot(0x0)/Pci(0x2,0x0)`):
+
+```
+framebuffer-patch-enable = 01000000
+framebuffer-stolenmem    = 00006002   (38 MB)
+```
+
+Boot arguments: `igfxpwr=2 -igfxdynfbc -igfxfbctimerguard`.
+
+- Leave `framebuffer-fbmem` out, so that the buffer grows by itself (to 16 MB in this example).
+- `0x591B0000` has 21 MB of fbmem by default and does not fit in 64 MB. `framebuffer-fbmem` = `00009000` (9 MB) instead of the stolenmem patch brings it to 56 MB.
+- 1920x1080 HiDPI renders 3840x2160 and needs a DVMT of 96 MB even with 38 MB of stolenmem. 19 MB would fit in 64 MB by calculation, but it is smaller than one frame of that size (about 32 MB) and not recommended.
+- With a DVMT of 32 MB, FBC does not fit: even 19 MB of stolenmem needs 37 MB.
+- These values are calculated. A reduced stolenmem was **not tested on hardware**. Keep an OpenCore USB drive for recovery, and check external displays and wake too.
+- Then check in IORegistry: `weg-fbc-dvmt-mb` (the real DVMT), `weg-fbc-platform-budget-ok` (`1` when the check passes) and `weg-dynamic-fbc-result` (`requested` means asked for, not that it works).
+
 ##### Backlight
 
 | Boot argument 	| DeviceProperties 	| Description 	|
